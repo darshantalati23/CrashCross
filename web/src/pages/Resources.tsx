@@ -1,18 +1,39 @@
 import { Link } from 'react-router-dom';
 import { BookOpen, Database, FileCode2, Download, ExternalLink, Library } from 'lucide-react';
 import { DATA_BASE, useJson } from '../lib/data';
-import { ErrorNote, Spinner } from '../components/ui';
+import { Badge, ErrorNote, Spinner } from '../components/ui';
 
 type PublishedFile = { path: string; access: string };
 type SiteManifest = { run_id: string; published_files: PublishedFile[] };
 
-function Card({ icon: Icon, title, children }: { icon: typeof BookOpen; title: string; children: React.ReactNode }) {
+function Card({
+  num,
+  icon: Icon,
+  title,
+  tag,
+  children,
+}: {
+  num: string;
+  icon: typeof BookOpen;
+  title: string;
+  tag: string;
+  children: React.ReactNode;
+}) {
   return (
-    <section className="card flex flex-col p-5 sm:p-6">
-      <h2 className="flex items-center gap-2 font-serif text-xl font-semibold">
-        <Icon aria-hidden className="h-5 w-5 text-accent" /> {title}
-      </h2>
-      <div className="mt-3 flex flex-1 flex-col gap-2 text-[0.95rem] leading-relaxed text-ink-soft">{children}</div>
+    <section className="plate flex flex-col p-6" aria-labelledby={`res-${title}`}>
+      <div className="flex items-start justify-between gap-3 border-b border-paper-line pb-4">
+        <div className="flex items-center gap-3">
+          <span className="font-stat text-3xl font-bold leading-none text-signal">{num}</span>
+          <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-obsidian text-white">
+            <Icon aria-hidden className="h-5 w-5" />
+          </span>
+          <h2 id={`res-${title}`} className="font-serif text-xl font-semibold text-ink">
+            {title}
+          </h2>
+        </div>
+        <Badge tone="accent">{tag}</Badge>
+      </div>
+      <div className="mt-4 flex flex-1 flex-col gap-3 text-[0.95rem] leading-relaxed text-ink-soft">{children}</div>
     </section>
   );
 }
@@ -38,57 +59,86 @@ function SupportingData() {
   if (loading || !data) return <Spinner label="Loading supporting datasets…" />;
   return (
     <div className="space-y-3">
-      <p>Aggregate exports from <code>{data.run_id}</code>.</p>
+      <p>
+        Aggregate exports from{' '}
+        <code className="rounded bg-paper-well px-1.5 py-0.5 font-mono text-xs text-ink">{data.run_id}</code>.
+      </p>
       {groups.map(([prefix, title]) => (
-        <details className="rounded-md border border-paper-line p-3" key={prefix}>
+        <details className="rounded-xl border border-paper-line bg-paper/60 p-3.5" key={prefix}>
           <summary className="cursor-pointer font-semibold text-ink">{title}</summary>
-          <ul className="mt-2 space-y-2">
+          <ul className="mt-2.5 space-y-1.5 border-t border-paper-line pt-2.5 text-sm">
             {data.published_files.filter((file) => file.path.startsWith(prefix + '/')).map((file) => (
-              <li className="break-all" key={file.path}><a className="link" href={DATA_BASE + '/' + file.path} download>{file.path.split('/').pop()}</a></li>
+              <li className="break-all" key={file.path}>
+                <a className="link font-mono text-xs" href={DATA_BASE + '/' + file.path} download>{file.path.split('/').pop()}</a>
+              </li>
             ))}
           </ul>
         </details>
       ))}
-      <a className="link self-start" href={DATA_BASE + '/site_manifest.json'} download>Download the manifest with access classifications and checksums</a>
+      <a className="link inline-block pt-1 text-sm" href={DATA_BASE + '/site_manifest.json'} download>
+        Download the manifest with access classifications and checksums
+      </a>
     </div>
   );
 }
 
 export function ResourcesPage() {
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 lg:px-8 lg:py-10">
-      <h1 className="font-serif text-3xl font-semibold sm:text-4xl">Resources</h1>
-      <p className="mt-2 max-w-3xl text-lg leading-relaxed text-ink-soft">The final report, supporting numerical datasets and source references.</p>
+    <div>
+      <header className="bg-survey-grid border-b border-obsidian-border text-white">
+        <div className="mx-auto max-w-7xl px-4 py-10 lg:px-8">
+          <span className="inline-flex items-center gap-2 rounded-full border border-signal/50 bg-signal/15 px-3 py-0.5 font-mono text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-red-200">
+            Primary artifacts &amp; attribution
+          </span>
+          <h1 className="mt-2 font-serif text-3xl font-semibold tracking-tight text-white sm:text-5xl">Resources</h1>
+          <p className="mt-2 max-w-3xl text-lg leading-relaxed text-white/75">
+            The final report, submission notebook, supporting numerical datasets and source references.
+          </p>
+        </div>
+      </header>
 
-      <div className="mt-8 grid gap-5 lg:grid-cols-2">
-        <Card icon={BookOpen} title="Final report">
-          <p>Exploratory Data Analysis on Road Accidents in Allegheny County, Pennsylvania. Group B8, IT 462, 1 December 2026. PDF, 68 pages.</p>
-          <div className="mt-auto flex flex-wrap gap-2 pt-2">
-            <Link className="btn-primary" to="/report">Open in the reader</Link>
-            <a className="btn-secondary" href={DATA_BASE + '/resources/Final_B8_Submission.pdf'} download>
-              <Download aria-hidden className="h-4 w-4" /> Download PDF
-            </a>
-          </div>
-        </Card>
-        <Card icon={FileCode2} title="Submission notebook">
-          <p>The executed Jupyter notebook for this project, exactly as submitted. The data comes from the public WPRDC Allegheny County Crash Data release.</p>
-          <p>Run details and evidence are documented in <Link className="link" to="/appendices#sec-G">Appendix G</Link>.</p>
-          <div className="mt-auto flex flex-wrap gap-2 pt-2">
-            <a className="btn-primary" href={DATA_BASE + '/resources/EDA_IT462_Submission_IPYNB.ipynb'} download>
-              <Download aria-hidden className="h-4 w-4" /> Download .ipynb
-            </a>
-          </div>
-        </Card>
-        <Card icon={Database} title="Supporting datasets"><SupportingData /></Card>
-        <Card icon={Library} title="Sources">
-          <ul className="list-disc space-y-2 pl-5">
-            <li><PublisherLink href={datasetUrl}>Allegheny County Crash Data (WPRDC)</PublisherLink></li>
-            <li><PublisherLink href={datasetUrl + '/resource/2c13021f-74a9-4289-a1e5-fe0472c89881'}>Source resource and publisher downloads</PublisherLink></li>
-            <li><PublisherLink href={dictionaryUrl}>PennDOT Open Data Portal dictionary</PublisherLink></li>
-            <li><Link className="link" to="/appendices#sec-H">Appendix H</Link> describes the platform and EDAgent.</li>
-            <li><Link className="link" to="/report?page=68">References in the final report</Link></li>
-          </ul>
-        </Card>
+      <div className="mx-auto max-w-7xl px-4 py-10 lg:px-8">
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card num="01" icon={BookOpen} title="Final report" tag="PDF · 68 pp · 9.1 MB">
+            <p>Exploratory Data Analysis on Road Accidents in Allegheny County, Pennsylvania. Group B8, IT 462, 1 December 2026. PDF, 68 pages.</p>
+            <div className="mt-auto flex flex-wrap gap-2.5 pt-3">
+              <Link className="btn-primary" to="/report">Open in the reader</Link>
+              <a className="btn-secondary" href={DATA_BASE + '/resources/Final_B8_Submission.pdf'} download>
+                <Download aria-hidden className="h-4 w-4" /> Download PDF
+              </a>
+            </div>
+          </Card>
+
+          <Card num="02" icon={FileCode2} title="Submission notebook" tag="Jupyter · 4.6 MB">
+            <p>
+              The executed Jupyter notebook for this project (
+              <code className="rounded bg-paper-well px-1.5 py-0.5 font-mono text-xs text-ink">EDA_IT462_Submission_IPYNB.ipynb</code>
+              ), exactly as submitted. The data comes from the public WPRDC Allegheny County Crash Data release.
+            </p>
+            <p>
+              Run details and evidence are documented in <Link className="link" to="/appendices#sec-G">Appendix G</Link>.
+            </p>
+            <div className="mt-auto flex flex-wrap gap-2.5 pt-3">
+              <a className="btn-primary" href={DATA_BASE + '/resources/EDA_IT462_Submission_IPYNB.ipynb'} download>
+                <Download aria-hidden className="h-4 w-4" /> Download .ipynb
+              </a>
+            </div>
+          </Card>
+
+          <Card num="03" icon={Database} title="Supporting datasets" tag="98 aggregate CSVs">
+            <SupportingData />
+          </Card>
+
+          <Card num="04" icon={Library} title="Sources" tag="WPRDC · CC0">
+            <ul className="list-disc space-y-2 pl-5">
+              <li><PublisherLink href={datasetUrl}>Allegheny County Crash Data (WPRDC)</PublisherLink></li>
+              <li><PublisherLink href={datasetUrl + '/resource/2c13021f-74a9-4289-a1e5-fe0472c89881'}>Source resource and publisher downloads</PublisherLink></li>
+              <li><PublisherLink href={dictionaryUrl}>PennDOT Open Data Portal dictionary</PublisherLink></li>
+              <li><Link className="link" to="/appendices#sec-H">Appendix H</Link> describes the platform and EDAgent.</li>
+              <li><Link className="link" to="/report?page=68">References in the final report</Link></li>
+            </ul>
+          </Card>
+        </div>
       </div>
     </div>
   );

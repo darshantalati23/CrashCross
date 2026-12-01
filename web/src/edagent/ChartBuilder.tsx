@@ -48,7 +48,7 @@ function ColumnSelect({ label, value, onChange, cols, kinds, required, maxUnique
 }) {
   return (
     <label htmlFor={id} className="flex min-w-[12rem] flex-1 flex-col gap-1 text-sm">
-      <span className="font-medium text-ink">{label}</span>
+      <span className="font-semibold text-ink">{label}</span>
       <select id={id} className="input" value={value} onChange={(e) => onChange(e.target.value)}>
         {!required && <option value="">— none —</option>}
         {required && !value && <option value="">Choose a column…</option>}
@@ -153,29 +153,45 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
 
   return (
     <div className="space-y-6">
-      <section className="card p-4">
-        <h3 className="font-semibold">Chart type</h3>
-        <div role="radiogroup" aria-label="Chart type" className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          {TYPES.map((t) => (
-            <button key={t.id} type="button" role="radio" aria-checked={type === t.id} onClick={() => setType(t.id)}
-              className={`rounded-md border p-2.5 text-left text-sm ${type === t.id ? 'border-accent bg-accent-soft' : 'border-paper-line bg-white hover:bg-paper'}`}>
-              <t.icon aria-hidden className="h-5 w-5 text-accent" />
-              <span className="mt-1 block font-semibold">{t.label}</span>
-              <span className="block text-xs text-ink-soft">{t.help}</span>
-            </button>
-          ))}
+      <section className="plate p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-paper-line pb-3">
+          <h3 className="font-serif text-xl font-semibold text-ink">Chart type</h3>
+          <span className="font-mono text-xs text-ink-faint">Server-aggregated over all rows</span>
+        </div>
+        <div role="radiogroup" aria-label="Chart type" className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          {TYPES.map((t) => {
+            const active = type === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => setType(t.id)}
+                className={`rounded-xl border p-3.5 text-left text-sm transition-all ${
+                  active
+                    ? 'border-obsidian bg-obsidian text-white shadow-elevated'
+                    : 'border-ink/15 bg-white text-ink hover:border-ink/50 hover:bg-paper'
+                }`}
+              >
+                <t.icon aria-hidden className={`h-5 w-5 ${active ? 'text-signal' : 'text-accent'}`} />
+                <span className="mt-2 block font-semibold">{t.label}</span>
+                <span className={`mt-0.5 block text-xs leading-snug ${active ? 'text-white/75' : 'text-ink-soft'}`}>{t.help}</span>
+              </button>
+            );
+          })}
         </div>
 
-        <div className="mt-4 flex flex-wrap gap-3">
+        <div className="mt-5 flex flex-wrap gap-3.5 rounded-xl border border-paper-line bg-paper p-4">
           {type === 'heatmap' ? (
             <fieldset className="flex-1">
-              <legend className="text-sm font-medium">Numeric columns ({columns.length} selected)</legend>
+              <legend className="text-sm font-semibold text-ink">Numeric columns ({columns.length} selected)</legend>
               {numericCols.length < 2 ? (
-                <p className="mt-1 text-sm text-warn">This dataset has fewer than two numeric columns, so a correlation matrix is not possible.</p>
+                <p className="mt-1 text-sm text-signal-dark">This dataset has fewer than two numeric columns, so a correlation matrix is not possible.</p>
               ) : (
-                <div className="mt-1 flex flex-wrap gap-2">
+                <div className="mt-2 flex flex-wrap gap-2">
                   {numericCols.map((c) => (
-                    <label key={c.name} className="flex items-center gap-1.5 rounded border border-paper-line bg-white px-2 py-1 text-sm">
+                    <label key={c.name} className="flex cursor-pointer items-center gap-1.5 rounded-full border border-ink/15 bg-white px-3 py-1 text-sm font-medium hover:border-accent">
                       <input type="checkbox" checked={columns.includes(c.name)}
                         onChange={(e) => setColumns((s) => (e.target.checked ? [...s, c.name] : s.filter((n) => n !== c.name)))} />
                       {c.name}
@@ -183,7 +199,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
                   ))}
                 </div>
               )}
-              <label className="mt-3 flex items-center gap-2 text-sm">Method
+              <label className="mt-3 flex items-center gap-2 text-sm font-semibold text-ink">Method
                 <select className="input" value={method} onChange={(e) => setMethod(e.target.value)}>
                   <option value="pearson">Pearson (linear)</option>
                   <option value="spearman">Spearman (rank)</option>
@@ -205,7 +221,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
               )}
               {rule.agg && (
                 <label className="flex flex-col gap-1 text-sm">
-                  <span className="font-medium">Aggregation</span>
+                  <span className="font-semibold text-ink">Aggregation</span>
                   <select className="input" value={agg} onChange={(e) => setAgg(e.target.value)}>
                     <option value="count">Count of rows</option>
                     {['sum', 'mean', 'median', 'min', 'max'].map((a) => <option key={a} value={a} disabled={!y}>{a}{!y ? ' (needs Y)' : ''}</option>)}
@@ -214,7 +230,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
               )}
               {rule.color && (
                 <label className="flex flex-col gap-1 text-sm">
-                  <span className="font-medium">Colour by (optional)</span>
+                  <span className="font-semibold text-ink">Colour by (optional)</span>
                   <select className="input" value={color} onChange={(e) => setColor(e.target.value)}>
                     <option value="">— none —</option>
                     {colorCols.map((c) => <option key={c.name} value={c.name}>{c.name} · {c.unique} groups</option>)}
@@ -224,19 +240,19 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
               )}
               {rule.bins && (
                 <label className="flex flex-col gap-1 text-sm">
-                  <span className="font-medium">Bins: {bins}</span>
+                  <span className="font-semibold text-ink">Bins: {bins}</span>
                   <input type="range" min={5} max={100} value={bins} onChange={(e) => setBins(Number(e.target.value))} />
                 </label>
               )}
               {rule.topN && (
                 <label className="flex flex-col gap-1 text-sm">
-                  <span className="font-medium">Show top</span>
+                  <span className="font-semibold text-ink">Show top</span>
                   <input className="input w-24" type="number" min={1} max={100} value={topN} onChange={(e) => setTopN(Math.max(1, Math.min(100, Number(e.target.value) || 1)))} />
                 </label>
               )}
               {rule.interval && xKind === 'datetime' && (
                 <label className="flex flex-col gap-1 text-sm">
-                  <span className="font-medium">Date interval</span>
+                  <span className="font-semibold text-ink">Date interval</span>
                   <select className="input" value={interval} onChange={(e) => setIntervalV(e.target.value)}>
                     {['auto', 'day', 'week', 'month', 'quarter', 'year'].map((i) => <option key={i} value={i}>{i}</option>)}
                   </select>
@@ -245,9 +261,9 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
             </>
           )}
         </div>
-        {problems.length > 0 && <p className="mt-3 text-sm text-warn">{problems.join(' ')}</p>}
+        {problems.length > 0 && <p className="mt-3 text-sm font-medium text-signal-dark">{problems.join(' ')}</p>}
         {error && <div className="mt-3"><ErrorNote>{error}</ErrorNote></div>}
-        <div className="mt-4 flex items-center gap-3">
+        <div className="mt-5 flex flex-wrap items-center gap-3">
           <button type="button" className="btn-primary" disabled={busy || problems.length > 0} onClick={create}>
             {busy ? 'Computing…' : 'Create chart'}
           </button>
@@ -257,19 +273,25 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
 
       {busy && <Spinner label="Computing chart on the server…" />}
       {charts.length === 0 ? (
-        <p className="text-sm text-ink-soft">No charts yet. Choose a chart type and columns above.</p>
+        <div className="card p-8 text-center text-sm text-ink-soft">
+          No charts yet. Choose a chart type and columns above.
+        </div>
       ) : (
-        [...charts].reverse().map((c) => (
-          <article key={c.id} className="card p-4">
-            <div className="mb-2 flex items-start justify-between gap-3">
-              <h3 className="font-semibold">{c.title}</h3>
-              <button type="button" className="btn-secondary" onClick={() => remove(c.id)} aria-label={`Remove chart ${c.title}`}>
-                <Trash2 aria-hidden className="h-4 w-4" />
-              </button>
-            </div>
-            <ResultView result={c} compact />
-          </article>
-        ))
+        <div className="space-y-5">
+          {[...charts].reverse().map((c) => (
+            <article key={c.id} className="plate overflow-hidden">
+              <div className="flex items-center justify-between gap-3 border-b border-paper-line bg-paper px-5 py-3.5">
+                <h3 className="font-serif text-lg font-semibold text-ink">{c.title}</h3>
+                <button type="button" className="btn-secondary py-1.5 text-xs text-ink-soft hover:border-signal hover:bg-signal hover:text-white" onClick={() => remove(c.id)} aria-label={`Remove chart ${c.title}`}>
+                  <Trash2 aria-hidden className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="p-4 sm:p-6">
+                <ResultView result={c} compact />
+              </div>
+            </article>
+          ))}
+        </div>
       )}
     </div>
   );

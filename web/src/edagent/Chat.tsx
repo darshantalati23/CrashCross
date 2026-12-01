@@ -11,7 +11,7 @@ const GEMINI_PRESETS = [
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
   { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (preview)' },
 ];
-const defaultModel = (provider: string) => provider === 'gemini' ? GEMINI_PRESETS[0].id : 'auto';
+const defaultModel = (provider: string) => (provider === 'gemini' ? GEMINI_PRESETS[0].id : 'auto');
 
 export function Chat({ session, health, onResultsChange }: {
   session: SessionPayload; health: Health; onResultsChange: (r: SessionPayload['results']) => void;
@@ -113,7 +113,7 @@ export function Chat({ session, health, onResultsChange }: {
       <Callout kind="note" title="Chat is optional and not configured on this server">
         <p>
           The EDAgent server has no AI provider key, so dataset chat is turned off. Everything else — overview, quality checks, charts and
-          exports — works without it. Operators can enable chat by setting a provider key (<code>ANTHROPIC_API_KEY</code>, <code>GEMINI_API_KEY</code> or <code>XAI_API_KEY</code>) on the backend (see the
+          exports — works without it. Operators can enable chat by setting a provider key (<code className="rounded bg-white/80 px-1 py-0.5 font-mono text-xs">ANTHROPIC_API_KEY</code>, <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-xs">GEMINI_API_KEY</code> or <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-xs">XAI_API_KEY</code>) on the backend (see the
           deployment guide).
         </p>
       </Callout>
@@ -121,7 +121,7 @@ export function Chat({ session, health, onResultsChange }: {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <Callout kind="note" title="How chat answers are produced">
         <p>
           The AI only chooses one approved analysis (such as a summary, a grouped aggregate, a correlation or a chart) on <strong>your uploaded
@@ -131,16 +131,16 @@ export function Chat({ session, health, onResultsChange }: {
         </p>
       </Callout>
 
-      <div className="card space-y-3 p-4">
+      <div className="plate space-y-4 p-5">
         <div className="flex flex-wrap items-end gap-3">
           <div>
-            <label htmlFor="llm-provider" className="block text-sm font-semibold">Provider</label>
+            <label htmlFor="llm-provider" className="block text-sm font-semibold text-ink">Provider</label>
             <select id="llm-provider" className="input mt-1" value={provider} disabled={busy} onChange={(e) => { setProvider(e.target.value); resetCheck(e.target.value); }}>
               {usable.map((p) => <option key={p.id} value={p.id}>{p.label}{p.server_configured ? ' (server key)' : ''}</option>)}
             </select>
           </div>
           <div>
-            <label htmlFor="llm-model" className="block text-sm font-semibold">Model</label>
+            <label htmlFor="llm-model" className="block text-sm font-semibold text-ink">Model</label>
             <select id="llm-model" className="input mt-1" value={model} disabled={busy}
               onChange={(e) => { cancelCheck(); setModel(e.target.value); setCheck(null); setCheckError(null); }}>
               {presets.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
@@ -155,8 +155,8 @@ export function Chat({ session, health, onResultsChange }: {
         </div>
         {provider === 'gemini' && <p className="text-xs text-ink-soft">Presets have a published free tier; project quotas and billing settings apply. You can chat without checking first. Checks stop within 25 seconds.</p>}
         {health.ai.byok_allowed && (
-          <div>
-            <label htmlFor="byok" className="flex items-center gap-2 text-sm font-semibold"><KeyRound aria-hidden className="h-4 w-4" /> API key{cur?.server_configured ? ' (optional — this server has one)' : ''}</label>
+          <div className="border-t border-paper-line pt-3">
+            <label htmlFor="byok" className="flex items-center gap-2 text-sm font-semibold text-ink"><KeyRound aria-hidden className="h-4 w-4 text-accent" /> API key{cur?.server_configured ? ' (optional — this server has one)' : ''}</label>
             <input id="byok" type="password" autoComplete="off" spellCheck={false} className="input mt-1 w-full max-w-md" placeholder={cur?.key_hint}
               value={byok} onChange={(e) => { setByok(e.target.value); resetCheck(); }} />
             <p className="mt-1 text-xs text-ink-soft">
@@ -176,14 +176,16 @@ export function Chat({ session, health, onResultsChange }: {
 
       <div className="space-y-4" aria-live="polite">
         {thread.length === 0 && (
-          <p className="text-sm text-ink-soft">Ask a question about <strong>{session.filename}</strong>. Try one of the suggestions below.</p>
+          <div className="card p-5 text-sm text-ink-soft">
+            Ask a question about <strong className="text-ink">{session.filename}</strong>. Try one of the suggestions below.
+          </div>
         )}
         {thread.map((m, i) => (
-          <div key={(m as { id?: string }).id ?? i} className="space-y-2">
-            <p className="ml-auto w-fit max-w-[85%] rounded-lg bg-accent px-3 py-2 text-sm text-white">{m.question}</p>
-            <div className="card max-w-full p-4">
-              <p className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">
-                <Bot aria-hidden className="h-4 w-4" />
+          <div key={(m as { id?: string }).id ?? i} className="space-y-2.5">
+            <p className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-sm bg-obsidian px-4 py-2.5 text-sm font-medium text-white shadow-card">{m.question}</p>
+            <div className="plate max-w-full p-5">
+              <p className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">
+                <Bot aria-hidden className="h-4 w-4 text-accent" />
                 {m.type === 'answer' && (m.explanation_source === 'ai'
                   ? <Badge tone="ok"><ShieldCheck aria-hidden className="mr-1 h-3 w-3" />AI explanation · numbers checked</Badge>
                   : <Badge tone="neutral">Summary from computed values</Badge>)}
@@ -193,24 +195,24 @@ export function Chat({ session, health, onResultsChange }: {
               </p>
               {m.type === 'answer' ? (
                 <>
-                  <p className="leading-relaxed">{m.explanation}</p>
+                  <p className="leading-relaxed text-ink">{m.explanation}</p>
                   {m.withheld_numbers && m.withheld_numbers.length > 0 && (
-                    <p className="mt-1 text-xs text-ink-faint">An AI-written explanation was withheld because it contained numbers not present in the result ({m.withheld_numbers.join(', ')}).</p>
+                    <p className="mt-1.5 text-xs text-ink-faint">An AI-written explanation was withheld because it contained numbers not present in the result ({m.withheld_numbers.join(', ')}).</p>
                   )}
                   {m.result && (
-                    <div className="mt-3">
+                    <div className="mt-3.5">
                       <ResultView result={m.result} compact />
-                      <Disclosure summary="What was computed" className="mt-2">
-                        <code className="break-all text-xs">{m.result.operation}({JSON.stringify(m.result.params)})</code>
+                      <Disclosure summary="What was computed" className="mt-2.5">
+                        <code className="break-all font-mono text-xs">{m.result.operation}({JSON.stringify(m.result.params)})</code>
                       </Disclosure>
                     </div>
                   )}
                 </>
               ) : (
                 <>
-                  <p>{m.message}</p>
+                  <p className="text-ink">{m.message}</p>
                   {m.options && m.options.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-2">
+                    <div className="mt-3 flex flex-wrap gap-2">
                       {m.options.map((o) => <button key={o} type="button" className="btn-secondary" disabled={busy || !aiOn} onClick={() => ask(`${m.question} — ${o}`)}>{o}</button>)}
                     </div>
                   )}
@@ -226,9 +228,9 @@ export function Chat({ session, health, onResultsChange }: {
       <div className="flex flex-wrap gap-2">
         {suggestions.map((s) => <button key={s} type="button" className="btn-secondary text-xs" disabled={busy || !aiOn} onClick={() => ask(s)}>{s}</button>)}
       </div>
-      <form onSubmit={submit} className="flex gap-2">
+      <form onSubmit={submit} className="plate flex flex-wrap gap-2.5 p-3.5">
         <label htmlFor="chat-q" className="sr-only">Question about your dataset</label>
-        <input id="chat-q" className="input flex-1" maxLength={1000} placeholder={aiOn ? 'Ask about this dataset…' : 'Choose a provider and add a key above to enable chat'}
+        <input id="chat-q" className="input min-w-[14rem] flex-1" maxLength={1000} placeholder={aiOn ? 'Ask about this dataset…' : 'Choose a provider and add a key above to enable chat'}
           value={q} onChange={(e) => setQ(e.target.value)} disabled={!aiOn || busy} />
         <button type="submit" className="btn-primary" disabled={!aiOn || busy || !q.trim()}>
           <Send aria-hidden className="h-4 w-4" /> {busy ? 'Thinking…' : 'Ask'}

@@ -159,7 +159,7 @@ function PdfPage({ doc, pageNumber, height, lazy = false, onNavigate }: {
     <div
       ref={wrap}
       data-page={pageNumber}
-      className="relative bg-white shadow-md"
+      className="relative bg-white shadow-elevated ring-1 ring-black/20"
       style={{ width: approxW, height: size?.h ?? height }}
       aria-label={`Report page ${pageNumber}`}
       role="region"
@@ -179,7 +179,7 @@ function PdfPage({ doc, pageNumber, height, lazy = false, onNavigate }: {
       </div>
       {!rendered && (shouldRender || !lazy) && (
         <div role="status" className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-ink-faint">
-          <span className="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent motion-reduce:animate-none" />
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-signal border-t-transparent motion-reduce:animate-none" />
           Rendering page {pageNumber}…
         </div>
       )}
@@ -332,121 +332,140 @@ export function ReportPage() {
   useEffect(() => setPageInput(String(page)), [page]);
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6 lg:px-8">
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="font-serif text-3xl font-semibold">The report</h1>
-          <p className="mt-1 text-ink-soft">
-            “Exploratory Data Analysis on Road Accidents in Allegheny County, Pennsylvania” — Group B8, IT 462, 1 December 2026 · {total} pages.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <a className="btn-primary" href={PDF_URL} download={DOWNLOAD_NAME}><Download aria-hidden className="h-4 w-4" /> Download PDF</a>
-          <a className="btn-secondary" href={PDF_URL} target="_blank" rel="noreferrer"><ExternalLink aria-hidden className="h-4 w-4" /> Open in browser viewer</a>
-        </div>
-      </div>
-
-      <div ref={shell} className={`card flex flex-col overflow-hidden ${fullscreen ? 'h-screen rounded-none' : ''}`} style={fullscreen ? undefined : { height: 'calc(100vh - 11rem)', minHeight: 520 }}>
-        <div className="flex flex-wrap items-center gap-2 border-b border-paper-line bg-paper px-3 py-2" role="toolbar" aria-label="Report viewer controls">
-          <button type="button" className="btn-secondary" onClick={prev} disabled={page <= 1 || !!flip} aria-label="Previous page"><ChevronLeft className="h-4 w-4" /></button>
-          <label className="flex items-center gap-1.5 text-sm">
-            <span className="sr-only">Page number</span>
-            Page
-            <input
-              className="input w-16 py-1 text-center"
-              inputMode="numeric"
-              value={pageInput}
-              onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
-              onKeyDown={(e) => e.key === 'Enter' && goTo(Number(pageInput) || 1)}
-              onBlur={() => goTo(Number(pageInput) || page)}
-            />
-            of {total}
-            {pageLabels && page > 1 && <span className="ml-1 text-xs text-ink-faint">(printed {pageLabels[page - 1]})</span>}
-          </label>
-          <button type="button" className="btn-secondary" onClick={next} disabled={(effectiveMode === 'book' ? spread[spread.length - 1] : page) >= total || !!flip} aria-label="Next page"><ChevronRight className="h-4 w-4" /></button>
-          <label className="ml-1 flex items-center gap-1.5 text-sm">
-            <span className="hidden sm:inline">Go to</span>
-            <select className="input py-1" value="" onChange={(e) => e.target.value && goTo(Number(e.target.value))} aria-label="Jump to section">
-              <option value="">Section…</option>
-              {OUTLINE.map(([l, p]) => <option key={l} value={p}>{l} (p. {p})</option>)}
-            </select>
-          </label>
-          <span className="mx-1 hidden h-6 w-px bg-paper-line sm:block" />
-          <button type="button" className="btn-secondary" onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))} disabled={zoom <= 0.5} aria-label="Zoom out" title={zoom <= 0.5 ? 'Minimum zoom (50%)' : 'Zoom out'}><ZoomOut className="h-4 w-4" /></button>
-          <span className="w-12 text-center text-sm tabular-nums" aria-live="polite">{Math.round(zoom * 100)}%</span>
-          <button type="button" className="btn-secondary" onClick={() => setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))} disabled={zoom >= 3} aria-label="Zoom in" title={zoom >= 3 ? 'Maximum zoom (300%)' : 'Zoom in'}><ZoomIn className="h-4 w-4" /></button>
-          <button type="button" className="btn-secondary" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
-            {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-          </button>
-          <div className="ml-auto">
-            {isWide ? (
-              <Segmented label="Reading mode" value={mode} onChange={setMode}
-                options={[{ value: 'book', label: 'Book' }, { value: 'scroll', label: 'Scroll' }]} />
-            ) : (
-              <span className="flex items-center gap-1 text-xs text-ink-faint"><Rows3 aria-hidden className="h-4 w-4" /> Scroll view</span>
-            )}
+    <div>
+      <header className="bg-survey-grid border-b border-obsidian-border text-white">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-end justify-between gap-4 px-4 py-8 lg:px-8">
+          <div>
+            <span className="inline-flex items-center gap-2 rounded-full border border-signal/50 bg-signal/15 px-3 py-0.5 font-mono text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-red-200">
+              Original publication · {total}-page PDF
+            </span>
+            <h1 className="mt-2 font-serif text-3xl font-semibold tracking-tight text-white sm:text-4xl">The report</h1>
+            <p className="mt-1.5 text-white/75">
+              “Exploratory Data Analysis on Road Accidents in Allegheny County, Pennsylvania” — Group B8, IT 462, 1 December 2026 · {total} pages.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2.5">
+            <a className="btn-primary" href={PDF_URL} download={DOWNLOAD_NAME}><Download aria-hidden className="h-4 w-4" /> Download PDF (9.1 MB)</a>
+            <a className="btn-dark" href={PDF_URL} target="_blank" rel="noreferrer"><ExternalLink aria-hidden className="h-4 w-4" /> Open in browser viewer</a>
           </div>
         </div>
+      </header>
 
-        {error ? (
-          <div className="space-y-3 p-4">
-            <ErrorNote>The interactive reader could not load ({error}). The browser’s built-in PDF viewer is shown instead.</ErrorNote>
-            <object data={PDF_URL} type="application/pdf" className="h-[75vh] w-full" aria-label="Report PDF">
-              <p className="text-sm">Your browser cannot display PDFs inline. <a className="link" href={PDF_URL} download={DOWNLOAD_NAME}>Download the report</a>.</p>
-            </object>
-          </div>
-        ) : !doc ? (
-          <div className="flex flex-1 items-center justify-center"><Spinner label="Loading the report…" /></div>
-        ) : effectiveMode === 'book' ? (
-          <div ref={stage} className="relative flex-1 overflow-auto bg-[#e9e6df]">
-            <div className="flex min-h-full items-center justify-center p-4" style={{ perspective: 2400 }}>
-              <div className="relative flex" aria-live="polite" aria-label={`Showing page${spread.length > 1 ? 's' : ''} ${spread.join(' and ')}`}>
-                {(() => {
-                  const shown = flip ? flip.under : spread;
-                  const cover = shown.length === 1 && shown[0] === 1;
-                  return (
-                    <>
-                      {cover && <div style={{ width: pageH * 0.7727 }} aria-hidden />}
-                      {shown.map((n) => <PdfPage key={`${n}-${pageH}`} doc={doc} pageNumber={n} height={pageH} onNavigate={goTo} />)}
-                      {shown.length === 1 && !cover && <div style={{ width: pageH * 0.7727 }} aria-hidden />}
-                    </>
-                  );
-                })()}
-                <div aria-hidden className="pointer-events-none absolute inset-y-0 left-1/2 w-6 -translate-x-1/2 bg-gradient-to-r from-transparent via-black/10 to-transparent" />
-                {flip && (
-                  <div
-                    aria-hidden
-                    className="page-leaf absolute top-0"
-                    style={{
-                      width: '50%', height: '100%',
-                      left: flip.dir === 1 ? '50%' : 0,
-                      transformOrigin: flip.dir === 1 ? 'left center' : 'right center',
-                      transformStyle: 'preserve-3d',
-                      animation: `${flip.dir === 1 ? 'leaf-forward' : 'leaf-back'} 650ms ease-in-out forwards`,
-                    }}
-                  >
-                    <img src={flip.front} alt="" className="absolute inset-0 h-full w-full shadow-xl" style={{ backfaceVisibility: 'hidden' }} />
-                    <img src={flip.back} alt="" className="absolute inset-0 h-full w-full shadow-xl" style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }} />
-                  </div>
-                )}
-              </div>
+      <div className="mx-auto max-w-7xl px-4 py-6 lg:px-8">
+        <div ref={shell} className={`flex flex-col overflow-hidden rounded-2xl border-2 border-ink bg-white shadow-elevated ${fullscreen ? 'h-screen rounded-none border-0' : ''}`} style={fullscreen ? undefined : { height: 'calc(100vh - 12rem)', minHeight: 540 }}>
+          <div className="flex flex-wrap items-center gap-2 border-b border-paper-line bg-paper px-3.5 py-2.5" role="toolbar" aria-label="Report viewer controls">
+            <div className="flex items-center gap-1.5">
+              <button type="button" className="btn-secondary px-2.5 py-1.5" onClick={prev} disabled={page <= 1 || !!flip} aria-label="Previous page"><ChevronLeft className="h-4 w-4" /></button>
+              <label className="flex items-center gap-1.5 text-sm text-ink-soft">
+                <span className="sr-only">Page number</span>
+                <span>Page</span>
+                <input
+                  className="input w-14 py-1 text-center font-mono text-xs"
+                  inputMode="numeric"
+                  value={pageInput}
+                  onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
+                  onKeyDown={(e) => e.key === 'Enter' && goTo(Number(pageInput) || 1)}
+                  onBlur={() => goTo(Number(pageInput) || page)}
+                />
+                <span className="font-mono text-xs text-ink-faint">
+                  of {total}
+                  {pageLabels && page > 1 && <span className="ml-1">(printed {pageLabels[page - 1]})</span>}
+                </span>
+              </label>
+              <button type="button" className="btn-secondary px-2.5 py-1.5" onClick={next} disabled={(effectiveMode === 'book' ? spread[spread.length - 1] : page) >= total || !!flip} aria-label="Next page"><ChevronRight className="h-4 w-4" /></button>
             </div>
-            <button type="button" onClick={prev} disabled={page <= 1} aria-label="Previous pages"
-              className="absolute left-2 top-1/2 hidden -translate-y-1/2 rounded-full bg-white/80 p-2 shadow hover:bg-white disabled:opacity-30 xl:block"><ChevronLeft className="h-6 w-6" /></button>
-            <button type="button" onClick={next} disabled={spread[spread.length - 1] >= total} aria-label="Next pages"
-              className="absolute right-2 top-1/2 hidden -translate-y-1/2 rounded-full bg-white/80 p-2 shadow hover:bg-white disabled:opacity-30 xl:block"><ChevronRight className="h-6 w-6" /></button>
+
+            <span className="mx-1 hidden h-6 w-px bg-paper-line sm:block" />
+
+            <label className="flex items-center gap-1.5 text-sm text-ink-soft">
+              <span className="hidden sm:inline">Go to</span>
+              <select className="input py-1.5 text-sm" value="" onChange={(e) => e.target.value && goTo(Number(e.target.value))} aria-label="Jump to section">
+                <option value="">Section…</option>
+                {OUTLINE.map(([l, p]) => <option key={l} value={p}>{l} (p. {p})</option>)}
+              </select>
+            </label>
+
+            <span className="mx-1 hidden h-6 w-px bg-paper-line sm:block" />
+
+            <div className="flex items-center gap-1">
+              <button type="button" className="btn-secondary px-2.5 py-1.5" onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))} disabled={zoom <= 0.5} aria-label="Zoom out" title={zoom <= 0.5 ? 'Minimum zoom (50%)' : 'Zoom out'}><ZoomOut className="h-4 w-4" /></button>
+              <span className="w-12 text-center font-mono text-xs tabular-nums text-ink-soft" aria-live="polite">{Math.round(zoom * 100)}%</span>
+              <button type="button" className="btn-secondary px-2.5 py-1.5" onClick={() => setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))} disabled={zoom >= 3} aria-label="Zoom in" title={zoom >= 3 ? 'Maximum zoom (300%)' : 'Zoom in'}><ZoomIn className="h-4 w-4" /></button>
+              <button type="button" className="btn-secondary ml-1 px-2.5 py-1.5" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
+                {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              </button>
+            </div>
+
+            <div className="ml-auto">
+              {isWide ? (
+                <Segmented label="Reading mode" value={mode} onChange={setMode}
+                  options={[{ value: 'book', label: 'Book' }, { value: 'scroll', label: 'Scroll' }]} />
+              ) : (
+                <span className="flex items-center gap-1 font-mono text-xs text-ink-faint"><Rows3 aria-hidden className="h-4 w-4" /> Scroll view</span>
+              )}
+            </div>
           </div>
-        ) : (
-          <div ref={(el) => { scrollBox.current = el; stage.current = el; }} className="flex-1 overflow-auto bg-[#e9e6df]">
-            <ScrollPages doc={doc} pages={pages} width={zoom} onVisible={onVisible} onNavigate={goTo} initialPage={page} onInitialScroll={() => { suppressVisible.current = Date.now() + 1500; }} />
-          </div>
-        )}
+
+          {error ? (
+            <div className="space-y-3 p-4">
+              <ErrorNote>The interactive reader could not load ({error}). The browser’s built-in PDF viewer is shown instead.</ErrorNote>
+              <object data={PDF_URL} type="application/pdf" className="h-[75vh] w-full" aria-label="Report PDF">
+                <p className="text-sm">Your browser cannot display PDFs inline. <a className="link" href={PDF_URL} download={DOWNLOAD_NAME}>Download the report</a>.</p>
+              </object>
+            </div>
+          ) : !doc ? (
+            <div className="flex flex-1 items-center justify-center bg-[#182028] text-white"><Spinner label="Loading the report…" /></div>
+          ) : effectiveMode === 'book' ? (
+            <div ref={stage} className="relative flex-1 overflow-auto bg-[#1b242c]">
+              <div className="flex min-h-full items-center justify-center p-5" style={{ perspective: 2400 }}>
+                <div className="relative flex" aria-live="polite" aria-label={`Showing page${spread.length > 1 ? 's' : ''} ${spread.join(' and ')}`}>
+                  {(() => {
+                    const shown = flip ? flip.under : spread;
+                    const cover = shown.length === 1 && shown[0] === 1;
+                    return (
+                      <>
+                        {cover && <div style={{ width: pageH * 0.7727 }} aria-hidden />}
+                        {shown.map((n) => <PdfPage key={`${n}-${pageH}`} doc={doc} pageNumber={n} height={pageH} onNavigate={goTo} />)}
+                        {shown.length === 1 && !cover && <div style={{ width: pageH * 0.7727 }} aria-hidden />}
+                      </>
+                    );
+                  })()}
+                  <div aria-hidden className="pointer-events-none absolute inset-y-0 left-1/2 w-6 -translate-x-1/2 bg-gradient-to-r from-transparent via-black/20 to-transparent" />
+                  {flip && (
+                    <div
+                      aria-hidden
+                      className="page-leaf absolute top-0"
+                      style={{
+                        width: '50%', height: '100%',
+                        left: flip.dir === 1 ? '50%' : 0,
+                        transformOrigin: flip.dir === 1 ? 'left center' : 'right center',
+                        transformStyle: 'preserve-3d',
+                        animation: `${flip.dir === 1 ? 'leaf-forward' : 'leaf-back'} 650ms ease-in-out forwards`,
+                      }}
+                    >
+                      <img src={flip.front} alt="" className="absolute inset-0 h-full w-full shadow-xl" style={{ backfaceVisibility: 'hidden' }} />
+                      <img src={flip.back} alt="" className="absolute inset-0 h-full w-full shadow-xl" style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }} />
+                    </div>
+                  )}
+                </div>
+              </div>
+              <button type="button" onClick={prev} disabled={page <= 1} aria-label="Previous pages"
+                className="absolute left-3 top-1/2 hidden -translate-y-1/2 rounded-full border border-white/20 bg-obsidian/90 p-3 text-white shadow-elevated transition-all hover:bg-signal disabled:opacity-25 xl:block"><ChevronLeft className="h-5 w-5" /></button>
+              <button type="button" onClick={next} disabled={spread[spread.length - 1] >= total} aria-label="Next pages"
+                className="absolute right-3 top-1/2 hidden -translate-y-1/2 rounded-full border border-white/20 bg-obsidian/90 p-3 text-white shadow-elevated transition-all hover:bg-signal disabled:opacity-25 xl:block"><ChevronRight className="h-5 w-5" /></button>
+            </div>
+          ) : (
+            <div ref={(el) => { scrollBox.current = el; stage.current = el; }} className="flex-1 overflow-auto bg-[#1b242c]">
+              <ScrollPages doc={doc} pages={pages} width={zoom} onVisible={onVisible} onNavigate={goTo} initialPage={page} onInitialScroll={() => { suppressVisible.current = Date.now() + 1500; }} />
+            </div>
+          )}
+        </div>
+        <p className="mt-3 flex items-center gap-2 text-sm text-ink-faint">
+          <BookOpen aria-hidden className="h-4 w-4 text-signal" />
+          Text in the reader is selectable. Use ← / → keys to turn pages. Book mode is used on wide screens without a reduced-motion preference;
+          the scroll view is used otherwise.
+        </p>
       </div>
-      <p className="mt-3 flex items-center gap-2 text-sm text-ink-faint">
-        <BookOpen aria-hidden className="h-4 w-4" />
-        Text in the reader is selectable. Use ← / → keys to turn pages. Book mode is used on wide screens without a reduced-motion preference;
-        the scroll view is used otherwise.
-      </p>
     </div>
   );
 }
@@ -499,7 +518,7 @@ function ScrollPages({ doc, pages, width, onVisible, onNavigate, initialPage, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [w]);
   return (
-    <div ref={box} className="flex flex-col items-center gap-4 p-3">
+    <div ref={box} className="flex flex-col items-center gap-5 p-5">
       {pages.map((n) => <PdfPage key={`${n}-${Math.round(h)}`} doc={doc} pageNumber={n} height={h} lazy onNavigate={onNavigate} />)}
     </div>
   );

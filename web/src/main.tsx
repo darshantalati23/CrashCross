@@ -16,10 +16,13 @@ const EDAgentPage = lazy(() => import('./edagent/EDAgentPage').then((m) => ({ de
 function NotFound() {
   return (
     <div className="mx-auto max-w-2xl px-4 py-16 text-center">
-      <h1 className="font-serif text-3xl font-semibold">Page not found</h1>
-      <p className="mt-3 text-ink-soft">
-        <Link className="link" to="/">Return to the overview</Link>.
-      </p>
+      <div className="plate p-8">
+        <p className="font-stat text-6xl font-bold text-signal">404</p>
+        <h1 className="mt-2 font-serif text-3xl font-semibold text-ink">Page not found</h1>
+        <p className="mt-3 text-ink-soft">
+          <Link className="link" to="/">Return to the overview</Link>.
+        </p>
+      </div>
     </div>
   );
 }
@@ -28,7 +31,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
       <Layout>
-        <Suspense fallback={<div className="mx-auto max-w-7xl px-4"><Spinner label="Loading pageâ€¦" /></div>}>
+        <Suspense fallback={<div className="mx-auto max-w-7xl px-4"><Spinner label="Loading page…" /></div>}>
           <Routes>
             <Route path="/" element={<Overview />} />
             <Route path="/introduction" element={<ResearchChapter key={1} number={1} />} />

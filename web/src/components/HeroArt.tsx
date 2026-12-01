@@ -45,8 +45,8 @@ const CSS = `
 }
 @keyframes hero-road-draw {
   0% { stroke-dashoffset: 1.06; opacity: 0; }
-  38% { stroke-dashoffset: 0; opacity: 0.85; }
-  74% { stroke-dashoffset: 0; opacity: 0.85; }
+  38% { stroke-dashoffset: 0; opacity: 0.82; }
+  74% { stroke-dashoffset: 0; opacity: 0.82; }
   100% { stroke-dashoffset: -1.06; opacity: 0; }
 }
 @keyframes hero-contour-draw {
@@ -61,7 +61,7 @@ const CSS = `
 }
 @keyframes hero-ripple {
   0% { transform: scale(0.1); opacity: 0; }
-  14% { opacity: 0.55; }
+  14% { opacity: 0.6; }
   100% { transform: scale(1); opacity: 0; }
 }
 @media (hover: none) and (pointer: coarse) {
@@ -72,13 +72,13 @@ const CSS = `
     animation: none !important;
     stroke-dasharray: none !important;
     stroke-dashoffset: 0 !important;
-    opacity: 0.45 !important;
+    opacity: 0.4 !important;
   }
   .hero-contour-draw {
     animation: none !important;
     stroke-dasharray: none !important;
     stroke-dashoffset: 0 !important;
-    opacity: 0.25 !important;
+    opacity: 0.22 !important;
   }
   .hero-ripple-ring,
   .hero-dot {
@@ -89,7 +89,7 @@ const CSS = `
 `;
 
 export function HeroArt({ variant = 'combined' }: { variant?: Variant }) {
-  const mask = 'linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.28) 26%, black 56%)';
+  const mask = 'linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.35) 28%, black 60%)';
   const showContours = variant === 'combined' || variant === 'contours';
   const showRoads = variant === 'combined' || variant === 'roads';
   const showRipples = variant === 'combined' || variant === 'ripples';
@@ -97,7 +97,7 @@ export function HeroArt({ variant = 'combined' }: { variant?: Variant }) {
   return (
     <div
       aria-hidden
-      className="hero-art-root pointer-events-none absolute inset-y-0 right-0 hidden w-[38%] overflow-hidden xl:block 2xl:w-[42%]"
+      className="hero-art-root pointer-events-none absolute inset-y-0 right-0 z-0 hidden w-[46%] overflow-hidden opacity-75 xl:block 2xl:w-[48%]"
       style={{ maskImage: mask, WebkitMaskImage: mask }}
     >
       <style>{CSS}</style>
@@ -110,10 +110,10 @@ export function HeroArt({ variant = 'combined' }: { variant?: Variant }) {
         strokeLinejoin="round"
       >
         {showContours && (
-          <g stroke="#7b8595">
+          <g stroke="#64748b">
             {CONTOURS.map((d, i) => (
               <g key={`contour-${i}`}>
-                <path d={d} stroke="#e4e1da" strokeWidth={0.9} opacity={0.55} />
+                <path d={d} stroke="#334155" strokeWidth={0.9} opacity={0.45} />
                 <path
                   d={d}
                   pathLength={1}
@@ -129,12 +129,12 @@ export function HeroArt({ variant = 'combined' }: { variant?: Variant }) {
         {showRoads && (
           <g>
             {ROADS.map((road, i) => {
-              const stroke = i % 2 === 0 ? '#1f5f8b' : '#164766';
-              const dotFill = road.warmDot ? '#dd8452' : '#1f5f8b';
-              const haloFill = road.warmDot ? '#fbefe4' : '#e7f0f7';
+              const stroke = road.warmDot ? '#e63b1f' : i % 2 === 0 ? '#14b8a6' : '#0f766e';
+              const dotFill = road.warmDot ? '#e63b1f' : '#14b8a6';
+              const haloFill = road.warmDot ? '#fca5a5' : '#99f6e4';
               return (
                 <g key={`road-${i}`}>
-                  <path d={road.d} stroke="#1f5f8b" strokeWidth={1.2} opacity={0.14} />
+                  <path d={road.d} stroke={stroke} strokeWidth={1.2} opacity={0.18} />
                   <path
                     id={`hero-road-${i}`}
                     d={road.d}
@@ -145,12 +145,12 @@ export function HeroArt({ variant = 'combined' }: { variant?: Variant }) {
                     style={{ animationDelay: `${i * 0.75}s` }}
                   />
                   <g className="hero-dot">
-                    <circle r={6} fill={haloFill} opacity={0.85}>
+                    <circle r={6} fill={haloFill} opacity={0.45}>
                       <animateMotion dur={`${9.5 + i * 1.1}s`} begin={`${i * 0.9}s`} repeatCount="indefinite">
                         <mpath href={`#hero-road-${i}`} />
                       </animateMotion>
                     </circle>
-                    <circle r={2.7} fill={dotFill}>
+                    <circle r={2.8} fill={dotFill}>
                       <animateMotion dur={`${9.5 + i * 1.1}s`} begin={`${i * 0.9}s`} repeatCount="indefinite">
                         <mpath href={`#hero-road-${i}`} />
                       </animateMotion>
@@ -163,7 +163,7 @@ export function HeroArt({ variant = 'combined' }: { variant?: Variant }) {
         )}
 
         {showRipples && variant === 'ripples' && (
-          <g transform="translate(270, 220)" stroke="#1f5f8b">
+          <g transform="translate(270, 220)" stroke="#14b8a6">
             {SOLO_RINGS.map((r, i) => (
               <circle
                 key={`solo-ring-${i}`}
@@ -188,14 +188,14 @@ export function HeroArt({ variant = 'combined' }: { variant?: Variant }) {
                     cx={0}
                     cy={0}
                     r={r}
-                    stroke={j.warm && rIdx === 0 ? '#9a4b12' : '#1f5f8b'}
-                    strokeWidth={rIdx === 0 ? 1.4 : 1.1}
+                    stroke={j.warm && rIdx === 0 ? '#e63b1f' : '#14b8a6'}
+                    strokeWidth={rIdx === 0 ? 1.5 : 1.1}
                     className="hero-ripple-ring"
                     style={{ animationDelay: `${j.delay + rIdx * 0.75}s` }}
                   />
                 ))}
-                <circle cx={0} cy={0} r={4.5} fill={j.warm ? '#fbefe4' : '#e7f0f7'} opacity={0.9} />
-                <circle cx={0} cy={0} r={2.3} fill={j.warm ? '#9a4b12' : '#1f5f8b'} opacity={0.8} />
+                <circle cx={0} cy={0} r={4.5} fill={j.warm ? '#fca5a5' : '#99f6e4'} opacity={0.45} />
+                <circle cx={0} cy={0} r={2.4} fill={j.warm ? '#e63b1f' : '#14b8a6'} opacity={0.95} />
               </g>
             ))}
           </g>
