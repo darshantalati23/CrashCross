@@ -1,6 +1,7 @@
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation, Link } from 'react-router-dom';
 import { Menu, X, FlaskConical, ArrowUpRight } from 'lucide-react';
+import { ensureEDAgentWarmup } from '../edagent/warmup';
 
 const TITLES: Record<string, string> = {
   '/': 'Overview',
@@ -68,6 +69,11 @@ export function Layout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   useEffect(() => setOpen(false), [pathname]);
+
+  // Warm up the EDAgent backend once when the site opens without blocking initial render.
+  useEffect(() => {
+    void ensureEDAgentWarmup();
+  }, []);
 
   // Escape closes the mobile menu and returns focus to its toggle.
   const toggle = useRef<HTMLButtonElement>(null);

@@ -4,6 +4,7 @@ import { BrowserRouter, Route, Routes, Link } from 'react-router-dom';
 import './index.css';
 import { Layout } from './components/Layout';
 import { Spinner } from './components/ui';
+import { EDAgentLoadingScreen } from './edagent/EDAgentStatus';
 import { Overview } from './pages/Overview';
 
 const research = () => import('./content/ResearchChapter');
@@ -43,7 +44,14 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/appendices" element={<Appendices />} />
             <Route path="/report" element={<ReportPage />} />
             <Route path="/resources" element={<ResourcesPage />} />
-            <Route path="/edagent" element={<EDAgentPage />} />
+            <Route
+              path="/edagent"
+              element={
+                <Suspense fallback={<EDAgentLoadingScreen />}>
+                  <EDAgentPage />
+                </Suspense>
+              }
+            />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>

@@ -1,11 +1,16 @@
-import { DragEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { DragEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Upload, FileWarning, RefreshCw, Download, Trash2, AlertTriangle, Info, Clock,
-  Database, Search, BarChart3, MessageSquareText, FileSpreadsheet, ShieldCheck, Layers,
+  Upload, FileWarning, Download, Trash2, AlertTriangle, Info, Clock,
+  Database, Search, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
 } from 'lucide-react';
 import { api, ApiError, Health, SessionPayload } from './api';
 import { ChartBuilder } from './ChartBuilder';
 import { Chat } from './Chat';
+import { EDAgentErrorPanel, EDAgentHeader, EDAgentLoadingPanel } from './EDAgentStatus';
+import {
+  ensureEDAgentWarmup, getCachedSession, getCachedSessionAgeMs,
+  getWarmupSnapshot, retryEDAgentWarmup, setCachedSession, subscribeWarmup,
+} from './warmup';
 import { Badge, Callout, DataTable, ErrorNote, Segmented, Spinner } from '../components/ui';
 import type { Cell, Row } from '../lib/data';
 
@@ -406,43 +411,78 @@ function ExportTab({ s, onDelete }: { s: SessionPayload; onDelete: () => void })
 }
 
 export function EDAgentPage() {
-  const [health, setHealth] = useState<Health | null>(null);
-  const [healthErr, setHealthErr] = useState<string | null>(null);
-  const [session, setSession] = useState<SessionPayload | null>(null);
+  const warmup = useSyncExternalStore(subscribeWarmup, getWarmupSnapshot, getWarmupSnapshot);
+  const health = warmup.health;
+  const healthErr = warmup.status === 'error' ? (warmup.error ?? 'The EDAgent server could not be reached.') : null;
+  const [session, setSession] = useState<SessionPayload | null>(() => getCachedSession(readSid()));
   const [restoring, setRestoring] = useState(false);
   const [expired, setExpired] = useState(false);
   const [tab, setTab] = useState<Tab>('overview');
 
-  const check = useCallback(() => {
-    setHealthErr(null);
-    setHealth(null);
-    api.health().then(setHealth).catch((e: ApiError) => setHealthErr(e.message));
+  useEffect(() => {
+    void ensureEDAgentWarmup();
   }, []);
-  useEffect(check, [check]);
+
+  const sidToRestore = health && !session ? readSid() : null;
+  const pendingRestore = Boolean(sidToRestore);
 
   useEffect(() => {
-    const sid = readSid();
-    if (!health || !sid || session) return;
+    if (!sidToRestore) return;
+    let active = true;
     setRestoring(true);
-    api.session(sid)
-      .then(setSession)
+    api.session(sidToRestore)
+      .then((s) => {
+        if (!active) return;
+        setCachedSession(s);
+        setSession(s);
+      })
       .catch((e: ApiError) => {
+        if (!active) return;
         if (e.status === 404) setExpired(true);
         writeSid(null);
+        setCachedSession(null);
       })
-      .finally(() => setRestoring(false));
+      .finally(() => {
+        if (active) setRestoring(false);
+      });
+    return () => { active = false; };
+  }, [sidToRestore]);
+
+  // If returning to EDAgent with a memory-cached session after a pause, silently verify it is still live.
+  useEffect(() => {
+    if (!health || !session || getCachedSessionAgeMs() <= 60_000) return;
+    let active = true;
+    api.session(session.session_id)
+      .then((s) => { if (active) setCachedSession(s); })
+      .catch((e: ApiError) => {
+        if (!active) return;
+        if (e.status === 404) {
+          writeSid(null);
+          setCachedSession(null);
+          setSession(null);
+          setExpired(true);
+        }
+      });
+    return () => { active = false; };
   }, [health, session]);
 
   const loaded = (s: SessionPayload) => {
     writeSid(s.session_id);
+    setCachedSession(s);
     setExpired(false);
     setSession(s);
     setTab('overview');
   };
-  const onResults = (results: SessionPayload['results']) => session && setSession({ ...session, results });
+  const onResults = (results: SessionPayload['results']) => {
+    if (!session) return;
+    const next = { ...session, results };
+    setCachedSession(next);
+    setSession(next);
+  };
   const close = async (remove: boolean) => {
     if (session && remove) await api.remove(session.session_id).catch(() => undefined);
     writeSid(null);
+    setCachedSession(null);
     setSession(null);
   };
 
@@ -450,63 +490,35 @@ export function EDAgentPage() {
   useEffect(() => {
     if (!session) return;
     const t = setInterval(() => {
-      api.session(session.session_id).catch((e: ApiError) => {
-        if (e.status === 404) {
-          writeSid(null);
-          setSession(null);
-          setExpired(true);
-        }
-      });
+      api.session(session.session_id)
+        .then((s) => setCachedSession(s))
+        .catch((e: ApiError) => {
+          if (e.status === 404) {
+            writeSid(null);
+            setCachedSession(null);
+            setSession(null);
+            setExpired(true);
+          }
+        });
     }, 5 * 60 * 1000);
     return () => clearInterval(t);
   }, [session]);
 
   return (
     <div>
-      {/* DARK WORKBENCH INSTRUMENT HEADER */}
-      <header className="bg-survey-grid border-b border-obsidian-border text-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-start justify-between gap-4 px-4 py-9 lg:px-8">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-400/40 bg-teal-400/15 px-3 py-0.5 font-mono text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-teal-200">
-                <ShieldCheck aria-hidden className="h-3.5 w-3.5" /> Additional tool · Isolated upload workbench
-              </span>
-            </div>
-            <h1 className="mt-2 font-serif text-3xl font-semibold tracking-tight text-white sm:text-5xl">EDAgent</h1>
-            <p className="mt-2 max-w-3xl text-white/75">
-              A general-purpose exploratory-analysis assistant for <em>your own</em> dataset: import a file, review its structure and quality,
-              build charts, optionally ask grounded questions, and export a report. It does not use or change the Allegheny County crash results
-              shown elsewhere on this site.
-            </p>
-          </div>
-
-          {health && (
-            <div className="flex flex-col items-start gap-1 rounded-xl border border-obsidian-border bg-obsidian-surface px-4 py-3 text-xs sm:items-end">
-              <span className="flex items-center gap-2 font-semibold text-teal-300">
-                <span className="h-2 w-2 rounded-full bg-teal-400" aria-hidden />
-                API connected
-              </span>
-              <span className="font-mono text-[0.7rem] text-white/65">
-                AI chat: {health.ai.server_configured ? 'Server key ready' : health.ai.byok_allowed ? 'BYOK enabled' : 'Unconfigured (optional)'}
-              </span>
-            </div>
-          )}
-        </div>
-      </header>
+      <EDAgentHeader health={health} />
 
       <div className="mx-auto max-w-7xl px-4 py-8 lg:px-8">
         {healthErr ? (
-          <div className="card space-y-3 p-6">
-            <ErrorNote>
-              {healthErr} The EDAgent server may be starting up (free hosting can take about a minute to wake) or may not be deployed for this site.
-            </ErrorNote>
-            <button type="button" className="btn-secondary" onClick={check}><RefreshCw aria-hidden className="h-4 w-4" /> Try again</button>
-            <p className="text-sm text-ink-faint">The research chapters, report and resources do not depend on this server.</p>
-          </div>
+          <EDAgentErrorPanel
+            message={healthErr}
+            errorCode={warmup.errorCode}
+            onRetry={() => { void retryEDAgentWarmup(); }}
+          />
         ) : !health ? (
-          <Spinner label="Connecting to the EDAgent server (this can take up to a minute if it was asleep)…" />
-        ) : restoring ? (
-          <Spinner label="Restoring your session…" />
+          <EDAgentLoadingPanel />
+        ) : restoring || pendingRestore ? (
+          <EDAgentLoadingPanel statusLabel="Restoring your session" />
         ) : !session ? (
           <div className="space-y-4">
             {expired && (

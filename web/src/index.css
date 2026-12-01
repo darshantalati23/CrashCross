@@ -152,3 +152,12 @@
   outline: 2px solid #e63b1f;
   outline-offset: 1px;
 }
+
+@keyframes edagent-progress {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+.edagent-progress-bar {
+  width: 34%;
+  animation: edagent-progress 1.6s ease-in-out infinite;
+}

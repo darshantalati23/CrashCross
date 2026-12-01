@@ -136,7 +136,8 @@ export interface SessionPayload {
 }
 
 export const api = {
-  health: () => request<Health>('/api/health', { timeoutMs: 95_000 }),
+  health: (options?: { timeoutMs?: number; signal?: AbortSignal }) =>
+    request<Health>('/api/health', { timeoutMs: options?.timeoutMs ?? 95_000, signal: options?.signal }),
   upload: (file: File, sheet?: string) => {
     const fd = new FormData();
     fd.append('file', file);
