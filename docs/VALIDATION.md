@@ -1,6 +1,20 @@
-# Validation record — 2026-11-20
+# Validation record
 
-## Full-table lookup round (milestone 9, latest)
+## Final v7 submission candidate (2026-12-01)
+
+- Data gate and verifier: 745 checks passed including all published SHA-256 checks, final report
+  figure and table numbering, and representative research values and denominators.
+- Production frontend build, 69 API tests and four existing frontend regressions passed. The API
+  suite reports one existing Starlette/AnyIO deprecation warning.
+- Browser: desktop and mobile navigation, representative exact-value hover, drag zoom, reset,
+  final figures and maps, Book and Scroll, corrected PDF contents links, Appendix H and the final
+  PDF download. The downloaded PDF matched the root checksum.
+- Synthetic CSV through the Vite API proxy: three profiled rows, one missing cell, two matches for
+  a full-table filter and an Alpha chart total of 10. The browser file picker timed out. Grounded
+  AI paths use the fake planner in the tests. A live provider call was not made.
+- The exact notebook is excluded, so there is no public notebook checksum comparison. See HANDOFF.
+
+## Full-table lookup round (milestone 9, historical v6)
 
 - Final checks passed: `python scripts/verify_site_data.py` (763 checks),
   `api/.venv/Scripts/python -m pytest api/tests -q` (69 tests), `cd web; npm run build`,

@@ -1,0 +1,4223 @@
+{
+  "abstract": "This project explores 248,810 police-reported crashes in Allegheny County, Pennsylvania, from 2004 to 2024, with the aim of understanding historical crash patterns, examining data quality and identifying circumstances associated with serious and fatal outcomes. The analysis reveals several interesting findings, including a substantial change in speed-limit availability during 2018 and an unusual concentration of crashes around 2 AM, where 41.30% of reports carry the alcohol-related flag. Geographical visualisations provide further insight into the spatial concentration of recorded crashes. Statistical analysis identifies collision category as the strongest of the tested categorical associations with severity, with serious/fatal outcomes accounting for 26.87% of known outcomes in hit-pedestrian collisions compared with 3.33% in angle collisions. Adjusted regression and sensitivity analysis help establish the strength and consistency of this association. Building on these findings, we evaluate nine statistical and machine learning workflows using chronological training and evaluation populations. Histogram Gradient Boosting achieves an Average Precision of 0.1548, improving upon the smoothed collision-category baseline of 0.1136, while feature importance and probability calibration provide further insight into model behaviour. The complete analysis is implemented in a reproducible notebook that generates 25 figures and 115 numerical datasets. To make the findings more accessible, we also developed CrashCross, an interactive research platform, alongside EDAgent, a general-purpose EDA prototype for exploring user-uploaded datasets.",
+  "appendicesLead": "The appendices retain detailed evidence where it aids verification. Full-precision tables, additional diagnostics and plotting data remain in the accompanying output archive. File identifiers below correspond to its table and figure catalogues.",
+  "chapters": {
+    "1": {
+      "title": "Introduction",
+      "page": 12,
+      "blocks": [
+        {
+          "kind": "heading",
+          "id": "sec-1-1",
+          "number": "1.1",
+          "title": "Motivation and research questions",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>A crash report records more than an accident location. It describes the vehicles and people involved, the circumstances of the crash and the severity of its outcome. Collecting such reports over many years allows us to study differences that are difficult to recognise in individual incidents. It also raises a question about the quality of the information itself: a field that is well recorded in one year may be almost absent in another.</p><p>We study the Allegheny County Crash Data resource published through the Western Pennsylvania Regional Data Center (WPRDC) <a href=\"/report?page=68\">[1]</a>. It contains 248,810 reports and 191 variables spanning 2004–2024. Each row describes a crash, not a person or a vehicle. The project addresses four questions:</p><ol><li>What temporal, environmental, collision and road-user patterns appear in the archive, and how does reporting completeness affect them?</li><li>Among known outcomes from 2016–2023, which circumstances are associated with serious or fatal outcomes, and how sensitive are these comparisons to missing information?</li><li>Where are crashes geographically concentrated, and what level of location detail do the records support?</li><li>How much severity-ranking information do classifiers trained in 2016–2021 add beyond a collision-category lookup on the 2022–2024 evaluation records?</li></ol>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-1-2",
+          "number": "1.2",
+          "title": "Study populations",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The source archive is suitable for compatible descriptive counts. PennDOT adopted the federal injury-severity standard on 1 January 2016. Its official crash statistics report explains that the revised definitions make injury-severity categories inconsistent across the transition <a href=\"/report?page=68\">[2, p. 7]</a>. Modern severity labels are therefore restricted to 2016 onward. The statistical comparisons end in 2023 because hour and illumination coverage falls sharply in 2024. The classifiers use a restricted feature set that excludes those fields, allowing later-period evaluation through 2024.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 1.1",
+          "caption": "Analytical populations used throughout the project.",
+          "rows": [
+            [
+              "Population",
+              "Records",
+              "Purpose"
+            ],
+            [
+              "Complete archive, 2004–2024",
+              "248,810",
+              "Historical counts, data-quality analysis and geographical concentration"
+            ],
+            [
+              "Modern-era reports, 2016–2024",
+              "103,890",
+              "Modern severity composition and outcome availability"
+            ],
+            [
+              "Modern-era known outcomes, 2016–2024",
+              "86,357",
+              "Eligible supervised learning population"
+            ],
+            [
+              "Common-era reports, 2016–2023",
+              "93,662",
+              "Outcome coverage and missing-outcome investigations"
+            ],
+            [
+              "Common-era known outcomes, 2016–2023",
+              "77,476",
+              "Conditional severity comparisons and statistical inference"
+            ],
+            [
+              "ML training, 2016–2021",
+              "58,660",
+              "Fitting preprocessing steps, baselines and classifiers"
+            ],
+            [
+              "ML evaluation, 2022–2024",
+              "27,697",
+              "Later-period evaluation of fitted workflows"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Of the 144,920 pre-2016 reports, none is assigned a modern binary outcome. This is distinct from the 17,533 unknown outcomes among the 103,890 modern reports. The common-era statistical population contains 3,233 serious/fatal outcomes among 77,476 known outcomes. Field-specific analyses state any further eligibility conditions.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-1-3",
+          "number": "1.3",
+          "title": "Our contribution and workflow",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Our approach follows the principles of exploratory data analysis described by Tukey <a href=\"/report?page=68\">[3]</a>, where observations from the data guide further investigation. In road-safety research, Yasmin and Eluru <a href=\"/report?page=68\">[4]</a> examine crash counts together with their severity composition. This distinction is useful for our study as well, since a collision category containing many reports need not have a high serious/fatal proportion. We investigate these quantities separately and extend the analysis through adjusted severity comparisons and retrospective classification.</p><p>WPRDC links a public demonstration notebook for working with the crash data. <small class=\"text-ink-soft\">(WPRDC, Jupyter notebook for analysing crash data, <a href=\"https://data.wprdc.org/en/dataset/allegheny-county-crash-data/resource/6c8d19a1-e01d-4010-a0cb-a7b31a59eeb7\">https://data.wprdc.org/en/dataset/allegheny-county-crash-data/resource/6c8d19a1-e01d-4010-a0cb-a7b31a59eeb7</a>. Accessed 1 December 2026.)</small> Our contribution is the combined treatment of reporting changes, outcome coverage, adjusted severity associations and a chronological comparison of ranking models against a collision-based baseline.</p><p>The workflow starts with input validation and field audits. Exploratory findings guide statistical comparisons and feature selection, while coordinate screening supports spatial summaries. The final stage measures ranking, probability accuracy and uncertainty on the same evaluation records. The notebook produces the numerical evidence directly. We also developed CrashCross <a href=\"/report?page=68\">[12]</a>, an interactive web platform that extends the project beyond the notebook and printed report. It allows readers to explore the road-crash analysis in an interactive environment and incorporates EDAgent, a general-purpose application for exploring user-uploaded datasets. This additional development is discussed in Section <a href=\"/conclusion#sec-6-3\">6.3</a>.</p><p>The complete analytical notebook is available on Google Colab for direct access, execution and verification of the results.</p>"
+        }
+      ]
+    },
+    "2": {
+      "title": "Data Cleaning",
+      "page": 14,
+      "blocks": [
+        {
+          "kind": "heading",
+          "id": "sec-2-1",
+          "number": "2.1",
+          "title": "Source structure and integrity",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>We retain the raw CSV unchanged and perform cleaning on a working copy. Its 191 fields include identifiers, categorical codes, counts, measurements and recorded flags. The storage-type audit (<code>tab_dtype_summary.csv</code>) records 117 floating-point, 54 integer and 20 object columns. Storage type is not analytical meaning: a numerical collision code is a category, whereas a difference in posted speed limits is a physical measurement.</p><p>The notebook verifies the input checksum, required fields, shape and year coverage. It checks exact duplicate rows separately from repeated crash reference numbers, since conflicting versions of a report would require different treatment. Both duplicate counts are zero; all 248,810 crash reference numbers are non-missing and unique. No source records are removed. Appendix G records the input fingerprint and execution environment.</p><p>The official WPRDC data notes document several changes to the published dataset. Exact crash dates are withheld, but month and day of week remain available. The fields <code>TOT_INJ_COUNT</code> and <code>SCHOOL_BUS_UNIT</code> were added in 2017, while several older fields stopped being supplied in subsequent years. From 2019, <code>MOD_INJ_COUNT</code> was retained in the cumulative schema with null values. The publisher also records a correction to the lane-closure-direction dictionary in June 2016. <small class=\"text-ink-soft\">(WPRDC, Allegheny County Crash Data, Additional Info: Data Notes and Public Access Level Comment, <a href=\"https://data.wprdc.org/dataset/allegheny-county-crash-data\">https://data.wprdc.org/dataset/allegheny-county-crash-data</a>. Accessed 1 December 2026.)</small> These documented changes motivate our year-wise field-availability analysis, while the absence of exact dates motivates the use of year-month blocks rather than daily time series.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 2.1",
+          "caption": "Input identity and integrity checks (notebook cell 8).",
+          "rows": [
+            [
+              "Check",
+              "Expected",
+              "Observed",
+              "Result"
+            ],
+            [
+              "SHA-256",
+              "Frozen fingerprint",
+              "Exact match",
+              "Pass"
+            ],
+            [
+              "File size (bytes)",
+              "Recorded",
+              "116,560,683",
+              "Pass"
+            ],
+            [
+              "Rows",
+              "248,810",
+              "248,810",
+              "Pass"
+            ],
+            [
+              "Columns",
+              "191",
+              "191",
+              "Pass"
+            ],
+            [
+              "Required fields",
+              "All",
+              "All",
+              "Pass"
+            ],
+            [
+              "Non-missing crash IDs",
+              "248,810",
+              "248,810",
+              "Pass"
+            ],
+            [
+              "Unique crash IDs",
+              "248,810",
+              "248,810",
+              "Pass"
+            ],
+            [
+              "Reporting years",
+              "2004–2024",
+              "21 years",
+              "Pass"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The eight checks are recorded in <code>tab_2_1_input_validation.csv</code>; Appendix G gives the full fingerprint.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-2-2",
+          "number": "2.2",
+          "title": "Missingness and applicability",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>For field <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>j</mi></mrow></math>, we calculate <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>100</mn><msub><mi>m</mi><mi>j</mi></msub><mo>&#x0002F;</mo><mi>N</mi></mrow></math>, where <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>m</mi><mi>j</mi></msub></mrow></math> is its number of raw missing entries and <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>N</mi><mo>&#x0003D;</mo><mn>248</mn><mrow><mo>&#x0002C;</mo></mrow><mn>810</mn></mrow></math>. The same calculation within each year identifies changes that an archive-wide percentage could hide. A blank does not always imply poor recording: specialised fields may not apply to every crash.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 2.1",
+          "caption": "Twenty source fields with the greatest raw missingness. Several are conditionally applicable.",
+          "asset": "fig_2_1_missingness_top20"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The fields <code>SPEC_JURIS_CD</code> and <code>RDWY_SURF_TYPE_CD</code> are described as fatal-crash fields in the reviewed source notes. Both have about 99.4% missingness across the archive, yet both are populated for all 1,396 reports carrying fatal severity code 1. Some entries are also present outside this group in 2004. Work-zone fields similarly have limited applicability. We inspect the field's meaning and eligible records rather than discard it on the basis of a missingness threshold alone.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 2.2",
+          "caption": "Year-wise missingness, marking the 2018 speed and 2024 time/lighting gaps.",
+          "asset": "fig_2_2_availability_by_year"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>In 2024, 9,837 of the 10,228 reports have blank hours and four have invalid hours; only 387 have valid hours (3.78%). Illumination is absent in every 2024 report. This explains the separate statistical and ML periods in Table <a href=\"/introduction#table-1-1\">1.1</a>.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-2-2-1",
+          "number": "2.2.1",
+          "title": "Co-missingness",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>We calculate Pearson correlations between binary indicators of missingness to see which fields tend to be unavailable together. Latitude and longitude indicators have a correlation of approximately 0.997; hour and illumination indicators have a correlation of approximately 0.97. Injury count has no missing values, so its constant missingness indicator has undefined correlation. The joint-missingness export, <code>tab_rows_by_fields_missing.csv</code>, records 216,378 reports with all eight selected fields present. These patterns describe joint availability; they do not prove a particular missing-data mechanism.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 2.3",
+          "caption": "Correlation between missingness indicators of selected source fields.",
+          "asset": "fig_n01_co_missingness"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-2-3",
+          "number": "2.3",
+          "title": "Logical consistency and injury counts",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The two injury-total fields have different coverage. We compare each separately with the sum of <code>MAJ_INJ_COUNT</code>, <code>MOD_INJ_COUNT</code>, <code>MIN_INJ_COUNT</code> and <code>UNK_INJ_DEG_COUNT</code>. Fatalities are not part of this nonfatal sum. Only records with all required fields observed are eligible; missing counts are not replaced with zero.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 2.2",
+          "caption": "Injury-count reconciliation and logical count checks.",
+          "rows": [
+            [
+              "Comparison",
+              "Eligible years",
+              "Records",
+              "Flagged"
+            ],
+            [
+              "<code>INJURY_COUNT</code> versus nonfatal component sum",
+              "2004–2018",
+              "182,782",
+              "743"
+            ],
+            [
+              "<code>TOT_INJ_COUNT</code> versus nonfatal component sum",
+              "2017–2018",
+              "24,954",
+              "0"
+            ],
+            [
+              "Injury count greater than person count",
+              "2004–2024",
+              "248,810",
+              "1"
+            ],
+            [
+              "Fatality count greater than person count",
+              "2004–2024",
+              "248,810",
+              "0"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The 743 mismatches in <code>INJURY_COUNT</code> represent 0.41% of eligible records, concentrated in the early years. <code>TOT_INJ_COUNT</code> first appears in 2017 and agrees with the component sum in every eligible record. The moderate-injury component is unavailable from 2019 onward. These are checks on the recorded values, not a basis for silently choosing which field to correct. Year-wise results are in Appendix A.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-2-3-1",
+          "number": "2.3.1",
+          "title": "Severity and fatality consistency",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Comparing modern severity codes against positive <code>FATAL_COUNT</code> identifies five disagreements, all in 2017: one known non-serious outcome, three suspected serious injuries and one unknown outcome despite a recorded fatality. Four have known binary outcomes. Excluding them changes the common-era serious/fatal share from <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>3233</mn><mo>&#x0002F;</mo><mn>77476</mn><mo>&#x0003D;</mo><mn>4.1729</mn><mi>&#x00025;</mi></mrow></math> to <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>3230</mn><mo>&#x0002F;</mo><mn>77472</mn><mo>&#x0003D;</mo><mn>4.1692</mn><mi>&#x00025;</mi></mrow></math>. The difference is negligible for this descriptive measure. We retain the primary target and keep the disputed records for review. The <code>FATAL</code> and <code>FATAL_OR_MAJ_INJ</code> flags agree with the severity codes wherever comparable; their agreement is definitional, not independent outcome validation.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-2-4",
+          "number": "2.4",
+          "title": "Historical harmonisation",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Modern severity labels apply from 2016. Earlier source codes remain archival. Modern codes 1 (fatal) and 2 (suspected serious injury) form the positive class; 0 (not injured), 3 (suspected minor injury) and 4 (possible injury) form the other known class. Codes 8 and 9, missing and unmapped values are unknown. We also retain provisional weather and surface groupings for descriptive inspection only; their historical equivalence has not been independently verified. They are excluded from formal association tests and the primary models.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-2-5",
+          "number": "2.5",
+          "title": "The 2018 speed-limit anomaly",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Only one posted speed-limit value is blank in 2017. In 2018 the count increases to 6,252 of 12,417 reports (50.35%), then falls to about 2.15% in 2019 (<code>fig_n02a_data.csv</code>). The notebook separates raw blanks from recorded zero and other invalid values outside 5–85 mph; all 6,252 unavailable values in 2018 are raw blanks.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 2.4",
+          "caption": "Posted speed-limit status by year, month, agency and route-key availability; the 2018 gap is concentrated in reports without a recorded state-route key.",
+          "asset": "fig_n02_speed_limit_anomaly"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The monthly gap develops from 30 of 1,343 reports (2.23%) in January to 617 of 953 (64.74%) in June and all 1,080 reports in December. Among police agencies with at least 100 reports, blank shares range from 29.1% to 58.3%. Smaller groups are pooled. The exported stratum summaries also show the gap across municipalities, collision categories and outcome groups (<code>tab_speed_2018_by_municipality.csv</code>, <code>tab_speed_2018_by_collision.csv</code>, <code>tab_speed_2018_by_outcome.csv</code>).</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 2.3",
+          "caption": "Speed-limit missingness according to state-route-key availability in 2018.",
+          "rows": [
+            [
+              "Roadway information",
+              "Reports",
+              "Blank values",
+              "Missing (%)"
+            ],
+            [
+              "State-route key recorded",
+              "3,418",
+              "10",
+              "0.29"
+            ],
+            [
+              "No state-route key recorded",
+              "8,999",
+              "6,242",
+              "69.36"
+            ],
+            [
+              "Total",
+              "12,417",
+              "6,252",
+              "50.35"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The strongest contrast is in Table <a href=\"/data-cleaning#table-2-3\">2.3</a>: almost all blank speeds occur where the state-route key is unavailable. This points to changes in recorded roadway information rather than a uniform loss of values. A missing key does not prove that a crash occurred on a particular road class, and the precise administrative cause is unknown. Chapter 3 tests whether this gap influences the adjusted severity findings.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 2.4",
+          "caption": "2018 blank-speed shares across displayed individual strata (small pooled groups excluded).",
+          "rows": [
+            [
+              "Stratification",
+              "Groups",
+              "Blank share range (%)"
+            ],
+            [
+              "Police agency",
+              "24",
+              "29.06–58.25"
+            ],
+            [
+              "Municipality",
+              "28",
+              "38.01–62.60"
+            ],
+            [
+              "Collision category",
+              "9",
+              "44.10–56.74"
+            ],
+            [
+              "Outcome status",
+              "3",
+              "48.44–50.43"
+            ]
+          ]
+        },
+        {
+          "kind": "heading",
+          "id": "sec-2-6",
+          "number": "2.6",
+          "title": "Cleaning decisions",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>We retain all source records and apply eligibility rules to each analysis. No blanket imputation is applied to the descriptive data.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 2.5",
+          "caption": "Cleaning rules used in the subsequent analysis.",
+          "rows": [
+            [
+              "Issue",
+              "Treatment"
+            ],
+            [
+              "Duplicates",
+              "None found; retain all reports."
+            ],
+            [
+              "Severity",
+              "Modern codes from 2016; unknown outcomes remain unknown."
+            ],
+            [
+              "Speed and hour",
+              "Retain 5–85 mph and hours 0–23; preserve unavailable and invalid status."
+            ],
+            [
+              "Injury counts and outliers",
+              "Do not replace unknown counts with zero or delete genuine unusual values."
+            ],
+            [
+              "Weather and surface",
+              "Provisional descriptions only; excluded from formal models."
+            ],
+            [
+              "ML imputation and encoding",
+              "Training median for speed; explicit missing category and training-fitted encoding."
+            ],
+            [
+              "Coordinates",
+              "Screen candidate pairs before spatial aggregation."
+            ]
+          ]
+        }
+      ]
+    },
+    "3": {
+      "title": "Visualization",
+      "page": 20,
+      "blocks": [
+        {
+          "kind": "heading",
+          "id": "sec-3-1",
+          "number": "3.1",
+          "title": "Severity and temporal patterns",
+          "major": true
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.1",
+          "caption": "Modern severity labels (2016–2024) and separate archival source codes (2004–2015).",
+          "asset": "fig_3_1_modern_severity"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Among 103,890 modern reports, 56,284 are classified as not injured, 18,064 as suspected minor injury and 8,394 as possible injury. There are 604 fatal and 3,011 suspected serious injury reports. The serious/fatal share is 4.19% among the 86,357 known outcomes. A classifier labelling every record non-serious would have 95.81% accuracy while identifying no positive outcomes. This motivates the ranking metrics used in Chapter 5.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.2",
+          "caption": "Crash counts by year, month, recorded day code and valid hour (235,041 valid-hour reports).",
+          "asset": "fig_3_2_time_counts"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The largest annual total is 12,908 in 2016. Counts decline from 12,253 in 2019 to 9,863 in 2020, then rise to 11,726 in 2021. The decrease is consistent with changes in travel during that period, but exposure data are absent. December and January contain more reports than April. Day code 6 has the largest recorded count. The afternoon concentration peaks at 17:00–17:59 (17,475 reports; <code>fig_3_2d_data.csv</code>), while an unexpected local peak appears at 02:00.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.3",
+          "caption": "Historical fatal-code share among all reports and modern serious/fatal share among known outcomes, with Wilson 95% intervals.",
+          "asset": "fig_3_3_severity_trend"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The fatal-code series uses all reports in each year as the denominator. The modern serious/fatal series uses known outcomes only. These measures answer different questions. For instance, the total count falls in 2020 but the observed serious/fatal share rises from 3.99% in 2019 to 4.52% in 2020. The largest modern share is 4.75% in 2023. The confidence intervals in Figure <a href=\"/visualization#figure-3-3\">3.3</a> help interpret annual variation; Appendix B provides the complete ledger.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-3-1-1",
+          "number": "3.1.1",
+          "title": "Investigating the 2 AM pattern",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The 02:00–02:59 bin contains more reports than the average of its two neighbours. Define <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>R</mi><mrow><mn>02</mn></mrow></msub><mo>&#x0003D;</mo><msub><mi>N</mi><mrow><mn>02</mn></mrow></msub><mo>&#x0002F;</mo><mo stretchy=\"false\">[</mo><mo stretchy=\"false\">&#x00028;</mo><msub><mi>N</mi><mrow><mn>01</mn></mrow></msub><mo>&#x0002B;</mo><msub><mi>N</mi><mrow><mn>03</mn></mrow></msub><mo stretchy=\"false\">&#x00029;</mo><mo>&#x0002F;</mo><mn>2</mn><mo stretchy=\"false\">]</mo></mrow></math>, where <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>N</mi><mi>h</mi></msub></mrow></math> is the report count in hour <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>h</mi></mrow></math>.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 3.1",
+          "caption": "Comparison of the 02:00 hour bin with adjacent hours.",
+          "rows": [
+            [
+              "Population",
+              "01:00",
+              "02:00",
+              "03:00",
+              "Ratio"
+            ],
+            [
+              "Complete valid-hour archive",
+              "6,226",
+              "7,419",
+              "4,411",
+              "1.39"
+            ],
+            [
+              "Common era, 2016–2023",
+              "2,467",
+              "2,635",
+              "1,670",
+              "1.27"
+            ],
+            [
+              "Day codes 1 and 7",
+              "3,134",
+              "4,024",
+              "2,456",
+              "1.44"
+            ],
+            [
+              "Day codes 2–6",
+              "3,092",
+              "3,395",
+              "1,955",
+              "1.35"
+            ]
+          ]
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.4",
+          "caption": "Adjacent-hour and alcohol-flag comparisons, day-code groups, minute-level counts and yearly ratios.",
+          "asset": "fig_n03_two_am_investigation"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The ratio remains above one in the common era and both day-code groups. PennDOT defines day codes 1 and 7 as Sunday and Saturday. <small class=\"text-ink-soft\">(PennDOT, <em>Data Dictionary and Field Constraints Tables</em>, July 2024, DAY\\_OF\\_WEEK constraints, <a href=\"https://gis.penndot.gov/gishub/crashZip/Open%20Data%20Portal%20Data%20Dictionary%20%2807-24%29.pdf\">Open Data Portal dictionary</a>. Accessed 1 December 2026.)</small> There are 439 reports at exactly 02:00; other rounded minutes and adjacent exact hours also show concentrations. Invalid HHMM and sentinel 9999 values are excluded from the minute analysis. The 2024 ratio is less informative because only 387 valid-hour records remain.</p><p>The alcohol-related flag is more frequent throughout these early-morning hours than across all valid-hour reports (8.94%). Table <a href=\"/visualization#table-3-2\">3.2</a> shows the neighbouring-hour comparison and the common-era result. The excess is not confined to exact-hour timestamps, and the recorded crash composition differs from the overall archive. The evidence does not establish whether alcohol, travel behaviour or recording practices cause the peak.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 3.2",
+          "caption": "Recorded alcohol-related flags in the early-morning hours.",
+          "rows": [
+            [
+              "Hour bin",
+              "Reports",
+              "Flag set",
+              "Share (%)"
+            ],
+            [
+              "01:00",
+              "6,226",
+              "2,228",
+              "35.79"
+            ],
+            [
+              "02:00",
+              "7,419",
+              "3,064",
+              "41.30"
+            ],
+            [
+              "03:00",
+              "4,411",
+              "1,485",
+              "33.67"
+            ],
+            [
+              "02:00, 2016–2023",
+              "2,635",
+              "925",
+              "35.10"
+            ]
+          ]
+        },
+        {
+          "kind": "heading",
+          "id": "sec-3-2",
+          "number": "3.2",
+          "title": "Environmental and roadway context",
+          "major": true
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.5",
+          "caption": "Recorded lighting, weather and surface groups. Historical weather and surface mappings are provisional.",
+          "asset": "fig_n04_environment_counts"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Daylight is the largest illumination category (148,918 reports; <code>fig_n04_data.csv</code>). Provisional weather and surface groupings are dominated by clear/no-adverse conditions and dry surfaces. This does not imply that such conditions are more dangerous: the dataset lacks travel exposure under each condition.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.6",
+          "caption": "Collision categories, road relation, intersection context and urban/rural source codes.",
+          "asset": "fig_3_4_collision_road_context"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Fixed-object, angle and rear-end collisions contain the largest numbers of historical reports (66,693, 65,645 and 64,906 respectively). Midblock is the largest intersection category (141,020 reports). Urban/rural values are presented as source codes rather than unverified labels. These counts describe recorded frequency, not severity or risk per unit of travel.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-3-3",
+          "number": "3.3",
+          "title": "People, vehicles and crash factors",
+          "major": true
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.7",
+          "caption": "Crash-level counts; upper-tail values are grouped for display without changing the underlying records.",
+          "asset": "fig_3_5_people_vehicles_injuries"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The medians are two people, two vehicles and zero injured persons. Table <a href=\"/visualization#table-3-3\">3.3</a> shows the upper tails; these may contain genuine multi-person or multi-vehicle events.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 3.3",
+          "caption": "Crash-level numerical summaries (all 248,810 reports).",
+          "rows": [
+            [
+              "Quantity",
+              "Mean",
+              "Median",
+              "Maximum"
+            ],
+            [
+              "People",
+              "2.396",
+              "2",
+              "99"
+            ],
+            [
+              "Vehicles",
+              "1.831",
+              "2",
+              "16"
+            ],
+            [
+              "Injured persons",
+              "0.596",
+              "0",
+              "44"
+            ],
+            [
+              "Fatalities",
+              "0.006",
+              "0",
+              "3"
+            ],
+            [
+              "Pedestrians",
+              "0.034",
+              "0",
+              "9"
+            ],
+            [
+              "Bicycles",
+              "0.007",
+              "0",
+              "4"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Collision code 8 describes a crash coded as hitting a pedestrian; <code>PED_COUNT</code>&gt;0 describes any recorded pedestrian involvement. Among common-era known outcomes the former contains 496 serious/fatal reports out of 1,846 (26.87%), the latter 518 out of 1,864 (27.79%). The definitions are not interchangeable.</p><p>The flag audit covers alcohol-related, speeding, distracted, unbelted and motorcycle-related indicators. Each has one missing value across the archive; their flag-set counts are 22,203, 10,929, 31,784, 28,643 and 5,785 respectively. Applicability matters: unbelted applies to relevant occupants and motorcycle describes vehicle composition. We examine alcohol and speeding in detail. Recorded flag prevalence also changes over time: distracted-flag prevalence is 9.04% in 2004 and averages 14.05% across 2016–2023 records. This can reflect recording changes as well as behaviour (<code>tab_flag_audit.csv</code>).</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.8",
+          "caption": "Common-era serious/fatal shares by flag status and historical flag prevalence.",
+          "asset": "fig_n05_crash_factor_flags"
+        },
+        {
+          "kind": "table",
+          "label": "Table 3.4",
+          "caption": "Serious/fatal outcomes by recorded crash-factor flag, 2016–2023.",
+          "rows": [
+            [
+              "Factor",
+              "Flag status",
+              "Known",
+              "Serious/fatal",
+              "Share (%)"
+            ],
+            [
+              "Alcohol-related",
+              "Recorded",
+              "6,490",
+              "686",
+              "10.57"
+            ],
+            [
+              "Alcohol-related",
+              "Not set",
+              "70,986",
+              "2,547",
+              "3.59"
+            ],
+            [
+              "Speeding",
+              "Recorded",
+              "3,382",
+              "468",
+              "13.84"
+            ],
+            [
+              "Speeding",
+              "Not set",
+              "74,094",
+              "2,765",
+              "3.73"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The flagged groups have considerably higher observed severe shares. These are unadjusted associations; zero means the flag is not set in the supplied report, not that the behaviour was independently ruled out. The flags are retained for descriptive inspection rather than the restricted classifier feature sets.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-3-4",
+          "number": "3.4",
+          "title": "Outliers and numerical relationships",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Following the exploratory approach described by Tukey <a href=\"/report?page=68\">[3]</a>, we use the interquartile range <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>I</mi><mi>Q</mi><mi>R</mi><mo>&#x0003D;</mo><msub><mi>Q</mi><mn>3</mn></msub><mo>&#x02212;</mo><msub><mi>Q</mi><mn>1</mn></msub></mrow></math> to identify unusual numerical observations. The notebook finds 4,652 person-count, 7,189 vehicle-count and 7,287 injury-count outliers. The corresponding upper fences are 6, 3.5 and 2.5. Unusual observations are not automatically errors; no values are deleted or capped on this basis.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.9",
+          "caption": "Boxplots of selected crash counts, retaining observations outside the conventional whiskers.",
+          "asset": "fig_n06_outlier_boxplots"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Pearson correlation measures linear association, <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>r</mi><mrow><mi>X</mi><mi>Y</mi></mrow></msub><mo>&#x0003D;</mo><mo>cov</mo><mo stretchy=\"false\">&#x00028;</mo><mi>X</mi><mo>&#x0002C;</mo><mi>Y</mi><mo stretchy=\"false\">&#x00029;</mo><mo>&#x0002F;</mo><mo stretchy=\"false\">&#x00028;</mo><msub><mi>s</mi><mi>X</mi></msub><msub><mi>s</mi><mi>Y</mi></msub><mo stretchy=\"false\">&#x00029;</mo></mrow></math>. Spearman correlation applies Pearson correlation to ranks, which is useful for skewed counts with tied values. We exclude identifiers and arbitrary categorical codes and use available pairs of numerical measurements.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.10",
+          "caption": "Pearson and Spearman correlations among selected numerical quantities and valid posted speed limits.",
+          "asset": "fig_3_6_correlations"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Vehicle count and total units have the strongest relationship (Pearson 0.949; Spearman 0.931). Total units includes vehicles and pedestrians according to PennDOT <small class=\"text-ink-soft\">(PennDOT, July 2024 Open Data Portal dictionary, TOTAL\\_UNITS entry; see the dictionary linked above.)</small>, so the definitions partly overlap. Person and vehicle counts have Pearson and Spearman correlations of 0.44 and 0.62 as displayed in Figure <a href=\"/visualization#figure-3-10\">3.10</a>. Full precision is retained in <code>fig_3_6_data.csv</code>. Person and injury counts are less strongly associated (0.303 and 0.239); vehicle and injury counts are weaker still (0.118 and 0.072). Near-zero correlations involving rare fatality counts do not rule out other relationships with severity.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-3-5",
+          "number": "3.5",
+          "title": "Conditional severity and outcome coverage",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The main severity comparison uses 77,476 known outcomes from 2016–2023. For category <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>g</mi></mrow></math>, the observed serious/fatal share is <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mover accent=\"true\"><mi>p</mi><mo>&#x0005E;</mo></mover><mi>g</mi></msub><mo>&#x0003D;</mo><msub><mi>k</mi><mi>g</mi></msub><mo>&#x0002F;</mo><msub><mi>n</mi><mi>g</mi></msub></mrow></math>, where <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>k</mi><mi>g</mi></msub></mrow></math> is its positive count and <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>n</mi><mi>g</mi></msub></mrow></math> is its known-outcome count. We use Wilson 95% intervals, which behave better than the ordinary normal approximation for small proportions or small groups:</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><mfrac><mrow><mover accent=\"true\"><mi>p</mi><mo>&#x0005E;</mo></mover><mo>&#x0002B;</mo><msup><mi>z</mi><mn>2</mn></msup><mo>&#x0002F;</mo><mo stretchy=\"false\">&#x00028;</mo><mn>2</mn><mi>n</mi><mo stretchy=\"false\">&#x00029;</mo><mtext>&#x000A0;</mtext><mi>&#x000B1;</mi><mtext>&#x000A0;</mtext><mi>z</mi><msqrt><mrow><mover accent=\"true\"><mi>p</mi><mo>&#x0005E;</mo></mover><mo stretchy=\"false\">&#x00028;</mo><mn>1</mn><mo>&#x02212;</mo><mover accent=\"true\"><mi>p</mi><mo>&#x0005E;</mo></mover><mo stretchy=\"false\">&#x00029;</mo><mo>&#x0002F;</mo><mi>n</mi><mo>&#x0002B;</mo><msup><mi>z</mi><mn>2</mn></msup><mo>&#x0002F;</mo><mo stretchy=\"false\">&#x00028;</mo><mn>4</mn><msup><mi>n</mi><mn>2</mn></msup><mo stretchy=\"false\">&#x00029;</mo></mrow></msqrt></mrow><mrow><mn>1</mn><mo>&#x0002B;</mo><msup><mi>z</mi><mn>2</mn></msup><mo>&#x0002F;</mo><mi>n</mi></mrow></mfrac><mo>&#x0002C;</mo><mspace width=\"2em\" /><mi>z</mi><mo>&#x0003D;</mo><mn>1.96</mn><mo>&#x0002E;</mo></mrow></math></div><p>These intervals describe binomial sampling uncertainty among observed outcomes; they do not correct selective outcome recording.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.11",
+          "caption": "Conditional severity by collision type, time band and illumination; Wilson 95% intervals for groups with at least 100 known outcomes.",
+          "asset": "fig_3_7_conditional_severity"
+        },
+        {
+          "kind": "table",
+          "label": "Table 3.5",
+          "caption": "Selected conditional serious/fatal shares by collision category.",
+          "rows": [
+            [
+              "Collision type",
+              "Known",
+              "Serious/fatal",
+              "Share (%)",
+              "95% CI (%)"
+            ],
+            [
+              "Hit pedestrian",
+              "1,846",
+              "496",
+              "26.87",
+              "24.90–28.94"
+            ],
+            [
+              "Head-on",
+              "4,042",
+              "383",
+              "9.48",
+              "8.61–10.42"
+            ],
+            [
+              "Noncollision",
+              "1,683",
+              "141",
+              "8.38",
+              "7.15–9.80"
+            ],
+            [
+              "Fixed object",
+              "20,257",
+              "960",
+              "4.74",
+              "4.45–5.04"
+            ],
+            [
+              "Angle",
+              "20,940",
+              "697",
+              "3.33",
+              "3.09–3.58"
+            ],
+            [
+              "Rear-end",
+              "20,066",
+              "350",
+              "1.74",
+              "1.57–1.93"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Hit-pedestrian collisions have the largest displayed share, 26.87%. Fixed-object collisions have a much smaller share (4.74%) but account for 960 serious/fatal reports, nearly twice the hit-pedestrian count. Counts and conditional proportions therefore describe different aspects of the data. Night has the highest valid-time-band share (5.86%), compared with morning (3.16%); daylight has 3.64% versus 5.37% for darkness without streetlights. Appendix C retains the full conditional results. Time and lighting may be related, motivating the adjusted analysis below.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-3-5-1",
+          "number": "3.5.1",
+          "title": "Missing-outcome sensitivity",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The main comparison requires attention to outcome availability. Figure <a href=\"/visualization#figure-3-12\">3.12</a> compares the known-outcome fraction <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>n</mi><mi>g</mi></msub><mo>&#x0002F;</mo><msub><mi>N</mi><mi>g</mi></msub></mrow></math> with the observed severity share.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.12",
+          "caption": "Known-outcome coverage and conditional serious/fatal shares by collision category.",
+          "asset": "fig_n07_outcome_coverage"
+        },
+        {
+          "kind": "table",
+          "label": "Table 3.6",
+          "caption": "Outcome coverage for hit-pedestrian and angle collisions.",
+          "rows": [
+            [
+              "Quantity",
+              "Hit pedestrian",
+              "Angle"
+            ],
+            [
+              "All reports",
+              "2,781",
+              "25,150"
+            ],
+            [
+              "Known outcomes",
+              "1,846",
+              "20,940"
+            ],
+            [
+              "Unknown outcomes",
+              "935",
+              "4,210"
+            ],
+            [
+              "Known serious/fatal",
+              "496",
+              "697"
+            ],
+            [
+              "Outcome coverage (%)",
+              "66.38",
+              "83.26"
+            ],
+            [
+              "Observed severe share (%)",
+              "26.87",
+              "3.33"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Only 66.38% of hit-pedestrian reports have known outcomes, versus 83.26% of angle reports. Suppose a hypothetical fraction <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>s</mi><mi>g</mi></msub></mrow></math> of the <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>u</mi><mi>g</mi></msub></mrow></math> unknown outcomes is serious/fatal. The all-report share would be</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><msub><mi>P</mi><mi>g</mi></msub><mo stretchy=\"false\">&#x00028;</mo><msub><mi>s</mi><mi>g</mi></msub><mo stretchy=\"false\">&#x00029;</mo><mo>&#x0003D;</mo><mfrac><mrow><msub><mi>k</mi><mi>g</mi></msub><mo>&#x0002B;</mo><msub><mi>s</mi><mi>g</mi></msub><msub><mi>u</mi><mi>g</mi></msub></mrow><mrow><msub><mi>N</mi><mi>g</mi></msub></mrow></mfrac><mo>&#x0002C;</mo><mspace width=\"2em\" /><mn>0</mn><mo>&#x02264;</mo><msub><mi>s</mi><mi>g</mi></msub><mo>&#x02264;</mo><mn>1</mn><mo>&#x0002E;</mo></mrow></math></div><p>This is a scenario calculation, not an imputation or a fitted estimate.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.13",
+          "caption": "All-report severity shares under hypothetical unknown-outcome assumptions.",
+          "asset": "fig_n08_unknown_outcome_sensitivity"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The hit-pedestrian share remains higher for every common assumption <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>s</mi><mrow><mrow><mi mathvariant=\"normal\">p</mi><mi mathvariant=\"normal\">e</mi><mi mathvariant=\"normal\">d</mi></mrow></mrow></msub><mo>&#x0003D;</mo><msub><mi>s</mi><mrow><mrow><mi mathvariant=\"normal\">a</mi><mi mathvariant=\"normal\">n</mi><mi mathvariant=\"normal\">g</mi><mi mathvariant=\"normal\">l</mi><mi mathvariant=\"normal\">e</mi></mrow></mrow></msub></mrow></math>. The extreme bounds under separate assumptions are 17.84–51.46% and 2.77–19.51% respectively; they overlap. If every unknown hit-pedestrian outcome were non-serious, equality would require</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><mfrac><mrow><mn>496</mn></mrow><mrow><mn>2781</mn></mrow></mfrac><mo>&#x0003D;</mo><mfrac><mrow><mn>697</mn><mo>&#x0002B;</mo><mn>4210</mn><msub><mi>s</mi><mrow><mrow><mi mathvariant=\"normal\">a</mi><mi mathvariant=\"normal\">n</mi><mi mathvariant=\"normal\">g</mi><mi mathvariant=\"normal\">l</mi><mi mathvariant=\"normal\">e</mi></mrow></mrow></msub></mrow><mrow><mn>25150</mn></mrow></mfrac><mspace width=\"1em\" /><mi>&#x027F9;</mi><mspace width=\"1em\" /><msub><mi>s</mi><mrow><mrow><mi mathvariant=\"normal\">a</mi><mi mathvariant=\"normal\">n</mi><mi mathvariant=\"normal\">g</mi><mi mathvariant=\"normal\">l</mi><mi mathvariant=\"normal\">e</mi></mrow></mrow></msub><mo>&#x02248;</mo><mn>0.900</mn><mo>&#x0002E;</mo></mrow></math></div><p>Thus about 90% of the unknown angle outcomes would need to be serious/fatal even under that unfavourable assumption about hit-pedestrian reports. The ordering can reverse only under sufficiently different assumptions about the two groups. These bounds apply to descriptive shares, not directly to adjusted odds ratios, which are estimated on known outcomes only.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-3-6",
+          "number": "3.6",
+          "title": "Formal categorical association tests",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>We test independence of binary severity and each of collision, time period, illumination and intersection context using contingency tables. For observed cell <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>O</mi><mrow><mi>i</mi><mi>j</mi></mrow></msub></mrow></math>, the expected count is <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>E</mi><mrow><mi>i</mi><mi>j</mi></mrow></msub><mo>&#x0003D;</mo><msub><mi>n</mi><mrow><mi>i</mi><mo>&#x000B7;</mo></mrow></msub><msub><mi>n</mi><mrow><mo>&#x000B7;</mo><mi>j</mi></mrow></msub><mo>&#x0002F;</mo><mi>N</mi></mrow></math>. We use</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><msup><mi>&#x003C7;</mi><mn>2</mn></msup><mo>&#x0003D;</mo><munder><mo>&#x02211;</mo><mrow><mi>i</mi><mi>j</mi></mrow></munder><mfrac><mrow><mo stretchy=\"false\">&#x00028;</mo><msub><mi>O</mi><mrow><mi>i</mi><mi>j</mi></mrow></msub><mo>&#x02212;</mo><msub><mi>E</mi><mrow><mi>i</mi><mi>j</mi></mrow></msub><msup><mo stretchy=\"false\">&#x00029;</mo><mn>2</mn></msup></mrow><mrow><msub><mi>E</mi><mrow><mi>i</mi><mi>j</mi></mrow></msub></mrow></mfrac><mo>&#x0002C;</mo><mspace width=\"2em\" /><mi>V</mi><mo>&#x0003D;</mo><msqrt><mrow><mfrac><mrow><msup><mi>&#x003C7;</mi><mn>2</mn></msup></mrow><mrow><mi>N</mi><mo>min</mo><mo stretchy=\"false\">&#x00028;</mo><mi>r</mi><mo>&#x02212;</mo><mn>1</mn><mo>&#x0002C;</mo><mi>c</mi><mo>&#x02212;</mo><mn>1</mn><mo stretchy=\"false\">&#x00029;</mo></mrow></mfrac></mrow></msqrt><mo>&#x0002E;</mo></mrow></math></div><p>The chi-square statistic uses <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo stretchy=\"false\">&#x00028;</mo><mi>r</mi><mo>&#x02212;</mo><mn>1</mn><mo stretchy=\"false\">&#x00029;</mo><mo stretchy=\"false\">&#x00028;</mo><mi>c</mi><mo>&#x02212;</mo><mn>1</mn><mo stretchy=\"false\">&#x00029;</mo></mrow></math> degrees of freedom; Cram\\'er's <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>V</mi></mrow></math> measures association strength. Levels with fewer than 100 observations are pooled first; the smallest remaining level is merged as needed until every expected count is at least five. Since we examine four associations, we apply the Benjamini–Hochberg (BH) procedure <a href=\"/report?page=68\">[5]</a> to account for multiple testing. Table <a href=\"/appendices#table-d-1\">D.1</a> documents the pooling in Appendix D. The provisional weather/surface cross-tabulations remain descriptive.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 3.7",
+          "caption": "Categorical associations with serious/fatal outcomes, 2016–2023. All tests use 77,476 known-outcome records.",
+          "rows": [
+            [
+              "Variable",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msup><mi>&#x003C7;</mi><mn>2</mn></msup></mrow></math>",
+              "df",
+              "Cram\\'er's <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>V</mi></mrow></math>",
+              "BH <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>q</mi></mrow></math>"
+            ],
+            [
+              "Collision type",
+              "3159.84",
+              "10",
+              "0.2020",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo>&#x0003C;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>300</mn></mrow></msup></mrow></math>"
+            ],
+            [
+              "Time band",
+              "180.92",
+              "4",
+              "0.0483",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>9.44</mn><mo>&#x000D7;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>38</mn></mrow></msup></mrow></math>"
+            ],
+            [
+              "Illumination",
+              "106.76",
+              "6",
+              "0.0371",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>1.30</mn><mo>&#x000D7;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>20</mn></mrow></msup></mrow></math>"
+            ],
+            [
+              "Intersection type",
+              "38.04",
+              "8",
+              "0.0222",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>7.39</mn><mo>&#x000D7;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>6</mn></mrow></msup></mrow></math>"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The collision q-value underflows to zero at the available numerical precision; the displayed inequality indicates its very small magnitude, not an exact zero. All tests show statistical evidence of association, but the effect sizes differ: collision category has <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>V</mi><mo>&#x0003D;</mo><mn>0.202</mn></mrow></math>, far larger than the other three. Minimum expected counts range from 6.09 to 16.69. The large sample makes small differences detectable, so the effect size matters more than a low p-value alone.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-3-7",
+          "number": "3.7",
+          "title": "Adjusted logistic regression",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The conditional comparisons examine one characteristic at a time. We fit an unpenalised binomial logistic model to examine several recorded circumstances together. For probability <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>p</mi><mi>i</mi></msub></mrow></math> of the serious/fatal outcome,</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><mi>log</mi><mfrac><mrow><msub><mi>p</mi><mi>i</mi></msub></mrow><mrow><mn>1</mn><mo>&#x02212;</mo><msub><mi>p</mi><mi>i</mi></msub></mrow></mfrac><mo>&#x0003D;</mo><msub><mi>&#x003B2;</mi><mn>0</mn></msub><mo>&#x0002B;</mo><msup><mi mathvariant=\"bold-italic\">&#x003B2;</mi><mrow><mi>T</mi></mrow></msup><msub><mi>&#x1D431;</mi><mi>i</mi></msub><mo>&#x0002E;</mo></mrow></math></div><p>The model uses all 77,476 common-era known outcomes (3,233 events), with categorical collision, illumination, time, intersection, month and reporting year, plus continuous valid posted speed. The references are angle, daylight, afternoon, midblock, January and 2016. Speed is median-imputed at 30 mph for 6,809 records. Levels with fewer than 100 observations or fewer than five in either outcome class are pooled. This rule differs from the contingency-table rule. Weather and surface groups are excluded.</p><p>Maximum-likelihood fitting uses Statsmodels. HC0 sandwich standard errors provide per-term 95% Wald intervals; BH adjustment is applied to the non-intercept tests. The model converges in seven iterations. The tested NumPy/SciPy fallback matches all 49 primary coefficients, with maximum absolute coefficient difference <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>5.67</mn><mo>&#x000D7;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>12</mn></mrow></msup></mrow></math> and maximum relative standard-error difference <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>5.27</mn><mo>&#x000D7;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>12</mn></mrow></msup></mrow></math> (cell 88 and the validation ledger). Full model information is retained in Appendix D and the statistical exports.</p><p>For coefficient <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mover accent=\"true\"><mi>&#x003B2;</mi><mo>&#x0005E;</mo></mover><mi>j</mi></msub></mrow></math>, the adjusted odds ratio is <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msup><mi>e</mi><mrow><msub><mover accent=\"true\"><mi>&#x003B2;</mi><mo>&#x0005E;</mo></mover><mi>j</mi></msub></mrow></msup></mrow></math> and its interval is <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo stretchy=\"false\">[</mo><msup><mi>e</mi><mrow><msub><mover accent=\"true\"><mi>&#x003B2;</mi><mo>&#x0005E;</mo></mover><mi>j</mi></msub><mo>&#x02212;</mo><mn>1.96</mn><mi>S</mi><msub><mi>E</mi><mi>j</mi></msub></mrow></msup><mo>&#x0002C;</mo><msup><mi>e</mi><mrow><msub><mover accent=\"true\"><mi>&#x003B2;</mi><mo>&#x0005E;</mo></mover><mi>j</mi></msub><mo>&#x0002B;</mo><mn>1.96</mn><mi>S</mi><msub><mi>E</mi><mi>j</mi></msub></mrow></msup><mo stretchy=\"false\">]</mo></mrow></math>. The coefficient compares the specified level with its reference, holding the included predictors fixed. Speed is uncentred, so the zero-speed intercept is not interpreted substantively.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.14",
+          "caption": "Selected adjusted odds ratios with HC0 95% intervals; colours distinguish BH-adjusted significance.",
+          "asset": "fig_3_8_adjusted_or_forest"
+        },
+        {
+          "kind": "table",
+          "label": "Table 3.8",
+          "caption": "Selected adjusted associations with serious/fatal outcomes.",
+          "rows": [
+            [
+              "Comparison",
+              "Odds ratio",
+              "95% CI",
+              "BH <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>q</mi></mrow></math>"
+            ],
+            [
+              "Hit pedestrian vs angle",
+              "10.633",
+              "9.347–12.095",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo>&#x0003C;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>100</mn></mrow></msup></mrow></math>"
+            ],
+            [
+              "Head-on vs angle",
+              "2.744",
+              "2.406–3.128",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>6.47</mn><mo>&#x000D7;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>50</mn></mrow></msup></mrow></math>"
+            ],
+            [
+              "Noncollision vs angle",
+              "2.142",
+              "1.765–2.600",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>1.63</mn><mo>&#x000D7;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>13</mn></mrow></msup></mrow></math>"
+            ],
+            [
+              "Fixed object vs angle",
+              "1.149",
+              "1.026–1.286",
+              "0.0330"
+            ],
+            [
+              "Rear-end vs angle",
+              "0.453",
+              "0.395–0.520",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>2.25</mn><mo>&#x000D7;</mo><msup><mn>10</mn><mrow><mo>&#x02212;</mo><mn>28</mn></mrow></msup></mrow></math>"
+            ],
+            [
+              "Night vs afternoon",
+              "1.248",
+              "1.054–1.477",
+              "0.0246"
+            ],
+            [
+              "Morning vs afternoon",
+              "0.824",
+              "0.739–0.919",
+              "0.0016"
+            ],
+            [
+              "Dark without streetlights vs daylight",
+              "1.202",
+              "1.004–1.438",
+              "0.0774"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Hit-pedestrian versus angle has adjusted OR 10.633. Head-on and noncollision also have higher estimated odds, while rear-end has lower odds. Night and morning remain significant relative to afternoon after BH correction (<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>q</mi><mo>&#x0003D;</mo><mn>0.0246</mn></mrow></math> and <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>0.0016</mn></mrow></math>); darkness without streetlights has an individual interval excluding one but <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>q</mi><mo>&#x0003D;</mo><mn>0.0774</mn></mrow></math>, so it is not significant at 5% after correction. Odds ratios are not probability ratios, and these associations among recorded known outcomes do not establish causation.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-3-7-1",
+          "number": "3.7.1",
+          "title": "Sensitivity to speed-limit treatment",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The 2018 recording gap motivates three alternatives to the primary fit: omit speed, add a missing-speed indicator alongside imputed speed, and omit 2018 entirely. The same basic explanatory structure and reference categories are retained.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 3.15",
+          "caption": "Selected odds ratios under four adjusted-model specifications.",
+          "asset": "fig_n09_glm_sensitivity"
+        },
+        {
+          "kind": "table",
+          "label": "Table 3.9",
+          "caption": "Sensitivity of the adjusted hit-pedestrian versus angle comparison.",
+          "rows": [
+            [
+              "Specification",
+              "Observations",
+              "Odds ratio",
+              "95% CI"
+            ],
+            [
+              "Primary model",
+              "77,476",
+              "10.633",
+              "9.347–12.095"
+            ],
+            [
+              "Without speed limit",
+              "77,476",
+              "10.453",
+              "9.190–11.889"
+            ],
+            [
+              "Speed and missingness indicator",
+              "77,476",
+              "10.645",
+              "9.358–12.109"
+            ],
+            [
+              "Excluding 2018",
+              "67,065",
+              "10.725",
+              "9.331–12.328"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The hit-pedestrian estimate remains between 10.453 and 10.725; all intervals remain well above one. Head-on and rear-end comparisons are similarly stable, while the night association remains positive but falls short of BH significance when 2018 is omitted (<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>q</mi><mo>&#x0003D;</mo><mn>0.0689</mn></mrow></math>). All four models converge. The strong collision-category association is not driven by the tested speed-limit choices. This evidence motivates a collision-only lookup and controlled feature comparison in Chapter 5.</p>"
+        }
+      ]
+    },
+    "4": {
+      "title": "Feature Engineering",
+      "page": 34,
+      "blocks": [
+        {
+          "kind": "heading",
+          "id": "sec-4-1",
+          "number": "4.1",
+          "title": "Derived variables",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The transformations retain source meaning rather than create arbitrary numerical relationships between categorical codes. The binary target is defined only in the modern era:</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><msub><mi>Y</mi><mi>i</mi></msub><mo>&#x0003D;</mo><mrow><mo stretchy=\"true\" fence=\"true\" form=\"prefix\">&#x0007B;</mo><mtable><mtr><mtd columnalign=\"left\"><mn>1</mn></mtd><mtd columnalign=\"left\"><msub><mi>y</mi><mi>i</mi></msub><mo>&#x02265;</mo><mn>2016</mn><mo>&#x0002C;</mo><mtext>&#x000A0;</mtext><msub><mi>s</mi><mi>i</mi></msub><mo>&#x02208;</mo><mo stretchy=\"false\">&#x0007B;</mo><mn>1</mn><mo>&#x0002C;</mo><mn>2</mn><mo stretchy=\"false\">&#x0007D;</mo><mo>&#x0002C;</mo></mtd></mtr><mtr><mtd columnalign=\"left\"><mn>0</mn></mtd><mtd columnalign=\"left\"><msub><mi>y</mi><mi>i</mi></msub><mo>&#x02265;</mo><mn>2016</mn><mo>&#x0002C;</mo><mtext>&#x000A0;</mtext><msub><mi>s</mi><mi>i</mi></msub><mo>&#x02208;</mo><mo stretchy=\"false\">&#x0007B;</mo><mn>0</mn><mo>&#x0002C;</mo><mn>3</mn><mo>&#x0002C;</mo><mn>4</mn><mo stretchy=\"false\">&#x0007D;</mo><mo>&#x0002C;</mo></mtd></mtr><mtr><mtd columnalign=\"left\"><mtext>undefined</mtext></mtd><mtd columnalign=\"left\"><mtext>otherwise</mtext><mo>&#x0002C;</mo></mtd></mtr></mtable></mrow></mrow></math></div><p>where <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>y</mi><mi>i</mi></msub></mrow></math> is the reporting year and <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>s</mi><mi>i</mi></msub></mrow></math> is the severity code. Unknown outcomes are excluded from supervised learning. The same definition is used for statistical comparisons.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 4.1",
+          "caption": "Definition of the derived time-of-day categories.",
+          "rows": [
+            [
+              "Time band",
+              "Time interval",
+              "Accepted hour values"
+            ],
+            [
+              "Morning",
+              "05:00–11:59",
+              "5 to 11"
+            ],
+            [
+              "Afternoon",
+              "12:00–16:59",
+              "12 to 16"
+            ],
+            [
+              "Evening",
+              "17:00–20:59",
+              "17 to 20"
+            ],
+            [
+              "Night",
+              "21:00–04:59",
+              "21 to 23 and 0 to 4"
+            ],
+            [
+              "Missing",
+              "Unavailable or invalid hour",
+              "Not assigned to a valid band"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The derived time period groups valid hours as shown in Table <a href=\"/feature-engineering#table-4-1\">4.1</a>. Boundary assertions ensure each valid hour belongs to exactly one group. Invalid hours and sentinel timestamps remain separate. Valid speed retains 5–85 mph; an indicator of unavailable valid speed is constructed for the regression sensitivity variant. Pedestrian, bicycle and motorcycle involvement are derived from positive recorded counts. The spatial pedestrian-or-bicyclist layer counts each report once, even when both are present.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-4-2",
+          "number": "4.2",
+          "title": "Feature selection and leakage prevention",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The classifiers use the restricted contextual variables below. Adding collision category to the same five predictors allows a controlled comparison with identical algorithms and evaluation records.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 4.2",
+          "caption": "Feature sets used in the primary machine learning comparisons.",
+          "rows": [
+            [
+              "Source or derived feature",
+              "Representation",
+              "Context only",
+              "With collision"
+            ],
+            [
+              "<code>CRASH_MONTH</code>",
+              "Categorical",
+              "Yes",
+              "Yes"
+            ],
+            [
+              "<code>DAY_OF_WEEK</code>",
+              "Categorical",
+              "Yes",
+              "Yes"
+            ],
+            [
+              "<code>SPEED_LIMIT_VALID</code>",
+              "Numerical",
+              "Yes",
+              "Yes"
+            ],
+            [
+              "<code>ROAD_RELATION_LABEL</code>",
+              "Categorical",
+              "Yes",
+              "Yes"
+            ],
+            [
+              "<code>INTERSECTION_LABEL</code>",
+              "Categorical",
+              "Yes",
+              "Yes"
+            ],
+            [
+              "<code>COLLISION_LABEL</code>",
+              "Categorical",
+              "No",
+              "Yes"
+            ],
+            [
+              "Number of input variables",
+              "",
+              "5",
+              "6"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Table <a href=\"/feature-engineering#table-4-3\">4.3</a> records the excluded groups. Cell 99 checks that designated outcome-derived fields and identifiers are absent from the selected features and that training and evaluation crash identifiers are disjoint. Collision type itself is recorded after a crash, so the task is retrospective severity ranking, not pre-crash prediction.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 4.3",
+          "caption": "Predictor screening and feature exclusion.",
+          "rows": [
+            [
+              "Excluded group",
+              "Reason"
+            ],
+            [
+              "Severity source, injury/fatality counts and severity-derived flags",
+              "Direct outcome information."
+            ],
+            [
+              "Crash identifiers",
+              "Record tracking only."
+            ],
+            [
+              "Hour and illumination",
+              "2024 coverage gap."
+            ],
+            [
+              "Weather and surface",
+              "Historical mappings not verified."
+            ],
+            [
+              "Alcohol, speeding and other post-crash flags",
+              "Restricted contextual comparison."
+            ],
+            [
+              "Road-user counts and coordinates",
+              "Retained for EDA and spatial summaries, not classifiers."
+            ],
+            [
+              "Reporting year",
+              "Defines chronological split."
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Categorical values are converted to strings, with unavailable values represented as ``Missing''. The training-fitted one-hot encoder groups categories with frequency below 25 and ignores unseen categories. A most-frequent imputer handles any residual categorical missingness. Valid posted speed is median-imputed and standardised as <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo stretchy=\"false\">&#x00028;</mo><mi>x</mi><mo>&#x02212;</mo><msub><mi>&#x003BC;</mi><mrow><mrow><mi mathvariant=\"normal\">t</mi><mi mathvariant=\"normal\">r</mi><mi mathvariant=\"normal\">a</mi><mi mathvariant=\"normal\">i</mi><mi mathvariant=\"normal\">n</mi></mrow></mrow></msub><mo stretchy=\"false\">&#x00029;</mo><mo>&#x0002F;</mo><msub><mi>&#x003C3;</mi><mrow><mrow><mi mathvariant=\"normal\">t</mi><mi mathvariant=\"normal\">r</mi><mi mathvariant=\"normal\">a</mi><mi mathvariant=\"normal\">i</mi><mi mathvariant=\"normal\">n</mi></mrow></mrow></msub></mrow></math>, with both quantities fitted after imputation. These operations are contained in each model pipeline, including during calibration.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-4-3",
+          "number": "4.3",
+          "title": "Geographical coordinate validation",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The decimal coordinate fields are checked for numeric representation and broad regional plausibility (latitude <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>38</mn></mrow></math>–<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msup><mn>43</mn><mo>&#x02218;</mo></msup></mrow></math>, longitude <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo>&#x02212;</mo><mn>82</mn></mrow></math> to <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo>&#x02212;</mo><msup><mn>78</mn><mo>&#x02218;</mo></msup></mrow></math>). A candidate pair requires both valid coordinates and excludes the placeholder <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo stretchy=\"false\">&#x00028;</mo><mn>40.0</mn><mo>&#x0002C;</mo><mo>&#x02212;</mo><mn>80.0</mn><mo stretchy=\"false\">&#x00029;</mo></mrow></math>.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 4.4",
+          "caption": "Availability and validation of the source decimal coordinates.",
+          "rows": [
+            [
+              "Coordinate stage",
+              "Records",
+              "Archive share (%)"
+            ],
+            [
+              "Complete archive",
+              "248,810",
+              "100.00"
+            ],
+            [
+              "Non-missing decimal latitude",
+              "238,608",
+              "95.90"
+            ],
+            [
+              "Non-missing decimal longitude",
+              "238,600",
+              "95.90"
+            ],
+            [
+              "Valid decimal latitude",
+              "238,608",
+              "95.90"
+            ],
+            [
+              "Valid decimal longitude",
+              "238,590",
+              "95.89"
+            ],
+            [
+              "Plausible candidate coordinate pairs",
+              "238,556",
+              "95.88"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Table <a href=\"/feature-engineering#table-4-5\">4.5</a> reconciles every source record. The 238,556 candidates represent 95.88% of the archive. No independent county polygon is available in this run, so the candidates are not claimed to be county-polygon-verified.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 4.5",
+          "caption": "Reconciliation of candidate-coordinate eligibility.",
+          "rows": [
+            [
+              "Status",
+              "Records"
+            ],
+            [
+              "candidate pair",
+              "238,556"
+            ],
+            [
+              "latitude and/or longitude missing",
+              "10,232"
+            ],
+            [
+              "placeholder (40.0, -80.0)",
+              "12"
+            ],
+            [
+              "outside plausible range",
+              "10"
+            ],
+            [
+              "Total",
+              "248,810"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The second coordinate source resembles degrees, minutes and seconds. For a candidate interpretation we use <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>D</mi><mo>&#x0002B;</mo><mi>M</mi><mo>&#x0002F;</mo><mn>60</mn><mo>&#x0002B;</mo><mi>S</mi><mo>&#x0002F;</mo><mn>3600</mn></mrow></math> with west longitude negative. For two locations in radians, Haversine separation is <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>2</mn><mi>R</mi><mi>arcsin</mi><msqrt><mrow><mi>a</mi></mrow></msqrt></mrow></math>, where <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>R</mi><mo>&#x0003D;</mo><mn>6371</mn></mrow></math> km and</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><mi>a</mi><mo>&#x0003D;</mo><msup><mi>sin</mi><mn>2</mn></msup><mo stretchy=\"false\">&#x00028;</mo><mo stretchy=\"false\">&#x00028;</mo><msub><mi>&#x003D5;</mi><mn>2</mn></msub><mo>&#x02212;</mo><msub><mi>&#x003D5;</mi><mn>1</mn></msub><mo stretchy=\"false\">&#x00029;</mo><mo>&#x0002F;</mo><mn>2</mn><mo stretchy=\"false\">&#x00029;</mo><mo>&#x0002B;</mo><mi>cos</mi><msub><mi>&#x003D5;</mi><mn>1</mn></msub><mi>cos</mi><msub><mi>&#x003D5;</mi><mn>2</mn></msub><msup><mi>sin</mi><mn>2</mn></msup><mo stretchy=\"false\">&#x00028;</mo><mo stretchy=\"false\">&#x00028;</mo><msub><mi>&#x003BB;</mi><mn>2</mn></msub><mo>&#x02212;</mo><msub><mi>&#x003BB;</mi><mn>1</mn></msub><mo stretchy=\"false\">&#x00029;</mo><mo>&#x0002F;</mo><mn>2</mn><mo stretchy=\"false\">&#x00029;</mo><mo>&#x0002E;</mo></mrow></math></div><p>Of 238,669 plausible police-coordinate pairs, 238,517 are comparable with the decimal source. Median separation is 4.16 m, the 95th percentile is 36.91 m, and 2,146 pairs (0.90%) differ by over 500 m. The format has not been officially verified; this diagnostic does not replace or supplement decimal coordinates in the maps. Appendix E gives the annual coverage and diagnostic results.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-4-4",
+          "number": "4.4",
+          "title": "Historical spatial concentration",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>We aggregate candidate locations into a <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msup><mn>0.01</mn><mo>&#x02218;</mo></msup></mrow></math> latitude/longitude grid. Its extent is based on the 0.1st–99.9th percentiles rounded outwards to <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msup><mn>0.05</mn><mo>&#x02218;</mo></msup></mrow></math>: longitude <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo>&#x02212;</mo><mn>80.30</mn></mrow></math> to <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mo>&#x02212;</mo><msup><mn>79.70</mn><mo>&#x02218;</mo></msup></mrow></math>, latitude <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>40.20</mn></mrow></math> to <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msup><mn>40.70</mn><mo>&#x02218;</mo></msup></mrow></math>. The 60 by 50 grid contains 3,000 possible cells. Each report contributes once to its bin using half-open edges (last bin closed). Of the candidates, 388 lie outside the plotting extent and 238,168 are represented.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 4.1",
+          "caption": "Historical grid counts (2004–2024, 238,168 candidate records inside the extent), logarithmic colour scale. County membership has not been independently polygon-verified.",
+          "asset": "fig_4_1_historical_concentration"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The map has 2,010 occupied cells out of 3,000; the busiest contains 2,409 reports (<code>fig_4_1_grid.csv</code>). These concentrations are difficult to distinguish in a dense point plot. The logarithmic scale allows both low and high counts to remain visible. Cells are defined in degrees rather than equal metric areas and are not verified road segments.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-4-5",
+          "number": "4.5",
+          "title": "Common-era spatial comparison",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>We compare three layers using the same 2016–2023 period, extent and grid: all candidate reports, serious/fatal events and reports involving a pedestrian or bicyclist. For grid cell <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>G</mi></mrow></math>, the event count is <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>S</mi><mi>G</mi></msub><mo>&#x0003D;</mo><msub><mo>&#x02211;</mo><mrow><mi>i</mi><mo>&#x02208;</mo><mi>G</mi></mrow></msub><mrow><mn mathvariant=\"bold\">1</mn></mrow><mo stretchy=\"false\">[</mo><msub><mi>Y</mi><mi>i</mi></msub><mo>&#x0003D;</mo><mn>1</mn><mo stretchy=\"false\">]</mo></mrow></math>. The vulnerable-road-user count uses the union of positive pedestrian or bicycle counts.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 4.6",
+          "caption": "Populations and event counts used in the common-era spatial comparison.",
+          "rows": [
+            [
+              "Population or event group",
+              "Reports"
+            ],
+            [
+              "Complete common-era population",
+              "93,662"
+            ],
+            [
+              "Common-era reports with candidate coordinates",
+              "93,345"
+            ],
+            [
+              "Candidate reports within the plotted extent",
+              "93,184"
+            ],
+            [
+              "Known severity outcomes within the extent",
+              "77,081"
+            ],
+            [
+              "Serious/fatal events within the extent",
+              "3,213"
+            ],
+            [
+              "Reports involving a pedestrian or bicyclist within the extent",
+              "3,296"
+            ]
+          ]
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 4.2",
+          "caption": "All reports, serious/fatal events and pedestrian/bicyclist involvement on the same common-era grid. Panels have different count scales.",
+          "asset": "fig_4_2_common_era_spatial_layers"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The serious/fatal layer contains 3,213 events from 77,081 known outcomes within the extent; the road-user layer contains 3,296 reports. These are event counts, not conditional severity rates. The exact cell boundaries, counts, centres, known-outcome denominators and grid metadata are exported so the maps can be reconstructed.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-4-6",
+          "number": "4.6",
+          "title": "Interpretation and network feasibility",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Route, segment and offset are present in 58.88%, 55.70% and 61.40% of records respectively (<code>tab_network_field_coverage.csv</code>). Their availability does not establish a unique network match. The coordinate-source disagreements further show why location attribution requires a reviewed geographical reference. The supplied dataset also lacks traffic exposure, so high crash counts cannot establish higher risk per unit of travel. We retain grid-based descriptive summaries rather than unverified site-level frequency or treatment-effect models.</p>"
+        }
+      ]
+    },
+    "5": {
+      "title": "Model Fitting",
+      "page": 39,
+      "blocks": [
+        {
+          "kind": "heading",
+          "id": "sec-5-1",
+          "number": "5.1",
+          "title": "Problem formulation and training design",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The statistical analysis in Chapter 3 showed that collision category has a strong association with crash severity. We now examine whether machine learning can improve upon the information already available through historical collision-category proportions.</p><p>The task is binary classification among reported crashes with known modern severity outcomes. Each workflow assigns a score to a crash report, with higher scores placing reports earlier in the serious/fatal ranking.</p><p>We train on 58,660 records from 2016–2021, containing 2,384 serious/fatal outcomes. All workflows are evaluated on the same 27,697 records from 2022–2024, of which 1,231 are serious or fatal. The corresponding positive-class proportions are 4.06% and 4.45%.</p><p>The chronological split allows us to examine whether relationships learned from earlier records remain useful in later years. The evaluation period was examined in earlier versions of the project; the final comparison retains the existing model settings without further tuning on these records.</p><p>We use the two feature sets defined in Table <a href=\"/feature-engineering#table-4-2\">4.2</a>. The context-only set contains month, day code, valid posted speed limit, road relation and intersection type. The expanded set adds collision category.</p><p>The preprocessing and leakage-prevention decisions described in Chapter 4 apply to every classifier. Imputation, scaling and categorical encoding are fitted using training data through scikit-learn pipelines <a href=\"/report?page=68\">[6]</a>. Training and evaluation crash identifiers do not overlap.</p><p>Since collision category is recorded after an incident occurs, our task concerns retrospective severity ranking rather than pre-crash prediction.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-5-2",
+          "number": "5.2",
+          "title": "Baselines and classification models",
+          "major": true
+        },
+        {
+          "kind": "heading",
+          "id": "sec-5-2-note-1",
+          "number": "",
+          "title": "Statistical baselines",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Before training a classifier, we establish three simple references using the training population.</p><p>The constant baseline assigns every record the training prevalence,</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><mi>&#x003C0;</mi><mo>&#x0003D;</mo><mfrac><mrow><mn>2384</mn></mrow><mrow><mn>58660</mn></mrow></mfrac><mo>&#x02248;</mo><mn>0.04064</mn><mo>&#x0002E;</mo></mrow></math></div><p>The collision lookup assigns each report the historical serious/fatal share of its collision category. For category <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>g</mi></mrow></math>, containing <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>k</mi><mi>g</mi></msub></mrow></math> serious/fatal outcomes among <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>n</mi><mi>g</mi></msub></mrow></math> training observations, the score is <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>k</mi><mi>g</mi></msub><mo>&#x0002F;</mo><msub><mi>n</mi><mi>g</mi></msub></mrow></math>.</p><p>For example, 364 of the 1,366 training reports coded as hitting a pedestrian have serious/fatal outcomes. Their lookup score is 26.65%, compared with 3.21% for angle collisions.</p><p>Small categories can produce unstable estimates. We therefore introduce a smoothed collision lookup:</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><msub><mover><mrow><mi>s</mi></mrow><mo stretchy=\"false\">&#x0007E;</mo></mover><mi>g</mi></msub><mo>&#x0003D;</mo><mfrac><mrow><msub><mi>k</mi><mi>g</mi></msub><mo>&#x0002B;</mo><mn>20</mn><mi>&#x003C0;</mi></mrow><mrow><msub><mi>n</mi><mi>g</mi></msub><mo>&#x0002B;</mo><mn>20</mn></mrow></mfrac><mo>&#x0002E;</mo></mrow></math></div><p>The smoothing weight of 20 is fixed in advance. Categories containing few observations receive estimates closer to the overall prevalence, while larger categories remain relatively unchanged. An unseen category receives the training prevalence.</p><p>For the unknown collision category, which contains only 23 training observations, smoothing reduces the estimated share from 13.04% to 8.87%.</p><p>The lookup provides a useful benchmark because a fitted classifier must improve upon information that is already available from one categorical variable.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-5-2-note-2",
+          "number": "",
+          "title": "Machine learning classifiers",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>We compare three classifier families.</p><p><strong>Logistic Regression (LR)</strong> combines the encoded input features into a score using a linear function followed by a sigmoid. Its relatively simple structure makes it useful for examining the contribution of the supplied features. This predictive classifier is separate from the adjusted statistical model in Chapter 3.</p><p><strong>Random Forest (RF)</strong> combines several decision trees trained on different samples of the training data <a href=\"/report?page=68\">[7]</a>. Averaging their predictions allows the model to capture nonlinear relationships between the recorded circumstances.</p><p><strong>Histogram Gradient Boosting (HGB)</strong> builds trees sequentially, with each new tree attempting to improve the existing predictions <a href=\"/report?page=68\">[8]</a>. Histogram-based splitting makes the fitting procedure computationally efficient.</p><p>LR and RF are each fitted with and without collision category. HGB uses the expanded feature set. We also evaluate a calibrated LR workflow to examine probability accuracy.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 5.1",
+          "caption": "Configuration of the machine learning classifiers.",
+          "rows": [
+            [
+              "Classifier",
+              "Main settings",
+              "Weighting"
+            ],
+            [
+              "LR",
+              "LBFGS, <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>L</mi><mn>2</mn></msub></mrow></math> regularisation, <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>C</mi><mo>&#x0003D;</mo><mn>1</mn></mrow></math>, maximum 700 iterations",
+              "Balanced class weights"
+            ],
+            [
+              "RF",
+              "180 trees, minimum 20 observations per leaf",
+              "Balanced bootstrap-sample weights"
+            ],
+            [
+              "HGB",
+              "Learning rate 0.08, maximum 160 iterations, maximum 31 leaves, minimum leaf size 40, <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>L</mi><mn>2</mn></msub></mrow></math> regularisation 1.0, early stopping",
+              "Balanced sample weights"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Only 4.06% of the training records belong to the positive class. We therefore use balanced weights to increase the contribution of serious/fatal observations during fitting. No synthetic records are generated, and the evaluation population retains its original class distribution.</p><p>A random seed of 42 is used. Including the three baselines, five uncalibrated classifiers and the calibrated LR workflow, the experiment compares nine workflows.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-5-3",
+          "number": "5.3",
+          "title": "Model performance and interpretation",
+          "major": true
+        },
+        {
+          "kind": "heading",
+          "id": "sec-5-3-note-3",
+          "number": "",
+          "title": "Evaluation measures",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>An always-negative classifier would achieve approximately 95.56% accuracy on the evaluation population without identifying a single serious/fatal report. Accuracy alone is therefore unsuitable for our main comparison.</p><p>We use Average Precision (AP) to measure how well positive observations are ranked. It summarises precision and recall across score thresholds and is particularly useful for imbalanced classification <a href=\"/report?page=68\">[9]</a>.</p><p>Precision measures the fraction of selected positive predictions that are correct, while recall measures the fraction of actual positives identified.</p><p>ROC-AUC measures overall discrimination between the two classes. The Brier score measures the squared difference between the predicted probability and observed outcome <a href=\"/report?page=68\">[10]</a>. Higher AP and ROC-AUC are preferred, whereas lower Brier scores indicate lower probability error.</p><p>Balanced accuracy averages the recall of the two classes. It is reported at an illustrative threshold of 0.50, alongside the detailed confusion matrices and F1-scores in Appendix F.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 5.2",
+          "caption": "Comparison of the nine workflows on the same 27,697 evaluation records. Found@5% denotes serious/fatal outcomes identified within the highest-ranked 1,385 reports.",
+          "rows": [
+            [
+              "Workflow",
+              "AP",
+              "ROC-AUC",
+              "Brier",
+              "BA",
+              "Found@5%"
+            ],
+            [
+              "Constant prevalence",
+              "0.0444",
+              "0.5000",
+              "0.04248",
+              "0.5000",
+              "43"
+            ],
+            [
+              "Collision lookup (raw)",
+              "0.1134",
+              "0.6783",
+              "0.04062",
+              "0.5000",
+              "266"
+            ],
+            [
+              "Collision lookup (smoothed)",
+              "0.1136",
+              "0.6784",
+              "0.04062",
+              "0.5000",
+              "269"
+            ],
+            [
+              "LR, context only",
+              "0.0557",
+              "0.5714",
+              "0.24581",
+              "0.5529",
+              "92"
+            ],
+            [
+              "LR + collision",
+              "0.1393",
+              "<strong>0.6990</strong>",
+              "0.21322",
+              "<strong>0.6381</strong>",
+              "295"
+            ],
+            [
+              "RF, context only",
+              "0.0517",
+              "0.5461",
+              "0.19952",
+              "0.5279",
+              "80"
+            ],
+            [
+              "RF + collision",
+              "0.1387",
+              "0.6902",
+              "0.17151",
+              "0.6347",
+              "303"
+            ],
+            [
+              "HGB + collision",
+              "<strong>0.1548</strong>",
+              "0.6921",
+              "0.20277",
+              "0.6333",
+              "<strong>310</strong>"
+            ],
+            [
+              "Calibrated LR + collision",
+              "0.1373",
+              "0.6969",
+              "<strong>0.04052</strong>",
+              "0.5000",
+              "285"
+            ]
+          ]
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 5.1",
+          "caption": "Average Precision with 95% year-month block-bootstrap intervals and precision within the highest-ranked 5% of evaluation reports.",
+          "asset": "fig_5_1_ap_top5"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The context-only classifiers achieve AP values only slightly above the constant baseline of 0.0444. The smoothed collision lookup reaches 0.1136 using collision category alone.</p><p>The classifiers improve further when collision category is included. HGB achieves the highest AP of 0.1548, an increase of 0.0412 over the smoothed lookup, or approximately 36.3% relative improvement.</p><p>This is the main result of the model comparison. Machine learning provides additional ranking information beyond the historical severity proportions of individual collision categories.</p><p>LR with collision achieves the highest ROC-AUC of 0.6990. Since our primary interest is identifying a rare outcome, AP and the fixed-budget comparison receive greater emphasis. The complete precision–recall and ROC curves are provided in Appendix F.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-5-3-note-4",
+          "number": "",
+          "title": "Which features contribute most?",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Adding collision category increases LR AP from 0.0557 to 0.1393 and RF AP from 0.0517 to 0.1387. The model settings and evaluation records remain unchanged within each comparison. This controlled feature comparison is known as ablation.</p><p>We also examine permutation importance for RF with collision category. Each input feature is shuffled across a fixed sample of 2,500 evaluation records, and the resulting decrease in AP is measured over three repetitions.</p><p>Collision category produces the largest mean AP decrease, at 0.0970. Intersection type and valid speed limit follow with decreases of 0.0167 and 0.0110 respectively. The speed-limit estimate is relatively variable across repetitions. Month, road relation and day code produce small negative estimates in this particular experiment.</p><p>Both experiments support the earlier statistical finding that collision category contains substantial severity information. We do not use the evaluation results to select new features or retune the classifiers.</p><p>The complete permutation estimates and their standard deviations are available in <code>tab_permutation_importance.csv</code>.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-5-3-note-5",
+          "number": "",
+          "title": "Comparing models at a fixed review budget",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Consider a retrospective review task in which only 5% of the evaluation reports can be examined initially. This corresponds to</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><mi>K</mi><mo>&#x0003D;</mo><mrow><mo stretchy=\"true\" fence=\"true\" form=\"prefix\">&#x02308;</mo><mn>0.05</mn><mo>&#x000D7;</mo><mn>27697</mn><mo stretchy=\"true\" fence=\"true\" form=\"postfix\">&#x02309;</mo></mrow><mo>&#x0003D;</mo><mn>1385</mn></mrow></math></div><p>reports.</p><p>We sort scores in descending order after rounding them to 12 decimal places. Equal scores are ordered by ascending crash reference number, ensuring reproducible comparisons.</p><p>As shown in Table <a href=\"/model-fitting#table-5-2\">5.2</a>, HGB identifies 310 serious/fatal reports within this budget, compared with 269 for the smoothed collision lookup. This represents 41 additional serious/fatal reports without increasing the review effort.</p><p>The resulting precision is 22.38%, and recall is 25.18%. Thus, approximately one-quarter of all serious/fatal outcomes appear within the highest-ranked 5% of reports.</p><p>Uniform random selection would identify about 61.6 serious/fatal reports on average. The constant-score workflow identifies 43 under its particular deterministic tie-breaking rule.</p><p>We repeat the comparison at review budgets of 10% and 20%. HGB identifies 416 and 571 serious/fatal reports, compared with 393 and 530 for the smoothed lookup. It achieves the highest retrieval count at each tested budget.</p><p>All 27 workflow-and-budget combinations are reported in Appendix F.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-5-4",
+          "number": "5.4",
+          "title": "Probability calibration",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>A good ranking does not necessarily provide accurate probability estimates. This distinction is important because our classifiers use balanced weights during training.</p><p>For example, the observed evaluation prevalence is 4.445%, while the mean uncalibrated HGB score is 42.831%. Although HGB ranks reports well, these scores should not be interpreted directly as absolute probabilities.</p><p>We apply sigmoid calibration to LR with collision category. The calibration learns a transformation between the original classifier scores and observed outcome frequencies.</p><p>Three chronological folds are formed within the training period: models fitted on 2016–2018, 2016–2019 and 2016–2020 are calibrated on 2019, 2020 and 2021 respectively. Their calibrated probabilities are averaged for evaluation. No 2022–2024 observation is used for fitting or calibration.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure 5.2",
+          "caption": "Reliability diagrams comparing mean predicted scores with observed serious/fatal fractions. Both axes use logarithmic scales; the diagonal represents agreement between the two quantities.",
+          "asset": "fig_n11_reliability"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The reliability diagrams group evaluation scores into up to ten quantile-based bins, merging repeated boundaries where necessary. Each bin's mean score is compared with its observed serious/fatal fraction.</p><p>The calibrated LR produces a mean probability of 4.434%, close to the observed prevalence. Its Brier score of 0.04052 is the lowest among the evaluated workflows and is close to the smoothed lookup's score of 0.04062. Its AP remains useful at 0.1373.</p><p>The calibrated ensemble and the full-training uncalibrated LR have different fitting arrangements, so we interpret their results as a comparison between complete workflows.</p><p>At the illustrative threshold of 0.50, calibrated LR predicts no positive outcomes. The threshold-based results therefore cannot replace the ranking and probability comparisons.</p><p>HGB provides the strongest observed ranking, while calibrated LR produces the lowest observed probability error. The collision lookup remains a competitive low-complexity reference.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-5-5",
+          "number": "5.5",
+          "title": "Consistency and uncertainty of the results",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The same fitted workflows are evaluated separately on 2022, 2023 and 2024. HGB achieves AP values of 0.1526, 0.1541 and 0.1610 respectively, the highest observed in each year.</p><p>To examine uncertainty in the performance differences, we use block-bootstrap resampling <a href=\"/report?page=68\">[11]</a>. The evaluation records are grouped into 36 year-month blocks. In each of 300 repetitions, we sample 36 blocks with replacement and recalculate AP for every workflow using the same sampled records.</p><p>The 2.5th and 97.5th percentiles of the paired AP differences form the reported 95% intervals.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 5.3",
+          "caption": "Paired AP improvements with 95% year-month block-bootstrap intervals.",
+          "rows": [
+            [
+              "Comparison",
+              "AP increase",
+              "95% interval"
+            ],
+            [
+              "HGB vs smoothed collision lookup",
+              "0.0412",
+              "0.0288–0.0574"
+            ],
+            [
+              "LR with vs without collision",
+              "0.0836",
+              "0.0659–0.1036"
+            ],
+            [
+              "HGB vs RF, both with collision",
+              "0.0161",
+              "0.0074–0.0267"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>All three differences are positive in all 300 bootstrap repetitions. The models are not retrained during resampling, so these intervals describe uncertainty in performance on the evaluation population.</p><p>The detailed yearly results, individual AP intervals and threshold-based comparisons are retained in Appendix F and the numerical exports.</p><p>The model comparison establishes that collision category provides a substantial part of the available ranking information, while the remaining contextual features and nonlinear classifiers offer further improvement. HGB achieves the largest AP and fixed-budget retrieval gains among the evaluated workflows.</p>"
+        }
+      ]
+    },
+    "6": {
+      "title": "Conclusion & Future Scope",
+      "page": 45,
+      "blocks": [
+        {
+          "kind": "heading",
+          "id": "sec-6-1",
+          "number": "6.1",
+          "title": "Findings and implications",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The project examines the quality of the recorded crash information alongside the events themselves. The 2018 speed-limit gap is concentrated in reports lacking a state-route key. The 2 AM peak has a recorded alcohol-flag share of 41.30%, compared with 33.67–35.79% in the neighbouring hours and 8.94% overall. Both investigations show why unusual patterns deserve closer inspection rather than immediate causal explanations.</p><p>Collision category has the strongest tested categorical association with severity. Among known outcomes, hit-pedestrian reports show a serious/fatal share of 26.87% versus 3.33% for angle reports. We examine their unequal outcome coverage and show how different unknown-outcome assumptions could change the comparison. The adjusted odds ratio of 10.633 remains between 10.453 and 10.725 across four model specifications. These results distinguish conclusions supported across tested choices from those sensitive to the available information.</p><p>The spatial summaries identify geographical concentrations and compare all reports, serious/fatal events and pedestrian/bicyclist involvement on the same common-era grid. Counts are useful for directing further inspection but do not measure exposure-adjusted risk.</p><p>The model comparison extends the statistical finding into a practical ranking question. Collision category alone achieves useful ranking performance; boosting improves AP from 0.1136 to 0.1548 and finds 41 additional serious/fatal outcomes at the same 5% review budget. Calibrated LR brings mean predictions close to observed prevalence; its Brier score of 0.04052 is close to the smoothed lookup (0.04062). This separates the value of additional model complexity from information available through a simple lookup.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-6-2",
+          "number": "6.2",
+          "title": "Scope and future work",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Missing outcomes and historical code changes are addressed through separate populations, conservative mappings and sensitivity analyses. Additional source documentation could resolve the remaining weather/surface mappings and explain the reporting gaps. A verified county boundary and reviewed road-network linkage could support finer spatial attribution. A complete site inventory, including zero-crash sites, and traffic exposure would be needed for site-level crash rates or calibrated count models; treatment evidence would be needed for intervention effects.</p><p>Independent newly released records would support an evaluation beyond the previously examined 2022–2024 period. Further work could calibrate nonlinear models and compare review costs. A pre-crash warning system would require predictors available before an incident, unlike the present retrospective ranking task.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-6-3",
+          "number": "6.3",
+          "title": "CrashCross: An Interactive EDA and Research Platform",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>While working with the crash dataset, we found that many patterns were easier to understand when individual values and relationships could be explored interactively. A printed report is useful for explaining the analysis, but it offers limited opportunities for the reader to investigate the results further.</p><p>This motivated us to develop CrashCross as an additional contribution to the project. Our aim was to bring the analytical work into an accessible web environment and extend its usefulness beyond the original dataset.</p><p><strong>CrashCross</strong><br /> <a href=\"https://crashcross.vercel.app/\">https://crashcross.vercel.app/</a><br /></p><p>Source code: <a href=\"https://github.com/darshantalati23/CrashCross\">https://github.com/darshantalati23/CrashCross</a></p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-6-3-note-1",
+          "number": "",
+          "title": "Interactive exploration of the research",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The research component of CrashCross brings together the exploratory, statistical, geographical and machine learning aspects of our project.</p><p>Interactive visualisations allow readers to inspect numerical values, compare crash characteristics and examine the patterns discussed in this report. The supporting numerical datasets provide an additional way to understand and verify the results behind these visualisations.</p><p>The platform also serves as a central resource for our project. Readers can view and download the complete report, access the Jupyter notebook (<code>.ipynb</code>), and obtain supporting numerical datasets and other analytical resources. This allows readers to explore the findings directly through the website or download the underlying material for independent examination and further analysis.</p><p>The research presentation is based on computed analytical results. The interactive interface helps readers explore these results, while the notebook remains responsible for the underlying statistical and machine learning computations.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-6-3-note-2",
+          "number": "",
+          "title": "EDAgent: Exploring other datasets",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>We wanted the platform to remain useful beyond the road-crash dataset selected for this project. To achieve this, we developed EDAgent, a general-purpose exploratory data analysis prototype that extends the platform's analytical capabilities to user-uploaded datasets.</p><p>EDAgent allows users to work with their own datasets through an interactive interface. It brings together several concepts studied in the IT 462 course, including data profiling, missing-value analysis, descriptive statistics, numerical relationships and visualisation.</p><p>The application also incorporates AI-assisted exploration to help users formulate questions about their data. Supported analytical questions are connected to computational operations on the uploaded dataset, allowing users to examine the numerical results behind the explanations.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table 6.1",
+          "caption": "Additional analytical capabilities provided through CrashCross.",
+          "rows": [
+            [
+              "Component",
+              "Purpose"
+            ],
+            [
+              "Research presentation",
+              "Provides an interactive environment for examining the road-crash analysis."
+            ],
+            [
+              "Data visualisation",
+              "Helps readers explore distributions, comparisons and relationships within the analytical results."
+            ],
+            [
+              "Geographical exploration",
+              "Provides a spatial perspective on recorded crash concentrations."
+            ],
+            [
+              "Machine learning interpretation",
+              "Helps readers understand classifier performance and evaluation results."
+            ],
+            [
+              "EDAgent",
+              "Extends exploratory data analysis to user-uploaded datasets."
+            ],
+            [
+              "AI-assisted exploration",
+              "Supports natural-language interaction with dataset-based analytical operations."
+            ],
+            [
+              "Research resources",
+              "Provides access to the project report, Jupyter notebook and downloadable supporting analytical material."
+            ]
+          ]
+        },
+        {
+          "kind": "heading",
+          "id": "sec-6-3-note-3",
+          "number": "",
+          "title": "Extending the course project",
+          "major": false
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Developing CrashCross allowed us to apply our understanding of exploratory data analysis alongside software development and interactive data presentation.</p><p>The research component focuses on communicating the findings of this project, while EDAgent extends the same analytical ideas to other datasets. Together, they provide a platform for both presenting completed analytical work and conducting further exploration.</p><p>The website complements the submitted notebook and report by making the analysis easier to access, examine and demonstrate. Its technical organisation is described in Appendix H.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-6-4",
+          "number": "6.4",
+          "title": "Reproducibility and final remarks",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The submitted notebook connects source checks, EDA, inference and ML in a single executable workflow. All 46 code cells have sequential execution counts and no saved error outputs. Its recorded run produces 25 figures, 115 catalogued datasets and a validation ledger with 126 passed checks covering input identity, populations, model separation, deterministic queues and export completeness. Numerical exports support independent reconstruction and the companion website. The project offers a traceable account of historical crash patterns, their severity associations and the additional ranking information obtained through machine learning.</p>"
+        }
+      ]
+    },
+    "A": {
+      "title": "Variable Definitions, Codes and Checks",
+      "page": 49,
+      "blocks": [
+        {
+          "kind": "heading",
+          "id": "sec-A-1",
+          "number": "A.1",
+          "title": "Definitions and injury consistency",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Table <a href=\"/feature-engineering#table-4-2\">4.2</a> gives the exact classifier inputs; Table <a href=\"/feature-engineering#table-4-1\">4.1</a> gives the time-band boundaries. The source field <code>MAX_SEVERITY_LEVEL</code> supplies the modern target, not an input. Counts of people, vehicles, injuries and fatalities are crash-level quantities. <code>PED_COUNT</code> and bicycle counts identify involvement independently of collision category. <code>DEC_LAT</code> and <code>DEC_LONG</code> are the primary spatial source. The complete field-role audit is in <code>tab_a_1_field_roles.csv</code> and <code>tab_variable_roles.csv</code>.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table A.1",
+          "caption": "Source codes and analytical treatment.",
+          "rows": [
+            [
+              "Field / code",
+              "Interpretation or treatment"
+            ],
+            [
+              "Severity 0, 3, 4",
+              "Not injured, suspected minor injury, possible injury: other known outcome."
+            ],
+            [
+              "Severity 1, 2",
+              "Fatal, suspected serious injury: positive outcome."
+            ],
+            [
+              "Severity 8, 9",
+              "Injury of unknown severity, unknown if injured: unknown outcome."
+            ],
+            [
+              "Other severity codes",
+              "Unknown in the binary target; pre-2016 codes remain archival."
+            ],
+            [
+              "Collision 8",
+              "Hit pedestrian (not all pedestrian involvement)."
+            ],
+            [
+              "Day codes 1–7",
+              "Sunday through Saturday; code 9 unknown."
+            ],
+            [
+              "Illumination 1–6, 8, 9",
+              "Daylight; dark without lights; dark with lights; dusk; dawn; dark with lighting unknown; other; unknown."
+            ],
+            [
+              "Time 9999; hour 99",
+              "Sentinels, not valid clock times."
+            ]
+          ]
+        },
+        {
+          "kind": "table",
+          "label": "Table A.2",
+          "caption": "Annual eligible nonfatal injury reconciliation.",
+          "rows": [
+            [
+              "Year",
+              "Eligible",
+              "Mismatches",
+              "Share (%)"
+            ],
+            [
+              "2004",
+              "12,535",
+              "288",
+              "2.30"
+            ],
+            [
+              "2005",
+              "12,215",
+              "208",
+              "1.70"
+            ],
+            [
+              "2006",
+              "11,747",
+              "150",
+              "1.28"
+            ],
+            [
+              "2007",
+              "12,238",
+              "64",
+              "0.52"
+            ],
+            [
+              "2008",
+              "11,858",
+              "1",
+              "0.01"
+            ],
+            [
+              "2009",
+              "11,677",
+              "2",
+              "0.02"
+            ],
+            [
+              "2010",
+              "11,320",
+              "0",
+              "0.00"
+            ],
+            [
+              "2011",
+              "12,189",
+              "0",
+              "0.00"
+            ],
+            [
+              "2012",
+              "12,230",
+              "1",
+              "0.01"
+            ],
+            [
+              "2013",
+              "11,994",
+              "0",
+              "0.00"
+            ],
+            [
+              "2014",
+              "12,182",
+              "0",
+              "0.00"
+            ],
+            [
+              "2015",
+              "12,735",
+              "0",
+              "0.00"
+            ],
+            [
+              "2016",
+              "12,908",
+              "13",
+              "0.10"
+            ],
+            [
+              "2017",
+              "12,537",
+              "6",
+              "0.05"
+            ],
+            [
+              "2018",
+              "12,417",
+              "10",
+              "0.08"
+            ],
+            [
+              "Total",
+              "182,782",
+              "743",
+              "0.41"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The separate <code>TOT_INJ_COUNT</code> comparison has 12,537 eligible reports in 2017 and 12,417 in 2018, with zero mismatches. The complete reconciliation, including ineligible years and logical person-count checks, is in <code>tab_a_2_injury_reconciliation.csv</code>. The target-flag audit finds no differences for the two definitional flags among 103,889 comparable modern records. The 91 differences between positive major-injury count and code 2 are fatal crashes also containing serious injuries, consistent with a maximum-severity field.</p>"
+        }
+      ]
+    },
+    "B": {
+      "title": "Annual Records and Outcome Coverage",
+      "page": 51,
+      "blocks": [
+        {
+          "kind": "prose",
+          "html": "<p>The fatal-code column counts reports, not people killed. The modern share uses known outcomes; dashes identify pre-2016 records where that outcome is undefined. Valid HHMM counts exclude sentinels. The 2024 illumination field has no recorded entries, unlike the preceding years.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table B.1",
+          "caption": "Annual archive, modern severity and field-availability ledger.",
+          "rows": [
+            [
+              "Year",
+              "Reports",
+              "Fatal code",
+              "Known",
+              "Serious/fatal",
+              "Share (%)",
+              "HHMM"
+            ],
+            [
+              "2004",
+              "12,535",
+              "69",
+              "–",
+              "–",
+              "–",
+              "12,200"
+            ],
+            [
+              "2005",
+              "12,215",
+              "99",
+              "–",
+              "–",
+              "–",
+              "11,801"
+            ],
+            [
+              "2006",
+              "11,747",
+              "70",
+              "–",
+              "–",
+              "–",
+              "11,391"
+            ],
+            [
+              "2007",
+              "12,238",
+              "74",
+              "–",
+              "–",
+              "–",
+              "11,828"
+            ],
+            [
+              "2008",
+              "11,858",
+              "70",
+              "–",
+              "–",
+              "–",
+              "11,518"
+            ],
+            [
+              "2009",
+              "11,677",
+              "58",
+              "–",
+              "–",
+              "–",
+              "11,415"
+            ],
+            [
+              "2010",
+              "11,320",
+              "64",
+              "–",
+              "–",
+              "–",
+              "11,094"
+            ],
+            [
+              "2011",
+              "12,189",
+              "57",
+              "–",
+              "–",
+              "–",
+              "11,964"
+            ],
+            [
+              "2012",
+              "12,230",
+              "64",
+              "–",
+              "–",
+              "–",
+              "12,034"
+            ],
+            [
+              "2013",
+              "11,994",
+              "61",
+              "–",
+              "–",
+              "–",
+              "11,820"
+            ],
+            [
+              "2014",
+              "12,182",
+              "57",
+              "–",
+              "–",
+              "–",
+              "12,024"
+            ],
+            [
+              "2015",
+              "12,735",
+              "49",
+              "–",
+              "–",
+              "–",
+              "12,528"
+            ],
+            [
+              "2016",
+              "12,908",
+              "67",
+              "10,093",
+              "371",
+              "3.68",
+              "12,733"
+            ],
+            [
+              "2017",
+              "12,537",
+              "57",
+              "9,944",
+              "356",
+              "3.58",
+              "12,459"
+            ],
+            [
+              "2018",
+              "12,417",
+              "67",
+              "10,411",
+              "417",
+              "4.01",
+              "12,348"
+            ],
+            [
+              "2019",
+              "12,253",
+              "59",
+              "10,101",
+              "403",
+              "3.99",
+              "12,187"
+            ],
+            [
+              "2020",
+              "9,863",
+              "57",
+              "8,140",
+              "368",
+              "4.52",
+              "9,816"
+            ],
+            [
+              "2021",
+              "11,726",
+              "67",
+              "9,971",
+              "469",
+              "4.70",
+              "11,664"
+            ],
+            [
+              "2022",
+              "11,588",
+              "83",
+              "9,930",
+              "427",
+              "4.30",
+              "11,529"
+            ],
+            [
+              "2023",
+              "10,370",
+              "74",
+              "8,886",
+              "422",
+              "4.75",
+              "10,301"
+            ],
+            [
+              "2024",
+              "10,228",
+              "73",
+              "8,881",
+              "382",
+              "4.30",
+              "387"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The full annual export <code>tab_b_1_annual_severity.csv</code> also includes fatal-count-positive records and confidence limits. In 2017, 57 reports carry fatal code 1 and 62 record positive fatalities, giving the five differences examined in Chapter 2. Modern unknown counts equal reports minus known outcomes for each year from 2016. The source files <code>tab_time_status_by_year.csv</code> and <code>tab_illumination_coverage_by_year.csv</code> retain the full coverage details.</p><p>For 2024, the hour-status check gives 387 valid hours, 9,837 blanks and four code-99 values; the HHMM field has the corresponding four 9999 sentinels. Illumination is unavailable in all 10,228 reports.</p>"
+        }
+      ]
+    },
+    "C": {
+      "title": "Detailed Conditional Severity Tables",
+      "page": 52,
+      "blocks": [
+        {
+          "kind": "prose",
+          "html": "<p>These comparisons use 2016–2023 known outcomes. The collision table includes coverage among all reports. Small groups remain visible here even when omitted from selected plots or pooled in formal tests.</p><p>The provisional weather and road-surface exports are <code>tab_conditional_severity_weather_group.csv</code> and <code>tab_conditional_severity_road_surface_group.csv</code>. They include category counts, proportions and Wilson intervals. The weather cross-tabulation exports retain both counts and row percentages. These groups are not used in formal models because their historical code equivalence has not been verified.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table C.1",
+          "caption": "Complete collision severity and outcome coverage (Wilson 95% intervals).",
+          "rows": [
+            [
+              "Collision",
+              "All",
+              "Known",
+              "Severe",
+              "Coverage (%)",
+              "Share (%)",
+              "95% CI"
+            ],
+            [
+              "Hit pedestrian",
+              "2,781",
+              "1,846",
+              "496",
+              "66.38",
+              "26.87",
+              "24.90–28.94"
+            ],
+            [
+              "Head-on",
+              "5,053",
+              "4,042",
+              "383",
+              "79.99",
+              "9.48",
+              "8.61–10.42"
+            ],
+            [
+              "Noncollision",
+              "2,028",
+              "1,683",
+              "141",
+              "82.99",
+              "8.38",
+              "7.15–9.80"
+            ],
+            [
+              "Unknown",
+              "75",
+              "38",
+              "3",
+              "50.67",
+              "7.89",
+              "2.72–20.80"
+            ],
+            [
+              "Fixed object",
+              "24,314",
+              "20,257",
+              "960",
+              "83.31",
+              "4.74",
+              "4.45–5.04"
+            ],
+            [
+              "Angle",
+              "25,150",
+              "20,940",
+              "697",
+              "83.26",
+              "3.33",
+              "3.09–3.58"
+            ],
+            [
+              "Sideswipe opposite direction",
+              "2,312",
+              "1,920",
+              "61",
+              "83.04",
+              "3.18",
+              "2.48–4.06"
+            ],
+            [
+              "Sideswipe same direction",
+              "5,357",
+              "4,453",
+              "102",
+              "83.12",
+              "2.29",
+              "1.89–2.77"
+            ],
+            [
+              "Other",
+              "1,203",
+              "1,097",
+              "21",
+              "91.19",
+              "1.91",
+              "1.26–2.91"
+            ],
+            [
+              "Other/unknown",
+              "936",
+              "830",
+              "15",
+              "88.68",
+              "1.81",
+              "1.10–2.96"
+            ],
+            [
+              "Rear-end",
+              "24,081",
+              "20,066",
+              "350",
+              "83.33",
+              "1.74",
+              "1.57–1.93"
+            ],
+            [
+              "Backing",
+              "372",
+              "304",
+              "4",
+              "81.72",
+              "1.32",
+              "0.51–3.33"
+            ],
+            [
+              "Total",
+              "93,662",
+              "77,476",
+              "3,233",
+              "82.72",
+              "4.17",
+              "–"
+            ]
+          ]
+        },
+        {
+          "kind": "table",
+          "label": "Table C.2",
+          "caption": "Illumination and serious/fatal outcomes.",
+          "rows": [
+            [
+              "Category",
+              "Known",
+              "Severe",
+              "Share (%)",
+              "95% CI"
+            ],
+            [
+              "Dark: lighting unknown",
+              "399",
+              "24",
+              "6.02",
+              "4.08–8.79"
+            ],
+            [
+              "Dark: no streetlights",
+              "4,745",
+              "255",
+              "5.37",
+              "4.77–6.05"
+            ],
+            [
+              "Dark: streetlights",
+              "21,380",
+              "1,090",
+              "5.10",
+              "4.81–5.40"
+            ],
+            [
+              "Dusk",
+              "1,361",
+              "65",
+              "4.78",
+              "3.76–6.04"
+            ],
+            [
+              "Daylight",
+              "48,209",
+              "1,757",
+              "3.64",
+              "3.48–3.82"
+            ],
+            [
+              "Dawn",
+              "1,236",
+              "40",
+              "3.24",
+              "2.39–4.38"
+            ],
+            [
+              "Other",
+              "138",
+              "2",
+              "1.45",
+              "0.40–5.13"
+            ],
+            [
+              "Unknown",
+              "8",
+              "0",
+              "0.00",
+              "0.00–32.44"
+            ]
+          ]
+        },
+        {
+          "kind": "table",
+          "label": "Table C.3",
+          "caption": "Time period and serious/fatal outcomes.",
+          "rows": [
+            [
+              "Category",
+              "Known",
+              "Severe",
+              "Share (%)",
+              "95% CI"
+            ],
+            [
+              "Night",
+              "16,295",
+              "955",
+              "5.86",
+              "5.51–6.23"
+            ],
+            [
+              "Evening",
+              "16,819",
+              "732",
+              "4.35",
+              "4.05–4.67"
+            ],
+            [
+              "Afternoon",
+              "23,397",
+              "885",
+              "3.78",
+              "3.55–4.03"
+            ],
+            [
+              "Morning",
+              "20,565",
+              "649",
+              "3.16",
+              "2.93–3.40"
+            ],
+            [
+              "Missing",
+              "400",
+              "12",
+              "3.00",
+              "1.72–5.17"
+            ]
+          ]
+        },
+        {
+          "kind": "table",
+          "label": "Table C.4",
+          "caption": "Intersection context and serious/fatal outcomes.",
+          "rows": [
+            [
+              "Category",
+              "Known",
+              "Severe",
+              "Share (%)",
+              "95% CI"
+            ],
+            [
+              "Railroad crossing",
+              "52",
+              "3",
+              "5.77",
+              "1.98–15.64"
+            ],
+            [
+              "Multileg",
+              "507",
+              "23",
+              "4.54",
+              "3.04–6.72"
+            ],
+            [
+              "Y intersection",
+              "1,816",
+              "82",
+              "4.52",
+              "3.65–5.57"
+            ],
+            [
+              "L intersection",
+              "135",
+              "6",
+              "4.44",
+              "2.05–9.36"
+            ],
+            [
+              "Midblock",
+              "44,291",
+              "1,948",
+              "4.40",
+              "4.21–4.59"
+            ],
+            [
+              "T intersection",
+              "14,015",
+              "591",
+              "4.22",
+              "3.90–4.56"
+            ],
+            [
+              "Other",
+              "501",
+              "20",
+              "3.99",
+              "2.60–6.09"
+            ],
+            [
+              "Four-way",
+              "14,363",
+              "525",
+              "3.66",
+              "3.36–3.97"
+            ],
+            [
+              "Ramp begin",
+              "654",
+              "15",
+              "2.29",
+              "1.39–3.75"
+            ],
+            [
+              "Ramp end",
+              "1,126",
+              "20",
+              "1.78",
+              "1.15–2.73"
+            ],
+            [
+              "Crossover",
+              "5",
+              "0",
+              "0.00",
+              "0.00–43.45"
+            ],
+            [
+              "Roundabout",
+              "1",
+              "0",
+              "0.00",
+              "0.00–79.35"
+            ],
+            [
+              "Traffic circle",
+              "4",
+              "0",
+              "0.00",
+              "0.00–48.99"
+            ],
+            [
+              "Traffic circle (old)",
+              "6",
+              "0",
+              "0.00",
+              "0.00–39.03"
+            ]
+          ]
+        },
+        {
+          "kind": "table",
+          "label": "Table C.5",
+          "caption": "Provisional environmental comparisons, 2016–2023 (descriptive only).",
+          "rows": [
+            [
+              "Group",
+              "Known",
+              "Serious/fatal",
+              "Share (%)",
+              "95% CI"
+            ],
+            [
+              "<strong>Weather</strong>",
+              "",
+              "",
+              "",
+              ""
+            ],
+            [
+              "Fog/smoke",
+              "176",
+              "11",
+              "6.25",
+              "3.53–10.84"
+            ],
+            [
+              "Clear/no adverse",
+              "59,740",
+              "2,708",
+              "4.53",
+              "4.37–4.70"
+            ],
+            [
+              "Cloudy",
+              "2,511",
+              "99",
+              "3.94",
+              "3.25–4.78"
+            ],
+            [
+              "Unknown/other",
+              "266",
+              "9",
+              "3.38",
+              "1.79–6.30"
+            ],
+            [
+              "Rain",
+              "9,444",
+              "298",
+              "3.16",
+              "2.82–3.53"
+            ],
+            [
+              "Other",
+              "642",
+              "19",
+              "2.96",
+              "1.90–4.58"
+            ],
+            [
+              "Winter precipitation",
+              "4,658",
+              "89",
+              "1.91",
+              "1.56–2.35"
+            ],
+            [
+              "Missing",
+              "20",
+              "0",
+              "0.00",
+              "0.00–16.11"
+            ],
+            [
+              "Wind/blowing",
+              "19",
+              "0",
+              "0.00",
+              "0.00–16.82"
+            ],
+            [
+              "<strong>Road surface</strong>",
+              "",
+              "",
+              "",
+              ""
+            ],
+            [
+              "Debris/other",
+              "110",
+              "7",
+              "6.36",
+              "3.12–12.56"
+            ],
+            [
+              "Unknown/other",
+              "74",
+              "4",
+              "5.41",
+              "2.12–13.09"
+            ],
+            [
+              "Other",
+              "116",
+              "6",
+              "5.17",
+              "2.39–10.83"
+            ],
+            [
+              "Dry",
+              "58,245",
+              "2,645",
+              "4.54",
+              "4.38–4.71"
+            ],
+            [
+              "Wet",
+              "13,892",
+              "489",
+              "3.52",
+              "3.23–3.84"
+            ],
+            [
+              "Standing water",
+              "228",
+              "6",
+              "2.63",
+              "1.21–5.62"
+            ],
+            [
+              "Snow/ice/slush",
+              "4,809",
+              "76",
+              "1.58",
+              "1.26–1.97"
+            ],
+            [
+              "Missing",
+              "1",
+              "0",
+              "0.00",
+              "0.00–79.35"
+            ],
+            [
+              "Unmapped code",
+              "1",
+              "0",
+              "0.00",
+              "0.00–79.35"
+            ]
+          ]
+        }
+      ]
+    },
+    "D": {
+      "title": "Statistical Methods and Detailed Results",
+      "page": 54,
+      "blocks": [
+        {
+          "kind": "prose",
+          "html": "<p>The formal association tests pool backing and unknown collision categories, other and unknown illumination, and six sparse intersection categories (crossover, railroad crossing, roundabout, traffic circle, old traffic circle and L intersection). Time periods need no pooling. The minimum expected counts are 14.27, 6.09, 8.47 and 16.69 respectively. The complete contingency tables and pooling decisions remain in <code>tab_association_contingency_tables.csv</code> and <code>tab_association_pooling_audit.csv</code>.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table D.1",
+          "caption": "Category pooling and expected-count checks.",
+          "rows": [
+            [
+              "Characteristic",
+              "Original levels",
+              "Tested levels",
+              "Min. expected"
+            ],
+            [
+              "Collision",
+              "12",
+              "11",
+              "14.27"
+            ],
+            [
+              "Time period",
+              "5",
+              "5",
+              "16.69"
+            ],
+            [
+              "Illumination",
+              "8",
+              "7",
+              "6.09"
+            ],
+            [
+              "Intersection",
+              "14",
+              "9",
+              "8.47"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>For <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>m</mi></mrow></math> ordered p-values <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>p</mi><mrow><mo stretchy=\"false\">&#x00028;</mo><mn>1</mn><mo stretchy=\"false\">&#x00029;</mo></mrow></msub><mo>&#x02264;</mo><mo>&#x022EF;</mo><mo>&#x02264;</mo><msub><mi>p</mi><mrow><mo stretchy=\"false\">&#x00028;</mo><mi>m</mi><mo stretchy=\"false\">&#x00029;</mo></mrow></msub></mrow></math>, BH-adjusted values are</p><div class=\"report-equation\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><msub><mi>q</mi><mrow><mo stretchy=\"false\">&#x00028;</mo><mi>i</mi><mo stretchy=\"false\">&#x00029;</mo></mrow></msub><mo>&#x0003D;</mo><mo>min</mo><mrow><mo stretchy=\"true\" fence=\"true\" form=\"prefix\">&#x00028;</mo><mn>1</mn><mo>&#x0002C;</mo><msub><mo>min</mo><mrow><mi>j</mi><mo>&#x02265;</mo><mi>i</mi></mrow></msub><mfrac><mrow><mi>m</mi><msub><mi>p</mi><mrow><mo stretchy=\"false\">&#x00028;</mo><mi>j</mi><mo stretchy=\"false\">&#x00029;</mo></mrow></msub></mrow><mrow><mi>j</mi></mrow></mfrac><mo stretchy=\"true\" fence=\"true\" form=\"postfix\">&#x00029;</mo></mrow><mo>&#x0002E;</mo></mrow></math></div><p>The adjustment is applied separately to the four categorical tests and the non-intercept terms of each logistic model. Wald intervals are per term, not multiplicity-adjusted.</p><p>The primary adjusted model has 49 coefficients including the intercept. Its low-frequency pooling rule retains L intersection separately, unlike the chi-square test. Table <a href=\"/appendices#table-d-2\">D.2</a> gives the fitted terms, standard errors and odds ratios. References and speed imputation are specified in Chapter 3. The full-precision coefficients, raw p-values, q-values and design information remain in <code>glm_primary_coefficients.csv</code> and <code>glm_primary_model_info.json</code>.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table D.2",
+          "caption": "Primary model coefficients, HC0 standard errors and 95% odds-ratio intervals.",
+          "rows": [
+            [
+              "Term",
+              "Coefficient",
+              "SE",
+              "OR",
+              "95% CI"
+            ],
+            [
+              "Intercept",
+              "-3.8656",
+              "0.1164",
+              "0.021",
+              "0.017–0.026"
+            ],
+            [
+              "Collision: Fixed object",
+              "0.1387",
+              "0.0575",
+              "1.149",
+              "1.026–1.286"
+            ],
+            [
+              "Collision: Head-on",
+              "1.0092",
+              "0.0670",
+              "2.744",
+              "2.406–3.128"
+            ],
+            [
+              "Collision: Hit pedestrian",
+              "2.3639",
+              "0.0657",
+              "10.633",
+              "9.347–12.095"
+            ],
+            [
+              "Collision: Noncollision",
+              "0.7618",
+              "0.0989",
+              "2.142",
+              "1.765–2.600"
+            ],
+            [
+              "Collision: Other",
+              "-0.9882",
+              "0.2312",
+              "0.372",
+              "0.237–0.586"
+            ],
+            [
+              "Collision: Other/low-frequency",
+              "-0.6542",
+              "0.3845",
+              "0.520",
+              "0.245–1.105"
+            ],
+            [
+              "Collision: Other/unknown",
+              "-0.9080",
+              "0.2712",
+              "0.403",
+              "0.237–0.686"
+            ],
+            [
+              "Collision: Rear-end",
+              "-0.7918",
+              "0.0701",
+              "0.453",
+              "0.395–0.520"
+            ],
+            [
+              "Collision: Sideswipe opposite direction",
+              "-0.1595",
+              "0.1357",
+              "0.853",
+              "0.653–1.112"
+            ],
+            [
+              "Collision: Sideswipe same direction",
+              "-0.5633",
+              "0.1094",
+              "0.569",
+              "0.459–0.705"
+            ],
+            [
+              "Lighting: Dark: lighting unknown",
+              "0.1951",
+              "0.2285",
+              "1.215",
+              "0.777–1.902"
+            ],
+            [
+              "Lighting: Dark: no streetlights",
+              "0.1836",
+              "0.0917",
+              "1.202",
+              "1.004–1.438"
+            ],
+            [
+              "Lighting: Dark: streetlights",
+              "0.1362",
+              "0.0733",
+              "1.146",
+              "0.993–1.323"
+            ],
+            [
+              "Lighting: Dawn",
+              "-0.0246",
+              "0.1710",
+              "0.976",
+              "0.698–1.364"
+            ],
+            [
+              "Lighting: Dusk",
+              "0.1878",
+              "0.1404",
+              "1.207",
+              "0.916–1.589"
+            ],
+            [
+              "Lighting: Other/low-frequency",
+              "-0.7556",
+              "0.7260",
+              "0.470",
+              "0.113–1.949"
+            ],
+            [
+              "Time: Evening",
+              "0.0232",
+              "0.0630",
+              "1.024",
+              "0.905–1.158"
+            ],
+            [
+              "Time: Missing",
+              "-0.1974",
+              "0.3036",
+              "0.821",
+              "0.453–1.488"
+            ],
+            [
+              "Time: Morning",
+              "-0.1931",
+              "0.0557",
+              "0.824",
+              "0.739–0.919"
+            ],
+            [
+              "Time: Night",
+              "0.2213",
+              "0.0862",
+              "1.248",
+              "1.054–1.477"
+            ],
+            [
+              "Intersection: Four-way",
+              "-0.4128",
+              "0.0581",
+              "0.662",
+              "0.591–0.742"
+            ],
+            [
+              "Intersection: L intersection",
+              "-0.2157",
+              "0.4178",
+              "0.806",
+              "0.355–1.828"
+            ],
+            [
+              "Intersection: Multileg",
+              "-0.2104",
+              "0.2228",
+              "0.810",
+              "0.524–1.254"
+            ],
+            [
+              "Intersection: Other",
+              "-0.2267",
+              "0.2463",
+              "0.797",
+              "0.492–1.292"
+            ],
+            [
+              "Intersection: Other/low-frequency",
+              "-0.1897",
+              "0.5880",
+              "0.827",
+              "0.261–2.619"
+            ],
+            [
+              "Intersection: Ramp begin",
+              "-0.5886",
+              "0.2592",
+              "0.555",
+              "0.334–0.923"
+            ],
+            [
+              "Intersection: Ramp end",
+              "-0.4947",
+              "0.2255",
+              "0.610",
+              "0.392–0.949"
+            ],
+            [
+              "Intersection: T intersection",
+              "-0.1314",
+              "0.0536",
+              "0.877",
+              "0.789–0.974"
+            ],
+            [
+              "Intersection: Y intersection",
+              "-0.0023",
+              "0.1203",
+              "0.998",
+              "0.788–1.263"
+            ],
+            [
+              "Month: 10",
+              "0.3941",
+              "0.0919",
+              "1.483",
+              "1.239–1.776"
+            ],
+            [
+              "Month: 11",
+              "0.2808",
+              "0.0940",
+              "1.324",
+              "1.101–1.592"
+            ],
+            [
+              "Month: 12",
+              "0.0494",
+              "0.0967",
+              "1.051",
+              "0.869–1.270"
+            ],
+            [
+              "Month: 2",
+              "0.1129",
+              "0.0977",
+              "1.120",
+              "0.925–1.356"
+            ],
+            [
+              "Month: 3",
+              "0.3542",
+              "0.0954",
+              "1.425",
+              "1.182–1.718"
+            ],
+            [
+              "Month: 4",
+              "0.4945",
+              "0.0948",
+              "1.640",
+              "1.362–1.975"
+            ],
+            [
+              "Month: 5",
+              "0.4309",
+              "0.0938",
+              "1.539",
+              "1.280–1.849"
+            ],
+            [
+              "Month: 6",
+              "0.5626",
+              "0.0929",
+              "1.755",
+              "1.463–2.106"
+            ],
+            [
+              "Month: 7",
+              "0.6473",
+              "0.0926",
+              "1.910",
+              "1.593–2.291"
+            ],
+            [
+              "Month: 8",
+              "0.5147",
+              "0.0922",
+              "1.673",
+              "1.397–2.004"
+            ],
+            [
+              "Month: 9",
+              "0.6173",
+              "0.0907",
+              "1.854",
+              "1.552–2.214"
+            ],
+            [
+              "Year: 2017",
+              "-0.0596",
+              "0.0772",
+              "0.942",
+              "0.810–1.096"
+            ],
+            [
+              "Year: 2018",
+              "0.0796",
+              "0.0744",
+              "1.083",
+              "0.936–1.253"
+            ],
+            [
+              "Year: 2019",
+              "0.0434",
+              "0.0751",
+              "1.044",
+              "0.901–1.210"
+            ],
+            [
+              "Year: 2020",
+              "0.1580",
+              "0.0769",
+              "1.171",
+              "1.007–1.362"
+            ],
+            [
+              "Year: 2021",
+              "0.1719",
+              "0.0728",
+              "1.188",
+              "1.030–1.370"
+            ],
+            [
+              "Year: 2022",
+              "0.1098",
+              "0.0742",
+              "1.116",
+              "0.965–1.291"
+            ],
+            [
+              "Year: 2023",
+              "0.1817",
+              "0.0751",
+              "1.199",
+              "1.035–1.389"
+            ],
+            [
+              "Speed (mph): per unit",
+              "0.0057",
+              "0.0018",
+              "1.006",
+              "1.002–1.009"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The exponentiated intercept corresponds to all reference categories at zero mph, outside the accepted speed range; it is not a substantive crash-category comparison. All four sensitivity models converge in seven iterations, with 77,476 known outcomes except the no-2018 model (67,065). The full alternative coefficients and fitting diagnostics are in <code>glm_sensitivity_all_coefficients.csv</code> and <code>glm_sensitivity_model_info.json</code>.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table D.3",
+          "caption": "Adjusted-model fitting diagnostics.",
+          "rows": [
+            [
+              "Specification",
+              "Records",
+              "Events",
+              "Iterations",
+              "Converged"
+            ],
+            [
+              "Primary",
+              "77,476",
+              "3,233",
+              "7",
+              "Yes"
+            ],
+            [
+              "No speed",
+              "77,476",
+              "3,233",
+              "7",
+              "Yes"
+            ],
+            [
+              "Speed + missing indicator",
+              "77,476",
+              "3,233",
+              "7",
+              "Yes"
+            ],
+            [
+              "Exclude 2018",
+              "67,065",
+              "2,816",
+              "7",
+              "Yes"
+            ]
+          ]
+        }
+      ]
+    },
+    "E": {
+      "title": "Source-field Completeness and Geographic Audit",
+      "page": 57,
+      "blocks": [
+        {
+          "kind": "prose",
+          "html": "<p>Raw missingness is distinguished from analytical validity. Of the original 191 fields, 55 have no missing values and 18 have over 50% missing values. The complete field-by-field audit is available in <code>tab_e_2_missingness_all_fields.csv</code>. Chapter 2 shows the most incomplete fields and investigates the relevant anomalies.</p><p>The earliest three years have lower coordinate coverage than the later years. From 2015 onward annual candidate coverage exceeds 99%. The police-coordinate diagnostic has median separation 4.16 m, 95th percentile 36.91 m, 99th percentile 398.91 m and maximum 48.47 km. It remains a diagnostic, not a fallback location source. The complete audit is in <code>spatial_candidate_coordinate_comparison.csv</code> and <code>spatial_coordinate_exclusion_reasons.csv</code>. The exact maps are recoverable from <code>fig_4_1_grid.csv</code>, <code>fig_4_2_grid.csv</code> and <code>grid_metadata.json</code>; the rounded-coordinate summaries are supporting views, not network locations.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table E.1",
+          "caption": "Annual plausible candidate-coordinate coverage.",
+          "rows": [
+            [
+              "Year",
+              "Reports",
+              "Candidate pairs",
+              "Coverage (%)"
+            ],
+            [
+              "2004",
+              "12,535",
+              "9,552",
+              "76.20"
+            ],
+            [
+              "2005",
+              "12,215",
+              "9,618",
+              "78.74"
+            ],
+            [
+              "2006",
+              "11,747",
+              "9,410",
+              "80.11"
+            ],
+            [
+              "2007",
+              "12,238",
+              "11,539",
+              "94.29"
+            ],
+            [
+              "2008",
+              "11,858",
+              "11,550",
+              "97.40"
+            ],
+            [
+              "2009",
+              "11,677",
+              "11,489",
+              "98.39"
+            ],
+            [
+              "2010",
+              "11,320",
+              "11,116",
+              "98.20"
+            ],
+            [
+              "2011",
+              "12,189",
+              "12,037",
+              "98.75"
+            ],
+            [
+              "2012",
+              "12,230",
+              "12,103",
+              "98.96"
+            ],
+            [
+              "2013",
+              "11,994",
+              "11,863",
+              "98.91"
+            ],
+            [
+              "2014",
+              "12,182",
+              "12,030",
+              "98.75"
+            ],
+            [
+              "2015",
+              "12,735",
+              "12,706",
+              "99.77"
+            ],
+            [
+              "2016",
+              "12,908",
+              "12,821",
+              "99.33"
+            ],
+            [
+              "2017",
+              "12,537",
+              "12,441",
+              "99.23"
+            ],
+            [
+              "2018",
+              "12,417",
+              "12,395",
+              "99.82"
+            ],
+            [
+              "2019",
+              "12,253",
+              "12,221",
+              "99.74"
+            ],
+            [
+              "2020",
+              "9,863",
+              "9,854",
+              "99.91"
+            ],
+            [
+              "2021",
+              "11,726",
+              "11,705",
+              "99.82"
+            ],
+            [
+              "2022",
+              "11,588",
+              "11,552",
+              "99.69"
+            ],
+            [
+              "2023",
+              "10,370",
+              "10,356",
+              "99.86"
+            ],
+            [
+              "2024",
+              "10,228",
+              "10,198",
+              "99.71"
+            ],
+            [
+              "Total",
+              "248,810",
+              "238,556",
+              "95.88"
+            ]
+          ]
+        }
+      ]
+    },
+    "F": {
+      "title": "Detailed Machine Learning Results",
+      "page": 58,
+      "blocks": [
+        {
+          "kind": "prose",
+          "html": "<p>The following tables supplement Chapter 5. All workflows use the same 27,697 evaluation records and 1,231 positive outcomes. LR denotes Logistic Regression; RF denotes Random Forest. Queue budgets are 1,385, 2,770 and 5,540 reports, with the same score rounding and tie-break rule as Chapter 5.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table F.1",
+          "caption": "Complete review-budget results. Selected counts are fixed within each budget.",
+          "rows": [
+            [
+              "Workflow",
+              "Budget",
+              "Found",
+              "Precision (%)",
+              "Recall (%)"
+            ],
+            [
+              "Constant prevalence",
+              "5%",
+              "43",
+              "3.10",
+              "3.49"
+            ],
+            [
+              "",
+              "10%",
+              "98",
+              "3.54",
+              "7.96"
+            ],
+            [
+              "",
+              "20%",
+              "234",
+              "4.22",
+              "19.01"
+            ],
+            [
+              "Collision lookup (raw)",
+              "5%",
+              "266",
+              "19.21",
+              "21.61"
+            ],
+            [
+              "",
+              "10%",
+              "393",
+              "14.19",
+              "31.93"
+            ],
+            [
+              "",
+              "20%",
+              "530",
+              "9.57",
+              "43.05"
+            ],
+            [
+              "Collision lookup (smoothed)",
+              "5%",
+              "269",
+              "19.42",
+              "21.85"
+            ],
+            [
+              "",
+              "10%",
+              "393",
+              "14.19",
+              "31.93"
+            ],
+            [
+              "",
+              "20%",
+              "530",
+              "9.57",
+              "43.05"
+            ],
+            [
+              "LR, context only",
+              "5%",
+              "92",
+              "6.64",
+              "7.47"
+            ],
+            [
+              "",
+              "10%",
+              "173",
+              "6.25",
+              "14.05"
+            ],
+            [
+              "",
+              "20%",
+              "325",
+              "5.87",
+              "26.40"
+            ],
+            [
+              "LR + collision",
+              "5%",
+              "295",
+              "21.30",
+              "23.96"
+            ],
+            [
+              "",
+              "10%",
+              "397",
+              "14.33",
+              "32.25"
+            ],
+            [
+              "",
+              "20%",
+              "560",
+              "10.11",
+              "45.49"
+            ],
+            [
+              "RF, context only",
+              "5%",
+              "80",
+              "5.78",
+              "6.50"
+            ],
+            [
+              "",
+              "10%",
+              "158",
+              "5.70",
+              "12.84"
+            ],
+            [
+              "",
+              "20%",
+              "297",
+              "5.36",
+              "24.13"
+            ],
+            [
+              "RF + collision",
+              "5%",
+              "303",
+              "21.88",
+              "24.61"
+            ],
+            [
+              "",
+              "10%",
+              "404",
+              "14.58",
+              "32.82"
+            ],
+            [
+              "",
+              "20%",
+              "558",
+              "10.07",
+              "45.33"
+            ],
+            [
+              "HGB",
+              "5%",
+              "310",
+              "22.38",
+              "25.18"
+            ],
+            [
+              "",
+              "10%",
+              "416",
+              "15.02",
+              "33.79"
+            ],
+            [
+              "",
+              "20%",
+              "571",
+              "10.31",
+              "46.39"
+            ],
+            [
+              "Calibrated LR",
+              "5%",
+              "285",
+              "20.58",
+              "23.15"
+            ],
+            [
+              "",
+              "10%",
+              "396",
+              "14.30",
+              "32.17"
+            ],
+            [
+              "",
+              "20%",
+              "556",
+              "10.04",
+              "45.17"
+            ]
+          ]
+        },
+        {
+          "kind": "table",
+          "label": "Table F.2",
+          "caption": "Confusion matrices and F1 at score threshold 0.50.",
+          "rows": [
+            [
+              "Workflow",
+              "TN",
+              "FP",
+              "FN",
+              "TP",
+              "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>F</mi><mn>1</mn></msub></mrow></math>"
+            ],
+            [
+              "Constant prevalence",
+              "26,466",
+              "0",
+              "1,231",
+              "0",
+              "0.0000"
+            ],
+            [
+              "Collision lookup (raw)",
+              "26,466",
+              "0",
+              "1,231",
+              "0",
+              "0.0000"
+            ],
+            [
+              "Collision lookup (smoothed)",
+              "26,466",
+              "0",
+              "1,231",
+              "0",
+              "0.0000"
+            ],
+            [
+              "LR, context only",
+              "14,472",
+              "11,994",
+              "543",
+              "688",
+              "0.0989"
+            ],
+            [
+              "LR + collision",
+              "18,382",
+              "8,084",
+              "515",
+              "716",
+              "0.1428"
+            ],
+            [
+              "RF, context only",
+              "19,001",
+              "7,465",
+              "815",
+              "416",
+              "0.0913"
+            ],
+            [
+              "RF + collision",
+              "21,234",
+              "5,232",
+              "656",
+              "575",
+              "0.1634"
+            ],
+            [
+              "HGB",
+              "18,322",
+              "8,144",
+              "524",
+              "707",
+              "0.1402"
+            ],
+            [
+              "Calibrated LR",
+              "26,466",
+              "0",
+              "1,231",
+              "0",
+              "0.0000"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The threshold is illustrative; zero precision and F1 for workflows with no positive predictions follow the adopted zero-division convention. Full precision, recall, Brier scores and cutoffs (including tied counts) are retained in <code>tab_threshold_0_50.csv</code> and <code>tab_f_1_review_queues.csv</code>.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table F.3",
+          "caption": "Year-wise Average Precision for each workflow.",
+          "rows": [
+            [
+              "Workflow",
+              "2022",
+              "2023",
+              "2024"
+            ],
+            [
+              "Constant prevalence",
+              "0.0430",
+              "0.0475",
+              "0.0430"
+            ],
+            [
+              "Collision lookup (raw)",
+              "0.1078",
+              "0.1145",
+              "0.1191"
+            ],
+            [
+              "Collision lookup (smoothed)",
+              "0.1080",
+              "0.1146",
+              "0.1194"
+            ],
+            [
+              "LR, context only",
+              "0.0529",
+              "0.0561",
+              "0.0600"
+            ],
+            [
+              "LR + collision",
+              "0.1336",
+              "0.1347",
+              "0.1565"
+            ],
+            [
+              "RF, context only",
+              "0.0492",
+              "0.0539",
+              "0.0548"
+            ],
+            [
+              "RF + collision",
+              "0.1366",
+              "0.1345",
+              "0.1512"
+            ],
+            [
+              "HGB",
+              "0.1526",
+              "0.1541",
+              "0.1610"
+            ],
+            [
+              "Calibrated LR",
+              "0.1293",
+              "0.1352",
+              "0.1521"
+            ]
+          ]
+        },
+        {
+          "kind": "table",
+          "label": "Table F.4",
+          "caption": "Year-wise ROC-AUC and Brier scores.",
+          "rows": [
+            [
+              "Workflow",
+              "ROC 2022",
+              "ROC 2023",
+              "ROC 2024",
+              "Brier 2022",
+              "Brier 2023",
+              "Brier 2024"
+            ],
+            [
+              "Constant prevalence",
+              "0.5000",
+              "0.5000",
+              "0.5000",
+              "0.04116",
+              "0.04528",
+              "0.04117"
+            ],
+            [
+              "Collision lookup (raw)",
+              "0.6853",
+              "0.6686",
+              "0.6804",
+              "0.03945",
+              "0.04341",
+              "0.03915"
+            ],
+            [
+              "Collision lookup (smoothed)",
+              "0.6855",
+              "0.6686",
+              "0.6805",
+              "0.03945",
+              "0.04340",
+              "0.03914"
+            ],
+            [
+              "LR, context only",
+              "0.5684",
+              "0.5544",
+              "0.5922",
+              "0.24530",
+              "0.24825",
+              "0.24395"
+            ],
+            [
+              "LR + collision",
+              "0.7058",
+              "0.6854",
+              "0.7056",
+              "0.21257",
+              "0.21610",
+              "0.21107"
+            ],
+            [
+              "RF, context only",
+              "0.5520",
+              "0.5237",
+              "0.5635",
+              "0.19818",
+              "0.20178",
+              "0.19877"
+            ],
+            [
+              "RF + collision",
+              "0.6962",
+              "0.6710",
+              "0.7038",
+              "0.16894",
+              "0.17550",
+              "0.17038"
+            ],
+            [
+              "HGB",
+              "0.7015",
+              "0.6747",
+              "0.6999",
+              "0.19884",
+              "0.20644",
+              "0.20348"
+            ],
+            [
+              "Calibrated LR",
+              "0.7048",
+              "0.6858",
+              "0.6996",
+              "0.03942",
+              "0.04329",
+              "0.03898"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The calibrated LR and smoothed lookup have very similar Brier scores in each year. Full precision is retained in <code>tab_yearwise_metrics.csv</code>.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table F.5",
+          "caption": "AP and 95% year-month block-bootstrap intervals (300 valid draws).",
+          "rows": [
+            [
+              "Workflow",
+              "AP",
+              "95% interval"
+            ],
+            [
+              "Constant prevalence",
+              "0.0444",
+              "0.0415–0.0480"
+            ],
+            [
+              "Collision lookup (raw)",
+              "0.1134",
+              "0.0998–0.1273"
+            ],
+            [
+              "Collision lookup (smoothed)",
+              "0.1136",
+              "0.1000–0.1276"
+            ],
+            [
+              "LR, context only",
+              "0.0557",
+              "0.0509–0.0625"
+            ],
+            [
+              "LR + collision",
+              "0.1393",
+              "0.1216–0.1606"
+            ],
+            [
+              "RF, context only",
+              "0.0517",
+              "0.0471–0.0587"
+            ],
+            [
+              "RF + collision",
+              "0.1387",
+              "0.1225–0.1581"
+            ],
+            [
+              "HGB",
+              "0.1548",
+              "0.1320–0.1810"
+            ],
+            [
+              "Calibrated LR",
+              "0.1373",
+              "0.1206–0.1587"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The original year-wise metrics, every bootstrap draw, paired differences and exact curve coordinates are provided in <code>model_metrics/</code>. The <code>review_only/</code> directory within the accompanying output archive contains record-level evaluation scores and top-5% queue membership for independent verification. The exported datasets allow every reported ranking measure and queue count to be checked without extracting values from the figures.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-F-1",
+          "number": "F.1",
+          "title": "Additional model evaluation figures",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The following figures provide supplementary views of classifier performance across score thresholds.</p>"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure F.1",
+          "caption": "Precision–recall curves for selected workflows on the 2022–2024 evaluation population. The horizontal reference represents the positive-class prevalence.",
+          "asset": "fig_n10_pr_curves"
+        },
+        {
+          "kind": "figure",
+          "label": "Figure F.2",
+          "caption": "ROC curves for selected workflows on the same evaluation population. The diagonal represents a score with no discriminatory information.",
+          "asset": "fig_n12_roc_curves"
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The precision–recall curves complement the principal AP comparison in Chapter 5, while the ROC curves describe overall discrimination across thresholds.</p><p>The numerical coordinates of both curves are retained in <code>fig_n10_pr_curves.csv</code> and <code>fig_n12_roc_curves.csv</code>.</p>"
+        }
+      ]
+    },
+    "G": {
+      "title": "Software and Reproducibility Notes",
+      "page": 62,
+      "blocks": [
+        {
+          "kind": "heading",
+          "id": "sec-G-1",
+          "number": "G.1",
+          "title": "Recorded run and rerun instructions",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The notebook <code>EDA_IT462_Submission_IPYNB.ipynb</code> was delivered under a submission-specific name; the manifest records its generating name as <code>EDA_v7_final.ipynb</code>. Run <code>v7-20261130T171533Z</code>, dated 30 November 2026, reports a runtime of 210.4 seconds on Linux x86-64, Python 3.13.18, seed 42 and Statsmodels inference. The input has 116,560,683 bytes and SHA-256:</p><p><code>c58a3901ee9aa845f5b33a9a3e930a2b95027367e5b2fef0225d4539db884511</code></p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table G.1",
+          "caption": "Recorded software environment.",
+          "rows": [
+            [
+              "Package",
+              "Version",
+              "Package",
+              "Version"
+            ],
+            [
+              "numpy",
+              "2.4.6",
+              "scikit-learn",
+              "1.6.1"
+            ],
+            [
+              "pandas",
+              "2.2.3",
+              "statsmodels",
+              "0.15.0"
+            ],
+            [
+              "matplotlib",
+              "3.10.0",
+              "patsy",
+              "1.0.3"
+            ],
+            [
+              "seaborn",
+              "0.13.2",
+              "shapely",
+              "2.2.0"
+            ],
+            [
+              "scipy",
+              "1.16.3",
+              "geopandas",
+              "1.2.0"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>Place the original CSV <code>2c13021f-74a9-4289-a1e5-fe0472c89881.csv</code> beside the notebook or in the standard Colab working directory, ensure the scientific Python packages are available, restart the kernel and run all cells. The notebook validates the input and regenerates the archive without private exporter modules or a mandatory online boundary download. The optional NumPy/SciPy fallback is checked against the primary adjusted fit. The recorded run establishes successful execution in the stated environment. Package versions are read at run time.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-G-2",
+          "number": "G.2",
+          "title": "Evidence and export structure",
+          "major": true
+        },
+        {
+          "kind": "table",
+          "label": "Table G.2",
+          "caption": "Output archive and verification resources.",
+          "rows": [
+            [
+              "Location",
+              "Contents"
+            ],
+            [
+              "<code>figures/</code>; <code>figure_data/</code>",
+              "25 PNG/SVG figures and panel-level source data"
+            ],
+            [
+              "<code>tables/</code>; <code>statistics/</code>",
+              "EDA, data quality, conditional shares, model coefficients and diagnostics"
+            ],
+            [
+              "<code>spatial/</code>; <code>model_metrics/</code>",
+              "Grids and metadata; model metrics, curves, queues and bootstrap draws"
+            ],
+            [
+              "<code>website_data/</code>",
+              "Aggregate JSON datasets and chart descriptors"
+            ],
+            [
+              "<code>review_only/</code>",
+              "Record-level evaluation scores, review queue membership, severity conflicts and coordinate disagreements"
+            ],
+            [
+              "<code>figure_catalog.csv</code>; <code>table_catalog.csv</code>",
+              "File paths, source cells, populations and dataset identifiers"
+            ],
+            [
+              "<code>verification/</code>; <code>run_manifest.json</code>",
+              "Claim ledger, execution and validation records"
+            ],
+            [
+              "<code>COMPLETE.json</code>; <code>requirements.txt</code>",
+              "Completion status and software version reference"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The recorded run produces 115 catalogued numerical datasets, with 121 required and five additional checks passed. Its claim ledger maps key findings to the corresponding data and selection rules. For example, the speed anomaly uses <code>fig_n02a_data.csv</code> and the related panel exports; outcome sensitivity uses <code>tab_outcome_coverage_by_collision.csv</code>; adjusted estimates use <code>glm_primary_coefficients.csv</code>; model improvements use <code>tab_paired_ap_differences.csv</code>. The catalogues identify assets by filename; the archive uses its original figure identifiers rather than the numbering in this report. CSV values retain computed precision and strict JSON uses null for missing values.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table G.3",
+          "caption": "Traceability of headline results to the generated output archive (one-based notebook cell numbers).",
+          "rows": [
+            [
+              "Finding",
+              "Exported file",
+              "Cell"
+            ],
+            [
+              "Input validation",
+              "<code>tab_2_1_input_validation.csv</code>",
+              "8"
+            ],
+            [
+              "Analytical populations",
+              "<code>tab_1_1_cohorts.csv</code>",
+              "34"
+            ],
+            [
+              "2018 speed gap",
+              "<code>fig_n02a_data.csv</code>",
+              "42"
+            ],
+            [
+              "2 AM composition",
+              "<code>fig_n03a_data.csv</code>",
+              "51"
+            ],
+            [
+              "Outcome coverage",
+              "<code>tab_outcome_coverage_by_collision.csv</code>",
+              "80"
+            ],
+            [
+              "Outcome scenarios",
+              "<code>tab_unknown_outcome_bounds.csv</code>",
+              "80"
+            ],
+            [
+              "Adjusted associations",
+              "<code>glm_primary_coefficients.csv</code>",
+              "88"
+            ],
+            [
+              "Sensitivity fits",
+              "<code>glm_sensitivity_all_coefficients.csv</code>",
+              "90"
+            ],
+            [
+              "Historical map",
+              "<code>fig_4_1_grid.csv</code>",
+              "94"
+            ],
+            [
+              "Model comparison",
+              "<code>tab_5_1_model_comparison.csv</code>",
+              "99"
+            ],
+            [
+              "Review queues",
+              "<code>tab_f_1_review_queues.csv</code>",
+              "99"
+            ],
+            [
+              "Paired AP gains",
+              "<code>tab_paired_ap_differences.csv</code>",
+              "103"
+            ]
+          ]
+        },
+        {
+          "kind": "heading",
+          "id": "sec-G-3",
+          "number": "G.3",
+          "title": "Use of AI-assisted tools",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>During the development of the project, we used <a href=\"https://chatgpt.com/\">ChatGPT</a>, <a href=\"https://gemini.google.com/\">Gemini</a> and <a href=\"https://claude.ai/\">Claude</a> to assist with technical discussions, code development and review, debugging, documentation and LaTeX formatting.</p><p>The analytical results presented in this report are obtained from the executed notebook and its generated numerical outputs. The group is responsible for checking the implementation, verifying the reported results and interpreting the findings.</p>"
+        }
+      ]
+    },
+    "H": {
+      "title": "CrashCross: Platform Design and Analytical Workflow",
+      "page": 64,
+      "blocks": [
+        {
+          "kind": "heading",
+          "id": "sec-H-1",
+          "number": "H.1",
+          "title": "Organisation of the platform",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>CrashCross brings together two applications of exploratory data analysis. Its research component presents the findings of the Allegheny County crash project, while EDAgent extends the analytical capabilities to other datasets.</p><p>The two components differ in how their results are generated.</p>"
+        },
+        {
+          "kind": "table",
+          "label": "Table H.1",
+          "caption": "Analytical organisation of the CrashCross platform.",
+          "rows": [
+            [
+              "Aspect",
+              "Research component",
+              "EDAgent"
+            ],
+            [
+              "Data source",
+              "Road-crash analytical exports",
+              "User-uploaded datasets"
+            ],
+            [
+              "Computation",
+              "Results generated by the analytical notebook",
+              "Operations performed on the uploaded data"
+            ],
+            [
+              "Purpose",
+              "Exploration and interpretation of research findings",
+              "General-purpose exploratory data analysis"
+            ],
+            [
+              "Presentation",
+              "Interactive visualisations, report and supporting resources",
+              "Data-quality summaries, statistics and user-directed visualisations"
+            ]
+          ]
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The research component uses the numerical results generated by the notebook. These include category counts, analytical populations, statistical estimates, geographical grids and model evaluation results.</p><p>The research workflow can be summarised as</p><ol><li>Original crash dataset</li><li>Exploratory, statistical and ML analysis</li><li>Computed numerical results</li><li>Report and interactive research presentation</li></ol><p>The interactive visualisations provide another way to examine these results. They do not introduce a separate set of statistical estimates.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-H-2",
+          "number": "H.2",
+          "title": "EDAgent and general-purpose analysis",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>EDAgent was developed as a general-purpose EDA prototype to extend the usefulness of the platform beyond the road-crash dataset. It allows users to explore their own datasets through operations such as data profiling, missing-value analysis, descriptive statistics, filtering and visualisation.</p><p>The application also incorporates AI-assisted exploration. Its analytical design separates numerical computation from language-based explanation, allowing supported questions to be connected to operations on the uploaded dataset.</p><p>EDAgent is an ongoing development effort. We continue to work on improving its analytical accuracy, reliability, dataset compatibility and user experience. The current prototype demonstrates how conventional EDA techniques and AI-assisted interaction can be brought together within a common analytical environment.</p><p>EDAgent operates independently of the crash-analysis notebook. The results presented in this report originate from the submitted notebook, while EDAgent provides an additional environment for exploratory analysis on other datasets.</p>"
+        },
+        {
+          "kind": "heading",
+          "id": "sec-H-3",
+          "number": "H.3",
+          "title": "Project resources",
+          "major": true
+        },
+        {
+          "kind": "prose",
+          "html": "<p>The website brings together the main deliverables of our project, including the report, executable Jupyter notebook, interactive visualisations and supporting analytical resources. These materials can be accessed or downloaded for independent study and verification. The source repository provides access to the platform's implementation and development documentation.</p><p><strong>\\large CrashCross Website</strong><br /> <a href=\"https://crashcross.vercel.app/\">https://crashcross.vercel.app/</a><br /></p><p><strong>\\large Source Code and Documentation</strong><br /> <a href=\"https://github.com/darshantalati23/CrashCross\">https://github.com/darshantalati23/CrashCross</a></p><p>The notebook, report, numerical exports and website together provide a way to reproduce, understand and explore the analytical work completed during this project.</p>"
+        }
+      ]
+    }
+  }
+}

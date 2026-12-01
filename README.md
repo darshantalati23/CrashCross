@@ -4,9 +4,9 @@ Interactive website for the IT 462 Exploratory Data Analysis project (Group B8, 
 University): **police-reported crashes in Allegheny County, Pennsylvania, 2004–2024**.
 
 - **Research presentation** — Overview, the six report chapters (Introduction, Data Cleaning,
-  Visualization, Feature Engineering, Model Fitting, Conclusion & Future Scope), Appendices, the
-  original PDF in a page-turning reader, and Resources. Figures and tables are rebuilt from the
-  verified analysis export `v6-export-20261120-08`; nothing re-runs the notebook or the models.
+  Visualization, Feature Engineering, Model Fitting, Conclusion & Future Scope), Appendices A–H, the
+  68-page final PDF in a page-turning reader, and Resources. Charts use the verified saved run
+  `v7-20261130T171533Z` and tables preserve the final report’s display values; nothing re-runs the notebook or the models.
 - **EDAgent** — a separate, general-purpose EDA tool for a user's own CSV/TSV/JSON/JSONL/XLSX file:
   overview and quality checks, configurable charts, optional dataset-grounded AI chat, and
   HTML/JSON/ZIP export.
@@ -21,7 +21,7 @@ University): **police-reported crashes in Allegheny County, Pennsylvania, 2004�
 | `scripts/build_site_data.py` | Copies publishable files from the export run into `web/public/data` with hashes |
 | `scripts/verify_site_data.py` | Verifies hashes, access classes, report values and frontend data references |
 | `docs/` | Architecture, data mapping, features, EDAgent, deployment, validation, handoff, progress |
-| `analysis/` | **Not committed.** Local copy of the immutable notebook and export package (input only) |
+| `EDA_v7_outputs/` | Local saved run, excluded from Git because it includes review-only files |
 
 ## Quick start (local)
 
@@ -43,15 +43,17 @@ The research pages work without the API. Copy `.env.example` values into your en
 
 ## Rebuilding and verifying research data
 
-Only needed if the export package changes. Place the completed export under `analysis/`, then:
+The bundled data is committed. To regenerate it, put the saved v7 export under
+`EDA_v7_outputs/EDA_v7_outputs` and the final PDF at the repository root.
 
 ```powershell
-python scripts/build_site_data.py --export analysis/v6-export-20261120-08
+python scripts/build_site_data.py
 python scripts/verify_site_data.py
 ```
 
-The build refuses runs without `COMPLETE.json`, runs with `INCOMPLETE.json`, or a manifest whose
-hash differs from `COMPLETE.json`. Only `public_candidate_*` and `aggregate_review` files are copied.
+The build checks the run completion marker and hashes in `scripts/v7_publication_manifest.json`.
+Resources lists the aggregate downloads. The exact notebook remains a release blocker because its
+saved output contains individual records. See [the handoff](docs/HANDOFF.md).
 
 ## Tests
 

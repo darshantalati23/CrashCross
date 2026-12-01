@@ -1,0 +1,3 @@
+definition,known_n,serious_fatal,share_percent,ci_lower_95_percent,ci_upper_95_percent
+Collision coded as hitting a pedestrian (code 8),1846,496,26.868905742145177,24.89634415766572,28.937537339160514
+Any pedestrian recorded (PED_COUNT > 0),1864,518,27.78969957081545,25.803351555520965,29.867404327434027

@@ -1,0 +1,4 @@
+comparison,workflow_a,workflow_b,ap_difference_point,bootstrap_mean_difference,ci_2_5,ci_97_5,share_of_draws_a_better,valid_block_draws
+"HistGradientBoosting + collision minus Collision lookup (smoothed, m=20)",HistGradientBoosting + collision,"Collision lookup (smoothed, m=20)",0.04120442483229228,0.04174978158144941,0.028758854603014465,0.057394445845812395,1.0,300
+Logistic Regression + collision minus Logistic Regression context-only,Logistic Regression + collision,Logistic Regression context-only,0.08364131770735667,0.08470183767016382,0.06592601476087563,0.1036026333354097,1.0,300
+HistGradientBoosting + collision minus Random Forest + collision,HistGradientBoosting + collision,Random Forest + collision,0.016050028439447472,0.015796804400151146,0.0073603444920106904,0.0266981152770706,1.0,300

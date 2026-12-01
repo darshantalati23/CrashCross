@@ -1,0 +1,7 @@
+feature,reason,pooled_original_levels
+COLLISION_LABEL,valid,"Unknown, Backing"
+ILLUMINATION_LABEL,valid,"Unknown, Other"
+WEATHER_GROUP,unverified historical codebook,
+ROAD_SURFACE_GROUP,unverified historical codebook,
+TIME_PERIOD,valid,
+INTERSECTION_LABEL,valid,"Crossover, Railroad crossing, Roundabout, Traffic circle, Traffic circle (old), L intersection"

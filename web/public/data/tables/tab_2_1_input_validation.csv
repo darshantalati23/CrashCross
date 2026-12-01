@@ -1,0 +1,9 @@
+check,expected,observed,passed
+SHA-256 checksum,c58a3901ee9aa845f5b33a9a3e930a2b95027367e5b2fef0225d4539db884511,c58a3901ee9aa845f5b33a9a3e930a2b95027367e5b2fef0225d4539db884511,True
+File size (bytes),,116560683,True
+Rows,248810,248810,True
+Columns,191,191,True
+Required columns present,all,missing: none,True
+Non-missing CRASH_CRN,248810,248810,True
+Unique CRASH_CRN,248810,248810,True
+Years present,2004–2024 (each year),2004–2024 (21 years),True

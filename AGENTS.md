@@ -4,21 +4,18 @@ Read this before changing anything. Then read `docs/HANDOFF.md` (state) and `doc
 
 ## Non-negotiable rules
 
-1. **Never execute the research notebooks or retrain models.** `analysis/EDA_v6.ipynb` is immutable
-   reference material. All research numbers come from the completed export
-   `analysis/v6-export-20261120-08` via `scripts/build_site_data.py`.
-2. **Only publish files whose export-manifest `access` is `public_candidate_catalogue`,
-   `public_candidate_reference` or `aggregate_review`.** Never publish `internal_review_only`
-   (record-level data, scores, model binaries, hexbin GeoJSONs, notebook PNGs), `reference_review`
-   (third-party codebook PDFs — link to the publisher instead) or unclassified files. The build
-   script enforces this; don't bypass it by copying files by hand.
-3. **Do not invent data or conclusions.** If a figure cannot be rebuilt from publishable data, show
-   the public report-page image (`reference_figures/report_page_N.png`) and say why (see Figures 4.1
-   and 4.2). Keep default views identical to the report; mark any exploration toggle with the
-   "Exploring — differs from published view" badge (the `FigureFrame` `exploring` prop).
+1. **Never execute the research notebooks or retrain models.** Use only the completed saved export
+   `v7-20261130T171533Z` under `EDA_v7_outputs/EDA_v7_outputs` via `scripts/build_site_data.py`.
+2. **Only publish files classified `public_candidate_catalogue`, `public_candidate_reference`
+   or `aggregate_review`.** The gate uses the explicit, hash-pinned
+   `scripts/v7_publication_manifest.json`. Exclude review-only records, exact coordinates, individual
+   scores, model binaries, third-party codebook PDFs and unclassified sources.
+3. **Do not invent data or conclusions.** Rebuild analytical figures from eligible numerical outputs.
+   Missing numerical data or approval is a release blocker. Preserve the published defaults and label
+   changed views with the “Exploring — differs from published view” badge.
 4. **Keep report wording.** Chapter text in `web/src/content/` is transcribed from the PDF. Only
    presentation changes are allowed (sections, collapsible "Practical example" boxes, links). When the
-   data and the prose differ, keep the prose and add a visible note (see §3.7 callout).
+   data and the prose differ, keep the prose and add a visible note.
 5. **Preserve the distinction**: retrospective severity classification of reported crashes ≠
    predicting crash occurrence; counts ≠ risk; associations ≠ causes; models are
    `NOT_APPROVED_FOR_PRODUCTION`. No live scoring/prediction endpoint may be added without explicit
@@ -32,12 +29,11 @@ Read this before changing anything. Then read `docs/HANDOFF.md` (state) and `doc
 
 ## Where things are
 
-- Figure/table components: `web/src/research/figures.tsx` (ch. 2–3), `figures2.tsx` (ch. 4–5 + maps,
-  diagnostics), `tables.tsx` (report tables).
-- Chapter text: `web/src/content/chapters1to3.tsx`, `chapters4to6.tsx`, `appendices.tsx`.
-- Shared UI: `web/src/components/` (`FigureFrame` = caption, published/exploring badge, controls, notes; the
-  per-figure data/provenance/compare panels were removed on request — do not re-add them; `ReportFigureCrop`
-  renders a figure region from the public PDF).
+- Figures and tables: `web/src/research/figures.tsx` and `web/src/content/ResearchChapter.tsx`.
+- Final PDF wording, captions and tables: `web/src/content/report-v7.json`, transcribed against
+  the final PDF with `scripts/transcribe_report.py`.
+- Shared UI: `web/src/components/`. `FigureFrame` handles captions and view status. Supporting
+  datasets are listed on Resources.
 - Report reader: `web/src/pages/Report.tsx` (pdf.js; book + scroll modes).
 - EDAgent UI: `web/src/edagent/`; API: `api/app/` (`main.py` routes, `ingest.py`, `profile.py`,
   `charts.py`, `operations.py`, `chat.py`, `report.py`, `sessions.py`).

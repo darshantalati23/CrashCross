@@ -1,14 +1,15 @@
 import { Link } from 'react-router-dom';
 import { BookOpen, FolderOpen, BarChart3, FlaskConical, ArrowRight } from 'lucide-react';
 import { Callout } from '../components/ui';
+import report from '../content/report-v7.json';
 
 const STATS: { value: string; label: string; note: string }[] = [
   { value: '248,810', label: 'police-reported crashes', note: '2004–2024 · 191 source fields · no duplicate IDs' },
-  { value: '82.61%', label: 'with a known severity outcome', note: '205,544 records with codes 0–4' },
-  { value: '77,476', label: 'common-era known-severity records', note: '2016–2023 · 3,233 serious/fatal (4.17%)' },
-  { value: '26.9%', label: 'serious/fatal share, pedestrian crashes', note: '496 of 1,846 reported, known-severity · not a risk rate' },
-  { value: '10.63', label: 'adjusted odds ratio, pedestrian vs angle', note: 'robust 95% CI 9.35–12.10 · association, not causation' },
-  { value: '0.1548', label: 'best average precision (test 2022–2024)', note: 'HistGradientBoosting + collision · prevalence 4.44%' },
+  { value: '86,357', label: 'modern-era known outcomes', note: '2016–2024 · 103,890 modern reports · 17,533 unknown outcomes' },
+  { value: '77,476', label: 'common-era known outcomes', note: '2016–2023 · 3,233 serious/fatal outcomes (4.17%)' },
+  { value: '41.30%', label: '02:00–02:59 reports with the recorded alcohol flag', note: '8.94% across all valid-hour reports' },
+  { value: '10.633', label: 'adjusted odds ratio, hit pedestrian vs angle', note: 'HC0 95% CI 9.347–12.095' },
+  { value: '0.1548', label: 'Histogram Gradient Boosting average precision', note: '2022–2024 evaluation · smoothed collision lookup AP 0.1136' },
 ];
 
 const CHAPTERS = [
@@ -16,20 +17,9 @@ const CHAPTERS = [
   { to: '/data-cleaning', n: '2', title: 'Data Cleaning', text: 'Source checks, variable roles, duplicates, missingness by field and year, retained unknowns.' },
   { to: '/visualization', n: '3', title: 'Visualization', text: 'Severity mix, time patterns and the 2016 boundary, context, counts, conditional shares, tests and odds ratios.' },
   { to: '/feature-engineering', n: '4', title: 'Feature Engineering', text: 'Derived variables, leakage safeguards, the coordinate audit and historical spatial concentration.' },
-  { to: '/model-fitting', n: '5', title: 'Model Fitting', text: 'Chronological severity classification, model comparison, review queues, calibration and archetypes.' },
-  { to: '/conclusion', n: '6', title: 'Conclusion & Future Scope', text: 'Findings with their limits, practical implications, challenges and the next phase.' },
+  { to: '/model-fitting', n: '5', title: 'Model Fitting', text: 'Chronological severity classification, model comparison, review queues, calibration and uncertainty.' },
+  { to: '/conclusion', n: '6', title: 'Conclusion & Future Scope', text: 'Findings, future work and the CrashCross research platform.' },
 ];
-
-const FINDINGS = [
-  'The extract passes basic identity checks (248,810 rows and unique crash IDs, no exact duplicates) — a reproducible start, not proof of error-free reporting.',
-  'Severity is unknown for 43,266 records; they are excluded from binary calculations rather than treated as non-severe.',
-  'A 2016 severity-standard change and the 2024 collapse in time/illumination coverage (387 of 10,228 valid hours) limit trend and context comparisons; principal comparisons use 2016–2023.',
-  'Among reported, known-severity crashes, pedestrian (26.87%) and head-on (9.48%) crashes have much higher serious/fatal shares than angle (3.33%) or rear-end (1.74%) crashes.',
-  'An adjusted logistic model keeps a strong association between collision type and severity; no coefficient establishes causation.',
-  'Classifiers rank later serious/fatal cases better than the baseline only modestly (AP 0.14–0.15), and the most useful feature, collision type, is recorded after the crash.',
-  'Maps show where reports accumulated historically — not high-risk sites. Site-frequency, Empirical Bayes and countermeasure analyses were not run because their reviewed inputs were absent.',
-];
-
 
 export function Overview() {
   return (
@@ -41,12 +31,7 @@ export function Overview() {
             Road accidents in Allegheny County, Pennsylvania
           </h1>
           <p className="mt-2 text-lg text-ink-soft">A study of police-reported crash records, 2004–2024</p>
-          <p className="mt-5 max-w-3xl text-[1.05rem] leading-relaxed text-ink">
-            This site presents our exploratory data analysis of 248,810 police-reported crashes. It examines data completeness, crash timing and
-            context, serious/fatal outcomes, geographic coverage and the performance of severity classifiers — and is explicit about where the
-            records stop short. The figures are rebuilt from the verified analysis export, so you can hover for exact values, inspect
-            denominators and download the underlying tables.
-          </p>
+          <p className="mt-5 max-w-3xl text-[1.05rem] leading-relaxed text-ink" dangerouslySetInnerHTML={{ __html: report.abstract }} />
           <div className="mt-6 flex flex-wrap gap-3">
             <Link to="/report" className="btn-primary text-base"><BookOpen aria-hidden className="h-4 w-4" /> Read the report</Link>
             <Link to="/introduction" className="btn-secondary text-base">Start with Chapter 1 <ArrowRight aria-hidden className="h-4 w-4" /></Link>
@@ -75,11 +60,9 @@ export function Overview() {
         <section aria-labelledby="findings" className="grid gap-8 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
           <div>
             <h2 id="findings" className="font-serif text-2xl font-semibold">Key findings — each with its boundary</h2>
-            <ol className="mt-4 list-decimal space-y-2.5 pl-6 leading-relaxed">
-              {FINDINGS.map((f) => <li key={f}>{f}</li>)}
-            </ol>
+            <div className="report-prose mt-4" dangerouslySetInnerHTML={{ __html: report.chapters['6'].blocks.find((b) => b.kind === 'prose')?.html ?? '' }} />
             <p className="mt-3 text-sm">
-              Full wording: <Link className="link" to="/conclusion#sec-6-1">§6.1 Findings and observations</Link>.
+              Full wording: <Link className="link" to="/conclusion#sec-6-1">§6.1 Findings and implications</Link>.
             </p>
           </div>
           <div>
@@ -105,10 +88,10 @@ export function Overview() {
               </Link>
             ))}
             <Link to="/appendices" className="card group p-5 hover:border-accent/50 sm:col-span-2 lg:col-span-3">
-              <p className="font-serif text-xl font-semibold group-hover:text-accent-dark">Appendices A–G</p>
+              <p className="font-serif text-xl font-semibold group-hover:text-accent-dark">Appendices A–H</p>
               <p className="mt-2 text-sm text-ink-soft">
-                Variable notes, metric definitions, software, the annual ledger, full category tables with denominators, model review queues,
-                and the completeness and geographic audit.
+                Variable definitions, annual outcome coverage, conditional severity, statistical methods, geography, model evaluation,
+                reproducibility and platform design.
               </p>
             </Link>
           </div>
@@ -120,8 +103,7 @@ export function Overview() {
             <BarChart3 aria-hidden className="h-6 w-6 text-accent" />
             <p className="mt-2 font-semibold">Interactive figures</p>
             <p className="mt-1 text-sm text-ink-soft">
-              Hover for exact counts and denominators, zoom, toggle legends, switch to clearly-marked exploration views, compare with the report
-              page and download each figure’s data.
+              Hover for exact values and denominators. Zoom to explore and use Report view to restore the default.
             </p>
           </div>
           <div className="card p-5">

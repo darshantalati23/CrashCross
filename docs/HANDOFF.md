@@ -1,81 +1,48 @@
-# Handoff — current state (2026-11-20, full-table lookups)
+# Handoff — v7 submission migration, 2026-12-01
 
-## State
+## Current state
 
-Latest fix (milestone 9): chat has validated full-table row lookup and filters before calculations,
-sorting and pagination. Lookup/partial-table answers are server-written; the Rows tab can search
-without an AI key. Matched/returned counts, duplicates and output limits are explicit.
-See `docs/EDAGENT.md` for supported queries, boundaries and regression commands.
-Earlier fixes in this chat: milestone 8 added Gemini 3.1 Flash Lite defaults/presets and bounded,
-cancellable checks; milestone 7 removed the unused module that blocked Vercel's build.
-Validation and push status are recorded in `docs/PROGRESS.md`.
+CrashCross uses the final 68-page report for the Overview, six chapters, Appendices A–H, 25 figure
+captions and 46 tables. All 25 analytical figures have interactive Plotly renderings. The fixed-grid
+maps show counts for candidate coordinates and preserve the report’s two cohorts and denominators.
+Appendix F has interactive PR and ROC curves. The published default is restored through each
+figure’s Report view button after zoom.
 
-Current checkout: `C:\Darshan\CrashCross`, on `main` of `darshantalati23/CrashCross`.
-Everything in `docs/FEATURES.md` marked ✅ is implemented and was verified (see `docs/VALIDATION.md`).
-The user reports the website is live and `GEMINI_API_KEY` is configured in Render; shared screenshots
-show AI chat responses. This environment has no provider key, so live provider planning and the hosts'
-current deployment status are not independently verified. The blueprint still includes no key values.
+The download in Resources and Report is a byte copy of the root final PDF. The reader keeps Book and
+Scroll modes, reports both physical and printed page numbers, and corrects three contents
+destinations without modifying the downloadable PDF. Resources lists 98 supporting aggregate files
+from the generated site manifest.
 
-The D-drive sync/deployment notes below describe the earlier milestone 6 handoff; the current
-personal-repository checkout above supersedes its source-location and missing-repository notes.
+EDAgent and its API remain on the existing routes. The synthetic upload through the local Vite API
+proxy profiled 3 rows and 1 missing value, filtered to 2 rows and produced a chart total of 10.
+The browser’s file picker could not be driven through the available automation. Grounded lookups
+were exercised by the API tests using the test planner. No live AI provider was configured locally.
 
-## How to resume
+## Release blocker
 
-1. Read `AGENTS.md` (rules), then this file and `docs/PROGRESS.md`.
-2. `cd web; npm ci; npm run dev` and, for EDAgent, start the API (README quick start).
-3. Run the three checks in `AGENTS.md` before and after changes.
-4. The research inputs (`analysis/`, root PDF) are not in git. To rebuild `web/public/data` you need
-   the export folder locally; otherwise use the committed bundle as-is.
+The exact EDA_IT462_Submission_IPYNB.ipynb displays individual crash records and crash reference
+numbers in cell 8. The publication gate excludes it as internal_review_only. Its root SHA-256 is
+7b00c6442016700b288364e1ec5309f3eb85bcaaa73ca25eb591db8728b7df6e.
+An author-supplied submission notebook that is eligible for public release is needed to satisfy the
+download requirement. The migration is local and should stay off the deployment branch until this
+blocker is resolved.
 
-## Historical QA round — see PROGRESS milestone 6
+The exact report SHA-256 is
+368f9867b90ed6ef428fc5a76b5ddf67a4c569458efd866d5b7a9685d0d4755b.
+The original, public bundle and browser download matched.
 
-Historical milestone 6 source was `D:\Darshan\CrashCross`. The earlier "local/unpushed" description
-belonged to that handoff; the current source is the C-drive personal repository above. Milestones 7
-and 8 were pushed to its `main` as `2aa147e` and `d2853c2` respectively.
+## Reproduce
 
-QA findings status (`analysis/CrashCross_QA_Evidence/CrashCross_QA_Report.md`):
+1. Leave the saved export in EDA_v7_outputs/EDA_v7_outputs and the final submission files at the root.
+2. Run python scripts/build_site_data.py to regenerate the classified bundle. Use
+   scripts/v7_publication_manifest.json and docs/DATA_MAPPING.md to trace source hashes and files.
+3. Run python scripts/verify_site_data.py, the API tests and npm run build in web.
+4. To regenerate the report transcription, run scripts/transcribe_report.py with PyMuPDF and
+   latex2mathml installed and the matching TeX and final PDF in the repository root. The transcription
+   checks headings and numbered captions against the PDF and emits native MathML.
+5. The existing Render/Vercel configuration is documented in docs/DEPLOYMENT.md. The v7 candidate
+   was checked locally against the live site’s navigation baseline.
 
-| ID | Status |
-| --- | --- |
-| D-01 CORS | Already fixed in hosting; not changed here |
-| D-02 HTML export injection | Fixed (`report.json_for_script`), test covers HTML + ZIP |
-| D-03 / D-04 category axes | Fixed: root cause was Plotly writing autotyped `category` into a shared layout object; layout cloned per render + explicit axis types; browser-checked at 627 px and desktop |
-| D-05 dead repo links | Removed (repository is not public); EDAgent link verified 200 |
-| D-06 missing spaces | Text lived in the removed provenance/how-computed panels |
-| D-07 jargon | Replaced in footer, Ch 3.7 note, Ch 5 caution, table footnotes, Fig 4.1/4.2 reason |
-| D-08 leading zeros / D-09 identifiers | Fixed + tests |
-| D-10 grid map | Fixed (reset restores resolution; badge; instructions) |
-| D-11 `?page=51` | Fixed (clamped) |
-| D-12 cover overlap | In the PDF itself; PDF not modified |
-| D-13 zoom limits | Fixed (buttons disable at 50%/300%); fullscreen **unconfirmed** (needs a real user gesture to test) |
-| D-14 student IDs public | Team decision (report content unchanged) |
-| D-15 Python 3.13.18 vs notebook 3.13.5 | Not changed (report wording rule); team to confirm |
-| D-16 titles / duplicate link / skip link | Fixed |
-| D-17 inventory filter | Feature removed by request |
-| D-18 headings, table names, Escape, loading | Fixed; inline link target size not changed |
-| D-19 | Stray-dot section removed; D.1 axis overlap fixed; Fig 2.2 colours fixed; `index_0` CSV headers remain in the data files (downloads no longer linked); §5.4 grammar is report wording |
-| D-20 | `bins=0`/`top_n=0` rejected; heatmap defaults to numeric columns; renames noted; double delete is idempotent by design |
-| D-21 | Informational |
-
-Note: removed panels are UI-only. Published data files under `web/public/data` are unchanged and still served
-by URL; publication restrictions are unchanged. `FigureFrame` still accepts the old props but does not render them.
-
-## Open items / blockers
-
-| Item | Owner action |
-| --- | --- |
-| Confirm new deployments | Check that Render and Vercel deploy the latest personal-repository `main`; re-upload after the backend restarts |
-| Live AI query planning unverified locally | After deploy, ask a named-record question, a filtered average, an ambiguous question and an unsupported question. Check the selected operation/filters and exact answer; user screenshots establish prior Gemini use, not validation of every query |
-| Deployment settings | Personal repo is `darshantalati23/CrashCross`; see `docs/DEPLOYMENT.md` for keys, auto-deploy, CORS and rotation. Actual dashboard configuration is not accessible here |
-| Render memory | Budget 240 MB of session data + serial parsing, measured on 10 MB CSVs; watch `session_memory_mb` in `/api/health` after launch |
-| Publication of `aggregate_review` files | Team to confirm (see DATA_MAPPING "Publication policy") |
-| Figures 4.1/4.2 static | Interactive version would need the hexbin GeoJSON to be re-classified as publishable (e.g. after suppressing low-count bins) and a new export run — do not reclassify by hand |
-| Report CI rounding (12.10 vs 12.0946; 0.40 vs 0.3949) | Authors may correct the PDF; the site then needs only the note removed |
-| EDAgent licence | Confirm licence of the EDAgent repository (none found) |
-
-## Suggested next steps
-
-- Verify the newly pushed lookup fixes on both deployed services.
-- Add Playwright smoke tests for routes, report reader and the EDAgent flow.
-- Optional EDAgent improvements: filter builder for charts, sheet switcher for multi-sheet XLSX after
-  upload (the API already accepts `sheet`), PNG embedding in the HTML report for offline viewing.
+The saved run and root submission sources are local inputs. Only the gated web/public/data bundle
+is tracked. PR/ROC thresholds, queue cutoffs and reliability bin edges are excluded. The notebook
+and models were never run. The research workflows remain NOT_APPROVED_FOR_PRODUCTION.

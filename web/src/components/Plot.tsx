@@ -50,6 +50,7 @@ export interface PlotProps {
   height?: number;
   config?: Partial<Config>;
   ariaLabel: string;
+  onRelayout?: (event: Plotly.PlotRelayoutEvent) => void;
   onClick?: (e: Readonly<Plotly.PlotMouseEvent>) => void;
 }
 
@@ -78,7 +79,7 @@ export function useWidth<T extends HTMLElement>() {
   return [ref, w] as const;
 }
 
-export function Plot({ data, layout, height = 380, config, ariaLabel, onClick }: PlotProps) {
+export function Plot({ data, layout, height = 380, config, ariaLabel, onClick, onRelayout }: PlotProps) {
   const reduced = useReducedMotion();
   const [box, width] = useWidth<HTMLDivElement>();
   // Fresh copies every render: Plotly writes autodetected axis types back into the layout object it
@@ -112,6 +113,7 @@ export function Plot({ data, layout, height = 380, config, ariaLabel, onClick }:
           useResizeHandler
           style={{ width: '100%', height }}
           onClick={onClick}
+          onRelayout={onRelayout}
           config={{
             displaylogo: false,
             responsive: true,

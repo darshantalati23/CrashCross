@@ -1,0 +1,3 @@
+STATE_ROUTE_KEY,reports,blank,blank_percent,ci_lower_95_percent,ci_upper_95_percent,groups_pooled
+no state route key,8999,6242,69.36326258473164,68.40272919502583,70.30727159684092,0
+state route key recorded,3418,10,0.29256875365710944,0.15899778730395986,0.5377457382979207,0

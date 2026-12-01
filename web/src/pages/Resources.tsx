@@ -1,14 +1,15 @@
 import { Link } from 'react-router-dom';
-import { BookOpen, Database, FileCode2, Github, Download, ExternalLink, Library } from 'lucide-react';
-import { DATA_BASE } from '../lib/data';
+import { BookOpen, Database, FileCode2, Download, ExternalLink, Library } from 'lucide-react';
+import { DATA_BASE, useJson } from '../lib/data';
+import { ErrorNote, Spinner } from '../components/ui';
 
-/** Public EDAgent reference repository (verified reachable, HTTP 200, 2026-11-20). */
-const EDAGENT_REPO_URL = 'https://github.com/ExploratoryDataAnalysis/EDAgent';
+type PublishedFile = { path: string; access: string };
+type SiteManifest = { run_id: string; published_files: PublishedFile[] };
 
 function Card({ icon: Icon, title, children }: { icon: typeof BookOpen; title: string; children: React.ReactNode }) {
   return (
-    <section className="card flex flex-col p-5 sm:p-6" aria-labelledby={`res-${title}`}>
-      <h2 id={`res-${title}`} className="flex items-center gap-2 font-serif text-xl font-semibold">
+    <section className="card flex flex-col p-5 sm:p-6">
+      <h2 className="flex items-center gap-2 font-serif text-xl font-semibold">
         <Icon aria-hidden className="h-5 w-5 text-accent" /> {title}
       </h2>
       <div className="mt-3 flex flex-1 flex-col gap-2 text-[0.95rem] leading-relaxed text-ink-soft">{children}</div>
@@ -16,7 +17,7 @@ function Card({ icon: Icon, title, children }: { icon: typeof BookOpen; title: s
   );
 }
 
-const Ext = ({ href, children }: { href: string; children: React.ReactNode }) => (
+const PublisherLink = ({ href, children }: { href: string; children: React.ReactNode }) => (
   <a className="link" href={href} target="_blank" rel="noreferrer">
     {children}
     <ExternalLink aria-hidden className="ml-0.5 inline h-3 w-3" />
@@ -24,64 +25,64 @@ const Ext = ({ href, children }: { href: string; children: React.ReactNode }) =>
   </a>
 );
 
+const datasetUrl = 'https://data.wprdc.org/dataset/allegheny-county-crash-data';
+const dictionaryUrl = 'https://gis.penndot.gov/gishub/crashZip/Open%20Data%20Portal%20Data%20Dictionary%20%2807-24%29.pdf';
+const groups = [
+  ['figure_data', 'Chart data'], ['tables', 'Descriptive and supporting data'], ['statistics', 'Statistical models and tests'],
+  ['spatial', 'Fixed-grid maps and coordinate screening'], ['model_metrics', 'Model evaluation and calibration'],
+];
+
+function SupportingData() {
+  const { data, loading, error } = useJson<SiteManifest>('site_manifest.json');
+  if (error) return <ErrorNote>{error}</ErrorNote>;
+  if (loading || !data) return <Spinner label="Loading supporting datasets…" />;
+  return (
+    <div className="space-y-3">
+      <p>Aggregate exports from <code>{data.run_id}</code>.</p>
+      {groups.map(([prefix, title]) => (
+        <details className="rounded-md border border-paper-line p-3" key={prefix}>
+          <summary className="cursor-pointer font-semibold text-ink">{title}</summary>
+          <ul className="mt-2 space-y-2">
+            {data.published_files.filter((file) => file.path.startsWith(prefix + '/')).map((file) => (
+              <li className="break-all" key={file.path}><a className="link" href={DATA_BASE + '/' + file.path} download>{file.path.split('/').pop()}</a></li>
+            ))}
+          </ul>
+        </details>
+      ))}
+      <a className="link self-start" href={DATA_BASE + '/site_manifest.json'} download>Download the manifest with access classifications and checksums</a>
+    </div>
+  );
+}
+
 export function ResourcesPage() {
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 lg:px-8 lg:py-10">
       <h1 className="font-serif text-3xl font-semibold sm:text-4xl">Resources</h1>
-      <p className="mt-2 max-w-3xl text-lg leading-relaxed text-ink-soft">
-        The report, the original analysis notebook, the dataset, related code and references.
-      </p>
+      <p className="mt-2 max-w-3xl text-lg leading-relaxed text-ink-soft">The final report, supporting numerical datasets and source references.</p>
 
       <div className="mt-8 grid gap-5 lg:grid-cols-2">
-        <Card icon={BookOpen} title="Report">
-          <p>Exploratory Data Analysis on Road Accidents in Allegheny County, Pennsylvania — Group B8, IT 462, 18 November 2026 (PDF, 50 pages, 1.4 MB).</p>
+        <Card icon={BookOpen} title="Final report">
+          <p>Exploratory Data Analysis on Road Accidents in Allegheny County, Pennsylvania. Group B8, IT 462, 1 December 2026. PDF, 68 pages.</p>
           <div className="mt-auto flex flex-wrap gap-2 pt-2">
             <Link className="btn-primary" to="/report">Open in the reader</Link>
-            <a className="btn-secondary" href={`${DATA_BASE}/resources/report.pdf`} download="EDA_report_Allegheny_crashes_GroupB8.pdf">
+            <a className="btn-secondary" href={DATA_BASE + '/resources/Final_B8_Submission.pdf'} download>
               <Download aria-hidden className="h-4 w-4" /> Download PDF
             </a>
           </div>
         </Card>
-        <Card icon={FileCode2} title="Original notebook">
-          <p>
-            <code>EDA_v6.ipynb</code> — the research notebook (Python 3.13) behind every result in the report. It is provided as a
-            reference; the website never runs it.
-          </p>
-          <div className="mt-auto flex flex-wrap gap-2 pt-2">
-            <a className="btn-secondary" href={`${DATA_BASE}/resources/EDA_v6.ipynb`} download>
-              <Download aria-hidden className="h-4 w-4" /> Download .ipynb (3.5 MB)
-            </a>
-          </div>
+        <Card icon={FileCode2} title="Submission notebook">
+          <p>The notebook download is pending publication clearance. The saved preview in cell 8 contains individual crash records and crash reference numbers.</p>
+          <p>Run details and evidence are documented in <Link className="link" to="/appendices#sec-G">Appendix G</Link>.</p>
         </Card>
-        <Card icon={Database} title="Dataset">
-          <p>
-            <strong className="text-ink">Allegheny County Crash Data</strong>, Western Pennsylvania Regional Data Center (WPRDC), resource
-            2c13021f-74a9-4289-a1e5-fe0472c89881. The publisher lists the licence as Creative Commons CCZero. The analysed extract has
-            248,810 records and 191 fields, 2004–2024.
-          </p>
-          <ul className="list-disc space-y-1 pl-5">
-            <li><Ext href="https://data.wprdc.org/dataset/allegheny-county-crash-data/resource/2c13021f-74a9-4289-a1e5-fe0472c89881">Dataset page on WPRDC</Ext></li>
-            <li><Ext href="https://data.wprdc.org/datastore/dump/2c13021f-74a9-4289-a1e5-fe0472c89881">Cumulative crash data — CSV download (large)</Ext></li>
-            <li><Ext href="https://data.wprdc.org/dataset/allegheny-county-crash-data">All yearly files and related resources</Ext></li>
+        <Card icon={Database} title="Supporting datasets"><SupportingData /></Card>
+        <Card icon={Library} title="Sources">
+          <ul className="list-disc space-y-2 pl-5">
+            <li><PublisherLink href={datasetUrl}>Allegheny County Crash Data (WPRDC)</PublisherLink></li>
+            <li><PublisherLink href={datasetUrl + '/resource/2c13021f-74a9-4289-a1e5-fe0472c89881'}>Source resource and publisher downloads</PublisherLink></li>
+            <li><PublisherLink href={dictionaryUrl}>PennDOT Open Data Portal dictionary</PublisherLink></li>
+            <li><Link className="link" to="/appendices#sec-H">Appendix H</Link> describes the platform and EDAgent.</li>
+            <li><Link className="link" to="/report?page=68">References in the final report</Link></li>
           </ul>
-          <p className="text-sm">The publisher may have updated the file since our extract; results here refer to the extract described in the report.</p>
-        </Card>
-        <Card icon={Github} title="Code">
-          <p>
-            <Ext href={EDAGENT_REPO_URL}>EDAgent</Ext> — the earlier exploratory-analysis workspace whose ingestion and grounded-chat
-            design the EDAgent tab adapts.
-          </p>
-          <p className="text-sm">The source repository for this website is not publicly available.</p>
-        </Card>
-        <Card icon={Library} title="References">
-          <p>
-            [1] Western Pennsylvania Regional Data Center (WPRDC). <em>Allegheny County Crash Data</em>, resource ID
-            2c13021f-74a9-4289-a1e5-fe0472c89881. Public dataset. Available at{' '}
-            <Ext href="https://data.wprdc.org/dataset/allegheny-county-crash-data/resource/2c13021f-74a9-4289-a1e5-fe0472c89881">data.wprdc.org</Ext>.
-          </p>
-          <p className="text-sm">
-            Software versions used for the analysis are listed in <Link className="link" to="/appendices#sec-C">Appendix C</Link>.
-          </p>
         </Card>
       </div>
     </div>

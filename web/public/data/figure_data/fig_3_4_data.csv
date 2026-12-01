@@ -1,0 +1,40 @@
+category,records,field,panel_title,rank,shown_in_chart
+Fixed object,66693,COLLISION_LABEL,Collision type,1,True
+Angle,65645,COLLISION_LABEL,Collision type,2,True
+Rear-end,64906,COLLISION_LABEL,Collision type,3,True
+Sideswipe same direction,12780,COLLISION_LABEL,Collision type,4,True
+Head-on,12419,COLLISION_LABEL,Collision type,5,True
+Hit pedestrian,7935,COLLISION_LABEL,Collision type,6,True
+Noncollision,6185,COLLISION_LABEL,Collision type,7,True
+Sideswipe opposite direction,6049,COLLISION_LABEL,Collision type,8,True
+Other/unknown,4029,COLLISION_LABEL,Collision type,9,True
+Other,1460,COLLISION_LABEL,Collision type,10,True
+Backing,623,COLLISION_LABEL,Collision type,11,True
+Unknown,86,COLLISION_LABEL,Collision type,12,True
+On roadway,169039,ROAD_RELATION_LABEL,Relation to road,1,True
+Outside trafficway,26106,ROAD_RELATION_LABEL,Relation to road,2,True
+Shoulder,21506,ROAD_RELATION_LABEL,Relation to road,3,True
+Roadside,20538,ROAD_RELATION_LABEL,Relation to road,4,True
+Parking lane,4973,ROAD_RELATION_LABEL,Relation to road,5,True
+Median,4755,ROAD_RELATION_LABEL,Relation to road,6,True
+Gore,1308,ROAD_RELATION_LABEL,Relation to road,7,True
+Unknown,585,ROAD_RELATION_LABEL,Relation to road,8,True
+Midblock,141020,INTERSECTION_LABEL,Intersection type,1,True
+Four-way,46991,INTERSECTION_LABEL,Intersection type,2,True
+T intersection,45057,INTERSECTION_LABEL,Intersection type,3,True
+Y intersection,5830,INTERSECTION_LABEL,Intersection type,4,True
+Ramp end,3539,INTERSECTION_LABEL,Intersection type,5,True
+Ramp begin,2099,INTERSECTION_LABEL,Intersection type,6,True
+Multileg,1880,INTERSECTION_LABEL,Intersection type,7,True
+Other,1783,INTERSECTION_LABEL,Intersection type,8,True
+Traffic circle (old),245,INTERSECTION_LABEL,Intersection type,9,True
+L intersection,186,INTERSECTION_LABEL,Intersection type,10,True
+Railroad crossing,149,INTERSECTION_LABEL,Intersection type,11,True
+Crossover,21,INTERSECTION_LABEL,Intersection type,12,True
+Traffic circle,5,INTERSECTION_LABEL,Intersection type,13,False
+Unknown,3,INTERSECTION_LABEL,Intersection type,14,False
+Roundabout,2,INTERSECTION_LABEL,Intersection type,15,False
+3,211384,URBAN_RURAL,Urban/rural source code,1,True
+2,19779,URBAN_RURAL,Urban/rural source code,2,True
+4,11478,URBAN_RURAL,Urban/rural source code,3,True
+1,6169,URBAN_RURAL,Urban/rural source code,4,True

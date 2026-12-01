@@ -1,0 +1,620 @@
+{
+  "run_id": "v7-20261130T171533Z",
+  "run_evidence": {
+    "COMPLETE.json": "d9da12918f5ab4a2c704a28bd543119603ef33c4b0842d890b8cb732510e6e8d",
+    "run_manifest.json": "2b4f28d3d8a7ac33f50c2a53570c9038dfdbdfb2267876a59242793bbbac8057",
+    "figure_catalog.csv": "5f035d57b9e00bc5cffc41c13c50bd72f627a0bcadb5415492932892b8b0bcce",
+    "table_catalog.csv": "f4e7c56d4f8d36ee11b499deaa35b6eca1d1997941999cc0a3913823b21d77da",
+    "verification/report_crosswalk.csv": "4d59a5e3959991a0488e25041bb620a9b32f21471bb8a2a999ecaa30f991a53a"
+  },
+  "files": [
+    {
+      "source": "spatial/grid_metadata.json",
+      "path": "spatial/grid_metadata.json",
+      "access": "aggregate_review",
+      "sha256": "e02025f7f17d58d80994a8ae71181125d8e0ca9f2c5273b38f42047af4b4bc71"
+    },
+    {
+      "source": "figure_data/fig_2_1_data.csv",
+      "path": "figure_data/fig_2_1_data.csv",
+      "access": "aggregate_review",
+      "sha256": "3954ab8e05b141d9d87af089b33fed11ef9cc4e23982b21218c1edc63d095f3c"
+    },
+    {
+      "source": "figure_data/fig_2_2_data.csv",
+      "path": "figure_data/fig_2_2_data.csv",
+      "access": "aggregate_review",
+      "sha256": "25b4501e8837e145cdf8219b1dbb0191914b861b45abf3f971ccad3b5c50d50b"
+    },
+    {
+      "source": "figure_data/fig_3_1a_data.csv",
+      "path": "figure_data/fig_3_1a_data.csv",
+      "access": "aggregate_review",
+      "sha256": "a5b355473e521a69c54769ff9400d324aea5e25a54480bd8aca9b60d836f1caf"
+    },
+    {
+      "source": "figure_data/fig_3_1b_data.csv",
+      "path": "figure_data/fig_3_1b_data.csv",
+      "access": "aggregate_review",
+      "sha256": "30c969e23bfafc1c1e23d5042acffeb975a5151524899a032764ba9d5750a398"
+    },
+    {
+      "source": "figure_data/fig_3_2a_data.csv",
+      "path": "figure_data/fig_3_2a_data.csv",
+      "access": "aggregate_review",
+      "sha256": "80baabb8e9d33764e4b5073aa77c24853920d73b3fb5c45cb814aaa3f56b2990"
+    },
+    {
+      "source": "figure_data/fig_3_2b_data.csv",
+      "path": "figure_data/fig_3_2b_data.csv",
+      "access": "aggregate_review",
+      "sha256": "8486463c755a4a194f8b73c1d9de33c47ef21f45f8306f53b64aa42033d45501"
+    },
+    {
+      "source": "figure_data/fig_3_2c_data.csv",
+      "path": "figure_data/fig_3_2c_data.csv",
+      "access": "aggregate_review",
+      "sha256": "5d49fdb17e6bb46341805e175d5cfe439d33c00e97d8e4e9e7eeb1037dcce60e"
+    },
+    {
+      "source": "figure_data/fig_3_2d_data.csv",
+      "path": "figure_data/fig_3_2d_data.csv",
+      "access": "aggregate_review",
+      "sha256": "e254978fa7642a9cd9dfc2dcd31ff1a26ea2c4198e11ee02cc9bd964a1cb958b"
+    },
+    {
+      "source": "figure_data/fig_3_4_data.csv",
+      "path": "figure_data/fig_3_4_data.csv",
+      "access": "aggregate_review",
+      "sha256": "2bbc2dea75175f2428d9732b25b2dce6373b80b310694204a104d0ae0dd03214"
+    },
+    {
+      "source": "figure_data/fig_3_5_data.csv",
+      "path": "figure_data/fig_3_5_data.csv",
+      "access": "aggregate_review",
+      "sha256": "bef51f615f4b022f7f1e2278d3cf45adfcb5a843ed42b07e492be5f655775870"
+    },
+    {
+      "source": "figure_data/fig_3_6_data.csv",
+      "path": "figure_data/fig_3_6_data.csv",
+      "access": "aggregate_review",
+      "sha256": "7aa18ef19866f952e16c8de5af93ee7edbecef4586b067b0b6a04cdb92991dfc"
+    },
+    {
+      "source": "figure_data/fig_3_7_data.csv",
+      "path": "figure_data/fig_3_7_data.csv",
+      "access": "aggregate_review",
+      "sha256": "6229bf9f4e700f777e2af56228d1e9362507b5371ae4ebd87016f9760d392255"
+    },
+    {
+      "source": "figure_data/fig_3_8_data.csv",
+      "path": "figure_data/fig_3_8_data.csv",
+      "access": "aggregate_review",
+      "sha256": "a873a1128139e5c314b4782b62bdab1af1592519d2a1a86c82495a9573db85a8"
+    },
+    {
+      "source": "figure_data/fig_5_1_data.csv",
+      "path": "figure_data/fig_5_1_data.csv",
+      "access": "aggregate_review",
+      "sha256": "802ad8fd68945390263e4613d04d90f311aa56e7e1c6b32ef6771c74b31692d7"
+    },
+    {
+      "source": "figure_data/fig_n01_data.csv",
+      "path": "figure_data/fig_n01_data.csv",
+      "access": "aggregate_review",
+      "sha256": "d385d052e136cf731a6a263709cf36c1f99a9ee26780057e2ca730895ceecadd"
+    },
+    {
+      "source": "figure_data/fig_n02a_data.csv",
+      "path": "figure_data/fig_n02a_data.csv",
+      "access": "aggregate_review",
+      "sha256": "af70e1c1d66f3adb625b0cda0af77f41d3b936ab2bfb9eca4f67e4a953c3653f"
+    },
+    {
+      "source": "figure_data/fig_n02b_data.csv",
+      "path": "figure_data/fig_n02b_data.csv",
+      "access": "aggregate_review",
+      "sha256": "216a844d00d8611587e48d359a64edca5fc938d301929a034d635b186b221294"
+    },
+    {
+      "source": "figure_data/fig_n02c_data.csv",
+      "path": "figure_data/fig_n02c_data.csv",
+      "access": "aggregate_review",
+      "sha256": "779459984a14c47996473c095e1e85d0b5dc8a97fede75262fe59c01cd77ad47"
+    },
+    {
+      "source": "figure_data/fig_n02d_data.csv",
+      "path": "figure_data/fig_n02d_data.csv",
+      "access": "aggregate_review",
+      "sha256": "e69ef1c03d7b47b6402b5064ec27a7b182b46f213f98e64fd41e0f8137241dc2"
+    },
+    {
+      "source": "figure_data/fig_n03a_data.csv",
+      "path": "figure_data/fig_n03a_data.csv",
+      "access": "aggregate_review",
+      "sha256": "722afe9824879e3166ee4eb364e93c76fffa614d5850fa73b25ba5f084f6df4a"
+    },
+    {
+      "source": "figure_data/fig_n03b_data.csv",
+      "path": "figure_data/fig_n03b_data.csv",
+      "access": "aggregate_review",
+      "sha256": "6513bc70f3fe2bb8a2360aa32ea4a305546e16141565a843e603574641666998"
+    },
+    {
+      "source": "figure_data/fig_n03c_data.csv",
+      "path": "figure_data/fig_n03c_data.csv",
+      "access": "aggregate_review",
+      "sha256": "7d1b97b1e3ffc5853f088c464c171de9135b468f40a6ad521624573ce84a8a1f"
+    },
+    {
+      "source": "figure_data/fig_n03d_data.csv",
+      "path": "figure_data/fig_n03d_data.csv",
+      "access": "aggregate_review",
+      "sha256": "68d01bb2e2876902df913b814f0b8b1097da48c41a1e98962042feb83e085e31"
+    },
+    {
+      "source": "figure_data/fig_n04_data.csv",
+      "path": "figure_data/fig_n04_data.csv",
+      "access": "aggregate_review",
+      "sha256": "7a38f0f54b97bf30b5667dbb9e7f636f35ef94c482bf2cb6167bf5fd43ad0c3a"
+    },
+    {
+      "source": "figure_data/fig_n05a_data.csv",
+      "path": "figure_data/fig_n05a_data.csv",
+      "access": "aggregate_review",
+      "sha256": "cc6938f34de82d6c2b0c4b6d94949d67485a8eff196e9a350044df53a567bd43"
+    },
+    {
+      "source": "figure_data/fig_n05b_data.csv",
+      "path": "figure_data/fig_n05b_data.csv",
+      "access": "aggregate_review",
+      "sha256": "cdeb6967b54c961c9d3c11a147334937dddd1c72e04f69be084a87b58096a796"
+    },
+    {
+      "source": "figure_data/fig_n06a_data.csv",
+      "path": "figure_data/fig_n06a_data.csv",
+      "access": "aggregate_review",
+      "sha256": "3acb320772b05839d5325332d29ff69824cd94a54410937d894bb1f3c05af5b6"
+    },
+    {
+      "source": "figure_data/fig_n06b_data.csv",
+      "path": "figure_data/fig_n06b_data.csv",
+      "access": "aggregate_review",
+      "sha256": "14b2460ce0cb7b627d71e8f469530afdbf77177e2b9f42bbf7b105e6df41aeb5"
+    },
+    {
+      "source": "figure_data/fig_n08_data.csv",
+      "path": "figure_data/fig_n08_data.csv",
+      "access": "aggregate_review",
+      "sha256": "b87aa46d16e013e53c8c0506e52ffdaa955503612980834fabfdb843a9de3750"
+    },
+    {
+      "source": "figure_data/fig_n09_data.csv",
+      "path": "figure_data/fig_n09_data.csv",
+      "access": "aggregate_review",
+      "sha256": "c11594ed519ec9162541881565fcf1fafee132a791f69ccf39f7545551067749"
+    },
+    {
+      "source": "spatial/fig_4_1_grid.csv",
+      "path": "spatial/fig_4_1_grid.csv",
+      "access": "aggregate_review",
+      "sha256": "33e5e94f57ff82ba5f43d2af53785f57410aab8a7cf5b090faba31727466fcae",
+      "reason": "Fixed 0.01 degree cells with aggregate counts; edges and centers are bin geometry."
+    },
+    {
+      "source": "spatial/fig_4_2_grid.csv",
+      "path": "spatial/fig_4_2_grid.csv",
+      "access": "aggregate_review",
+      "sha256": "181a53a797b72dc84f3bb9cdae2b4087f4a15e5f99925790aeacfe073c3796f7",
+      "reason": "Fixed 0.01 degree cells with aggregate counts; edges and centers are bin geometry."
+    },
+    {
+      "source": "spatial/tab_e_1b_coordinate_stages.csv",
+      "path": "spatial/tab_e_1b_coordinate_stages.csv",
+      "access": "aggregate_review",
+      "sha256": "14bc59fc730f733140214e21e1ce0396e07677bfcbcc6b155e85cfbe21ed8583"
+    },
+    {
+      "source": "spatial/tab_e_3_coordinate_coverage_by_year.csv",
+      "path": "spatial/tab_e_3_coordinate_coverage_by_year.csv",
+      "access": "aggregate_review",
+      "sha256": "251d0163daf5836394d7db9420801e8f9725f53ee3b480355f1b528595edf42e"
+    },
+    {
+      "source": "spatial/spatial_coordinate_exclusion_reasons.csv",
+      "path": "spatial/spatial_coordinate_exclusion_reasons.csv",
+      "access": "aggregate_review",
+      "sha256": "a794104529704306bba09226afb3ad8e31c2d75e4df42c078e45a41e2414c71b"
+    },
+    {
+      "source": "model_metrics/tab_5_1_model_comparison.csv",
+      "path": "model_metrics/tab_5_1_model_comparison.csv",
+      "access": "aggregate_review",
+      "sha256": "49416add5a36a6defbe7be3eba8351dcd490cd8fb17adac64e5b16abd7c62eae"
+    },
+    {
+      "source": "model_metrics/tab_f_1_review_queues.csv",
+      "path": "model_metrics/tab_f_1_review_queues.csv",
+      "access": "aggregate_review",
+      "sha256": "fd3f26571649c78d4b9530ff85a5965dda58bebd66165cc8d1caf974b0a65009",
+      "reason": "Aggregated queue results only. Individual cutoff scores are stripped."
+    },
+    {
+      "source": "model_metrics/tab_threshold_0_50.csv",
+      "path": "model_metrics/tab_threshold_0_50.csv",
+      "access": "aggregate_review",
+      "sha256": "8717d61183d469f45280a2e3a38e6437b57822cd0fd0770afa9532568fe286fc"
+    },
+    {
+      "source": "model_metrics/tab_yearwise_metrics.csv",
+      "path": "model_metrics/tab_yearwise_metrics.csv",
+      "access": "aggregate_review",
+      "sha256": "40d749e1e33f7afc248f9df6448667d070c9954a0b3da973e9932bc8c05aeefd"
+    },
+    {
+      "source": "model_metrics/tab_ap_block_bootstrap_intervals.csv",
+      "path": "model_metrics/tab_ap_block_bootstrap_intervals.csv",
+      "access": "aggregate_review",
+      "sha256": "94175b3aa02f3165474ccbfe09abeadacbff23e85e8dc441dbcd06d59a8b769c"
+    },
+    {
+      "source": "model_metrics/tab_paired_ap_differences.csv",
+      "path": "model_metrics/tab_paired_ap_differences.csv",
+      "access": "aggregate_review",
+      "sha256": "ce28d57ac1bb8a9f8d101252165cde667398e8f0bcf4fc65a4267c0d6da4c76f"
+    },
+    {
+      "source": "model_metrics/tab_permutation_importance.csv",
+      "path": "model_metrics/tab_permutation_importance.csv",
+      "access": "aggregate_review",
+      "sha256": "c13440e84944ccf02ed2a821c7158e148ec1b472de311b53dc66a962942f48b2"
+    },
+    {
+      "source": "model_metrics/tab_calibration_folds.csv",
+      "path": "model_metrics/tab_calibration_folds.csv",
+      "access": "aggregate_review",
+      "sha256": "638556a63d9accab09446ade062e235f9bd12796f92790648a3a777b5693e204"
+    },
+    {
+      "source": "model_metrics/tab_collision_lookup.csv",
+      "path": "model_metrics/tab_collision_lookup.csv",
+      "access": "aggregate_review",
+      "sha256": "f18b0da7f196a64baba5d8bafa539a1b5f428ad8bbc87bfb5f63697af8ac520b"
+    },
+    {
+      "source": "model_metrics/fig_n11_reliability.csv",
+      "path": "model_metrics/fig_n11_reliability.csv",
+      "access": "aggregate_review",
+      "sha256": "391e7d1a5f215394e7f807cabc56f24863b706ea1c98d3bd05f13c110934499d",
+      "reason": "Bin aggregates only. Bin edges are stripped because extrema can reveal individual scores."
+    },
+    {
+      "source": "model_metrics/fig_n10_pr_curves.csv",
+      "path": "model_metrics/fig_n10_pr_curves.csv",
+      "access": "aggregate_review",
+      "sha256": "edf53b1aaa04a77a9893fc654998389575753310da987a88093807d3edef02f9",
+      "reason": "Publication applies only to workflow, point index and aggregate curve coordinates. Threshold scores are stripped."
+    },
+    {
+      "source": "model_metrics/fig_n12_roc_curves.csv",
+      "path": "model_metrics/fig_n12_roc_curves.csv",
+      "access": "aggregate_review",
+      "sha256": "3ae92d6ac9c07a36cc7745c2018bc8118445b3f20cd7c2f6021f872ab2754262",
+      "reason": "Publication applies only to workflow, point index and aggregate curve coordinates. Threshold scores are stripped."
+    },
+    {
+      "source": "statistics/glm_primary_coefficients.csv",
+      "path": "statistics/glm_primary_coefficients.csv",
+      "access": "aggregate_review",
+      "sha256": "6ead87ebb0b474a67a5ece2f77c8b8628aa0022ed8e18dad1a9a26b7739bc5e8"
+    },
+    {
+      "source": "statistics/glm_sensitivity_all_coefficients.csv",
+      "path": "statistics/glm_sensitivity_all_coefficients.csv",
+      "access": "aggregate_review",
+      "sha256": "365183e4fb0600bf4ff068cfaa453919d77df16a4a4e3773b694c5b0fa280ea1"
+    },
+    {
+      "source": "statistics/tab_association_contingency_tables.csv",
+      "path": "statistics/tab_association_contingency_tables.csv",
+      "access": "aggregate_review",
+      "sha256": "165381d63ccaf9a8c72ffcc7400845b7d72f90a5064ff0839bd737422b650195"
+    },
+    {
+      "source": "tables/tab_1_1_cohorts.csv",
+      "path": "tables/tab_1_1_cohorts.csv",
+      "access": "aggregate_review",
+      "sha256": "2a2b9ec06dc55edcb6714bee58ab4ffd057700f0b0e8e38465e70c25f013eeb6"
+    },
+    {
+      "source": "tables/tab_2_1_input_validation.csv",
+      "path": "tables/tab_2_1_input_validation.csv",
+      "access": "aggregate_review",
+      "sha256": "94b2cd237ea86f6ebac7b55a60937af6df2df779f89a54fae9abbe2fe8c2bcf3"
+    },
+    {
+      "source": "tables/tab_3_1_association_tests.csv",
+      "path": "tables/tab_3_1_association_tests.csv",
+      "access": "aggregate_review",
+      "sha256": "539459de0023b2a7290424444c6102ab7d5b2ccc10a5625e1a01af3707f55401"
+    },
+    {
+      "source": "tables/tab_a_1_field_roles.csv",
+      "path": "tables/tab_a_1_field_roles.csv",
+      "access": "aggregate_review",
+      "sha256": "ce9369612e41a6da6f11b9bae6025f894b9d1853354fce2fde8c8f1f6a2b80a0"
+    },
+    {
+      "source": "tables/tab_a_2_injury_reconciliation.csv",
+      "path": "tables/tab_a_2_injury_reconciliation.csv",
+      "access": "aggregate_review",
+      "sha256": "7082fb31d0619b610807ca3904fffe077f592f21c9a8e10cb83a0eae33b36b21"
+    },
+    {
+      "source": "tables/tab_association_pooling_audit.csv",
+      "path": "tables/tab_association_pooling_audit.csv",
+      "access": "aggregate_review",
+      "sha256": "df0484a730cb970619c81fd10f3b31a1ee2cd5514968899f61862e0109a46546"
+    },
+    {
+      "source": "tables/tab_b_1_annual_severity.csv",
+      "path": "tables/tab_b_1_annual_severity.csv",
+      "access": "aggregate_review",
+      "sha256": "77bf38ee0af1cf1afe0b1922008e525ad0db33e90de16727aeffa7c9f1dd3397"
+    },
+    {
+      "source": "tables/tab_c_2b_time_band_severity.csv",
+      "path": "tables/tab_c_2b_time_band_severity.csv",
+      "access": "aggregate_review",
+      "sha256": "5c7e64b4e836e445675bf0c446273512f8d3ad40862ab0a83ec9fef474f9d324"
+    },
+    {
+      "source": "tables/tab_conditional_severity_collision_label.csv",
+      "path": "tables/tab_conditional_severity_collision_label.csv",
+      "access": "aggregate_review",
+      "sha256": "8e1672952e9d587cbc96c66f9ad9ecf0661a82f0274bb0b100eb122c7661d707"
+    },
+    {
+      "source": "tables/tab_conditional_severity_illumination_label.csv",
+      "path": "tables/tab_conditional_severity_illumination_label.csv",
+      "access": "aggregate_review",
+      "sha256": "64e00a5a793d4f7fd90d0ea2f52c5e274915ec2b14c0d9f7596d74e0a6f4534f"
+    },
+    {
+      "source": "tables/tab_conditional_severity_intersection_label.csv",
+      "path": "tables/tab_conditional_severity_intersection_label.csv",
+      "access": "aggregate_review",
+      "sha256": "d82b4d66f03e676b4b4f77ae2cba0429b12de0d7078d2648dd7893cec1e8ed17"
+    },
+    {
+      "source": "tables/tab_conditional_severity_road_surface_group.csv",
+      "path": "tables/tab_conditional_severity_road_surface_group.csv",
+      "access": "aggregate_review",
+      "sha256": "43d5be57ed9e1274d53d19a41783a86150f9b89ee68fd33550fc8a6254e35b91"
+    },
+    {
+      "source": "tables/tab_conditional_severity_time_period.csv",
+      "path": "tables/tab_conditional_severity_time_period.csv",
+      "access": "aggregate_review",
+      "sha256": "0f842dca205e8369a5b6843008cbd8c0204da3fcf8ad772b109474b570023145"
+    },
+    {
+      "source": "tables/tab_conditional_severity_weather_group.csv",
+      "path": "tables/tab_conditional_severity_weather_group.csv",
+      "access": "aggregate_review",
+      "sha256": "5651e3d26895a6da6f38e014fece703a588b9de1368a6adbc108e0903968ed6d"
+    },
+    {
+      "source": "tables/tab_count_variable_summary.csv",
+      "path": "tables/tab_count_variable_summary.csv",
+      "access": "aggregate_review",
+      "sha256": "a06c62c8391a6af3f90358594bffcec5c802bc993cf75a90eb25e7a892aae810"
+    },
+    {
+      "source": "tables/tab_dtype_summary.csv",
+      "path": "tables/tab_dtype_summary.csv",
+      "access": "aggregate_review",
+      "sha256": "ac4b31fbe456938e7bacb97486208333c05b49ba487af9ebea22a9f23f8d9be3"
+    },
+    {
+      "source": "tables/tab_e_1_roadway_field_coverage.csv",
+      "path": "tables/tab_e_1_roadway_field_coverage.csv",
+      "access": "aggregate_review",
+      "sha256": "099caf2f5cdf84c003085c07d3f3df7c66fd9d42888a8437c80d1735ba48e86d"
+    },
+    {
+      "source": "tables/tab_e_2_missingness_all_fields.csv",
+      "path": "tables/tab_e_2_missingness_all_fields.csv",
+      "access": "aggregate_review",
+      "sha256": "05d4fc1d7f77c3c69c588a918759023ba1b7a6d039be6d54f7707d3cbe77fce9"
+    },
+    {
+      "source": "tables/tab_field_applicability.csv",
+      "path": "tables/tab_field_applicability.csv",
+      "access": "aggregate_review",
+      "sha256": "6620bcadd8e9fab795cf55e1f3590f2122b368bcf4c7ef262bb47f18c43d9c24"
+    },
+    {
+      "source": "tables/tab_findings_ledger.csv",
+      "path": "tables/tab_findings_ledger.csv",
+      "access": "aggregate_review",
+      "sha256": "67bdd26756899b9e620a4d1b443306bc2e4b695d59b3691f5728594d1e9dff88"
+    },
+    {
+      "source": "tables/tab_flag_audit.csv",
+      "path": "tables/tab_flag_audit.csv",
+      "access": "aggregate_review",
+      "sha256": "ebf16b321e03a596f774c10d2f47d18ca2c5dd0dda3be5a6e6ba843bad4d775a"
+    },
+    {
+      "source": "tables/tab_illumination_coverage_by_year.csv",
+      "path": "tables/tab_illumination_coverage_by_year.csv",
+      "access": "aggregate_review",
+      "sha256": "f4f9704d19dd0e33c005938e26eac243512d865a575bb177fb7a55622c44449b"
+    },
+    {
+      "source": "tables/tab_injury_field_coverage_by_year.csv",
+      "path": "tables/tab_injury_field_coverage_by_year.csv",
+      "access": "aggregate_review",
+      "sha256": "40c6f9a8eae677e1d08bbd903d9fa7804c0a42bf449c897c0f96a2e0bf50e833"
+    },
+    {
+      "source": "tables/tab_injury_reconciliation_summary.csv",
+      "path": "tables/tab_injury_reconciliation_summary.csv",
+      "access": "aggregate_review",
+      "sha256": "2d6ce4665213ae4ee7a561aeb9bb14e11373dd5a7591bfd74d637fd78ab5aca8"
+    },
+    {
+      "source": "tables/tab_iqr_outliers.csv",
+      "path": "tables/tab_iqr_outliers.csv",
+      "access": "aggregate_review",
+      "sha256": "6cfd19c261884b822f2c636f46562748152b2774d9d1546a905ba56b27856b02"
+    },
+    {
+      "source": "tables/tab_network_field_coverage.csv",
+      "path": "tables/tab_network_field_coverage.csv",
+      "access": "aggregate_review",
+      "sha256": "62f483abcf94f599fac45853be94607fcaac057c564ec9316f1c664fd7089bd7"
+    },
+    {
+      "source": "tables/tab_outcome_coverage_by_collision.csv",
+      "path": "tables/tab_outcome_coverage_by_collision.csv",
+      "access": "aggregate_review",
+      "sha256": "04d356f426399b81da9c357bb095e71864b1e587e675919df30d6aa8931e863d"
+    },
+    {
+      "source": "tables/tab_pedestrian_definitions.csv",
+      "path": "tables/tab_pedestrian_definitions.csv",
+      "access": "aggregate_review",
+      "sha256": "c5eacb156d49d0f8ae2fddd61965a1f3b095685ee39282b9e98e85d9676f8b94"
+    },
+    {
+      "source": "tables/tab_records_by_year.csv",
+      "path": "tables/tab_records_by_year.csv",
+      "access": "aggregate_review",
+      "sha256": "72c645fd3e0d624577b1f500f27a3a09c4abfb438d48949c5f94981d9e01ceac"
+    },
+    {
+      "source": "tables/tab_road_user_coverage.csv",
+      "path": "tables/tab_road_user_coverage.csv",
+      "access": "aggregate_review",
+      "sha256": "ef18a4f0ed7af884bd5c37f0889bb38cfe8ebceb4ed489fd5e2f338bd8267d9f"
+    },
+    {
+      "source": "tables/tab_rows_by_fields_missing.csv",
+      "path": "tables/tab_rows_by_fields_missing.csv",
+      "access": "aggregate_review",
+      "sha256": "79e06000c322f739384163701af36454f64ce3a02f5afae5613c0293f5da5c14"
+    },
+    {
+      "source": "tables/tab_severity_code_composition.csv",
+      "path": "tables/tab_severity_code_composition.csv",
+      "access": "aggregate_review",
+      "sha256": "a38f2ab12f969ff745716dbca98e0ffe4846888930f4326d6f9c1d566bf1bf2d"
+    },
+    {
+      "source": "tables/tab_speed_2018_by_collision.csv",
+      "path": "tables/tab_speed_2018_by_collision.csv",
+      "access": "aggregate_review",
+      "sha256": "6cd96478cbf624369c6befb8f21540c2417c4c1a1d63df9a28dd613d9200d5e3"
+    },
+    {
+      "source": "tables/tab_speed_2018_by_outcome.csv",
+      "path": "tables/tab_speed_2018_by_outcome.csv",
+      "access": "aggregate_review",
+      "sha256": "1ca755c87c1218adfabf2109728555a82305c3fa474d2800a2745ee16f4c8e0b"
+    },
+    {
+      "source": "tables/tab_speed_2018_by_route_key.csv",
+      "path": "tables/tab_speed_2018_by_route_key.csv",
+      "access": "aggregate_review",
+      "sha256": "55609a6a78eabffd96e800808e0b7bccdd90f74fe3a4b200649ef64918b90c4b"
+    },
+    {
+      "source": "tables/tab_target_conflict_sensitivity.csv",
+      "path": "tables/tab_target_conflict_sensitivity.csv",
+      "access": "aggregate_review",
+      "sha256": "c928d7dee709523958cfe13d483a174d3ec552d6b5ebb3512c2f4f6488dc5ece"
+    },
+    {
+      "source": "tables/tab_target_conflicts_by_type.csv",
+      "path": "tables/tab_target_conflicts_by_type.csv",
+      "access": "aggregate_review",
+      "sha256": "e9ad41e32f4cf48727283b1cac06efca8d217baed95925974c2d8fa526870e2e"
+    },
+    {
+      "source": "tables/tab_target_conflicts_by_year.csv",
+      "path": "tables/tab_target_conflicts_by_year.csv",
+      "access": "aggregate_review",
+      "sha256": "4530a9c693e27d5c3e3c1829386382486395def9031100707f5a96c140e21acb"
+    },
+    {
+      "source": "tables/tab_target_flag_agreement.csv",
+      "path": "tables/tab_target_flag_agreement.csv",
+      "access": "aggregate_review",
+      "sha256": "9179ce2f238d662a482775dfd69093e9a3948c4a9e4df6a8138af3c0862cd73f"
+    },
+    {
+      "source": "tables/tab_time_band_counts.csv",
+      "path": "tables/tab_time_band_counts.csv",
+      "access": "aggregate_review",
+      "sha256": "3d2120ce19c79958a5635f8aa1f93b0c5796d86b4a8a968ef323622316fb475d"
+    },
+    {
+      "source": "tables/tab_time_status_by_year.csv",
+      "path": "tables/tab_time_status_by_year.csv",
+      "access": "aggregate_review",
+      "sha256": "69bcbc08df6f999dc6416eccf515f1d6f52e24c77768e8dcab5d464a15794b8e"
+    },
+    {
+      "source": "tables/tab_two_am_comparison.csv",
+      "path": "tables/tab_two_am_comparison.csv",
+      "access": "aggregate_review",
+      "sha256": "5d9905bfe2527d7841993aaf2ae9226d976b7eea0b95a52e202d57dddccd7048"
+    },
+    {
+      "source": "tables/tab_unknown_outcome_bounds.csv",
+      "path": "tables/tab_unknown_outcome_bounds.csv",
+      "access": "aggregate_review",
+      "sha256": "d4a09489ca6e4257cec39e185dc155df66145cc88b8eb67a342b45680afd7a5a"
+    },
+    {
+      "source": "tables/tab_urban_rural_code_audit.csv",
+      "path": "tables/tab_urban_rural_code_audit.csv",
+      "access": "aggregate_review",
+      "sha256": "8141d10549b1d977ecd102c4f1b8c6771418452b27095298a6ffd539f4e0a965"
+    },
+    {
+      "source": "tables/tab_variable_roles.csv",
+      "path": "tables/tab_variable_roles.csv",
+      "access": "aggregate_review",
+      "sha256": "da21344714aee9a03a5bca6f2302454479c515b953270d69bcf7024074167de0"
+    },
+    {
+      "source": "tables/tab_weather_severity_counts.csv",
+      "path": "tables/tab_weather_severity_counts.csv",
+      "access": "aggregate_review",
+      "sha256": "a7b902689d773bd25759099cf947f0c6d72d99d64c6d4ef3f9201d4900c88eaf"
+    },
+    {
+      "source": "tables/tab_weather_severity_row_percent.csv",
+      "path": "tables/tab_weather_severity_row_percent.csv",
+      "access": "aggregate_review",
+      "sha256": "f2cb62cc5c03552a4f2356a5dbc43364d4e0a574e2c7ca1d9886c1f471436360"
+    },
+    {
+      "source": "Final_B8_Submission.pdf",
+      "path": "resources/Final_B8_Submission.pdf",
+      "access": "public_candidate_reference",
+      "sha256": "368f9867b90ed6ef428fc5a76b5ddf67a4c569458efd866d5b7a9685d0d4755b",
+      "reason": "Exact final report requested for the public reader and download."
+    },
+    {
+      "source": "EDA_IT462_Submission_IPYNB.ipynb",
+      "path": "resources/EDA_IT462_Submission_IPYNB.ipynb",
+      "access": "internal_review_only",
+      "sha256": "7b00c6442016700b288364e1ec5309f3eb85bcaaa73ca25eb591db8728b7df6e",
+      "reason": "Saved cell 8 displays individual crash rows and crash IDs. Exact notebook cannot be published."
+    }
+  ]
+}

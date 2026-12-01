@@ -1,0 +1,7 @@
+group,version,known_n,serious_fatal,share_percent,ci_lower_95_percent,ci_upper_95_percent,disputed_known_removed
+All collision categories,primary (all known outcomes),77476,3233,4.172905157726263,4.034354240440279,4.316000299532949,0
+All collision categories,excluding disputed known outcomes,77472,3230,4.169248244527055,4.030753005555393,4.312288305272189,4
+Hit pedestrian,primary (all known outcomes),1846,496,26.868905742145177,24.89634415766572,28.937537339160514,0
+Hit pedestrian,excluding disputed known outcomes,1845,495,26.829268292682926,24.85720997233773,28.897613302483677,1
+Angle,primary (all known outcomes),20940,697,3.328557784145177,3.094028448336003,3.580207801824209,0
+Angle,excluding disputed known outcomes,20938,696,3.3240997229916895,3.0897174269005228,3.5756059715476414,2

@@ -1,0 +1,4 @@
+TARGET_CONFLICT_TYPE,records
+"fatality counted, severity known non-serious (binary outcome contradicted)",1
+"fatality counted, severity suspected serious (binary outcome unchanged)",3
+"fatality counted, severity unknown",1
