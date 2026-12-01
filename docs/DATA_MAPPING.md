@@ -15,8 +15,8 @@ aggregate columns. Score cutoffs and bin edges are excluded.
 The 0.01° grids contain aggregate counts and grid geometry for candidate coordinates among supplied
 Allegheny County crash records. County membership was not independently polygon-verified. The 0.001°
 rounded grids, record-level review files, models, third-party codebook PDFs and notebook figure renders
-are excluded. The final PDF is a byte copy. The notebook contains saved crash records and reference
-numbers in cell 8 and is classified internal_review_only.
+are excluded. The final PDF and executed submission notebook (`EDA_IT462_Submission_IPYNB.ipynb`, built
+from public WPRDC crash records) are published as byte copies.
 
 ## Figures
 

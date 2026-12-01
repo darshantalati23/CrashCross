@@ -1,5 +1,14 @@
 # Validation record
 
+## Downloadable notebook & HeroArt update (2026-12-01)
+
+- `python scripts/verify_site_data.py`: 750 checks passed, 0 failed (100 published files in
+  `web/public/data/site_manifest.json`, including `resources/EDA_IT462_Submission_IPYNB.ipynb`
+  matching root SHA-256 `7b00c6442016700b288364e1ec5309f3eb85bcaaa73ca25eb591db8728b7df6e`).
+- `api/.venv/Scripts/python -m pytest api/tests -q`: 69 passed (ran outside the sandbox).
+- `cd web; npm run build`: succeeded; `web/dist/data/resources/EDA_IT462_Submission_IPYNB.ipynb`
+  verified in Vite build output alongside `web/vercel.json` static `/data/` pass-through.
+
 ## Final v7 submission candidate (2026-12-01)
 
 - Data gate and verifier: 745 checks passed including all published SHA-256 checks, final report

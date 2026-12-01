@@ -71,8 +71,13 @@ export function ResourcesPage() {
           </div>
         </Card>
         <Card icon={FileCode2} title="Submission notebook">
-          <p>The notebook download is pending publication clearance. The saved preview in cell 8 contains individual crash records and crash reference numbers.</p>
+          <p>The executed Jupyter notebook for this project, exactly as submitted. The data comes from the public WPRDC Allegheny County Crash Data release.</p>
           <p>Run details and evidence are documented in <Link className="link" to="/appendices#sec-G">Appendix G</Link>.</p>
+          <div className="mt-auto flex flex-wrap gap-2 pt-2">
+            <a className="btn-primary" href={DATA_BASE + '/resources/EDA_IT462_Submission_IPYNB.ipynb'} download>
+              <Download aria-hidden className="h-4 w-4" /> Download .ipynb
+            </a>
+          </div>
         </Card>
         <Card icon={Database} title="Supporting datasets"><SupportingData /></Card>
         <Card icon={Library} title="Sources">
