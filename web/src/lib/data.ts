@@ -113,18 +113,6 @@ export function useJson<T>(path: string): Loaded<T> {
   return useLoader(path, () => loadJson<T>(path));
 }
 
-// ---------- formatting -------------------------------------------------------------
-export const fmtInt = (v: Cell) =>
-  v === null || v === undefined || v === '' ? '–' : Math.round(Number(v)).toLocaleString('en-US');
-export const fmtFixed = (v: Cell, d: number) =>
-  v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? '–' : Number(v).toFixed(d);
-export const fmtPct = (v: Cell, d = 2) => (v === null ? '–' : `${fmtFixed(v, d)}%`);
-export function fmtQ(q: Cell): string {
-  if (q === null) return '–';
-  const n = Number(q);
-  return n < 0.001 ? '< 0.001' : n.toFixed(3);
-}
-
 export function toCsv(rows: Row[], columns?: string[]): string {
   const cols = columns ?? Object.keys(rows[0] ?? {});
   const esc = (v: Cell) => {

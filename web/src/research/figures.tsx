@@ -1,610 +1,470 @@
-import { ReactNode, useState } from 'react';
-import type { Data } from 'plotly.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Data, Layout, LayoutAxis, PlotRelayoutEvent } from 'plotly.js';
 import { FigureFrame } from '../components/FigureFrame';
-import { Plot, PALETTE, useWidth } from '../components/Plot';
-import { DataTable, ErrorNote, Segmented, Spinner } from '../components/ui';
-import { Row, fmtFixed, fmtInt, fmtQ, useCsvs } from '../lib/data';
+import { Plot } from '../components/Plot';
+import { ErrorNote, Spinner } from '../components/ui';
+import { type Cell, type Row, useCsvs, useJson } from '../lib/data';
 
-// ---------------------------------------------------------------------------------
-// helpers
-// ---------------------------------------------------------------------------------
+const blue = '#4c72b0', red = '#c44e52', orange = '#dd8452', grey = '#999999';
+const colours = [blue, orange, '#55a868', red, '#8172b3', '#937860'];
+type Axis = Partial<LayoutAxis>;
+type Panel = { title: string; data: Data[]; layout: Partial<Layout>; height: number; wide: boolean };
+type Grid = { lon_edges: number[]; lat_edges: number[] };
+type Options = { kind?: 'bar' | 'line' | 'dot' | 'step'; horizontal?: boolean; colour?: string | string[]; name?: string; ci?: [string, string]; fields?: string[] };
+const n = (row: Row, key: string) => Number(row[key]);
+const values = (rows: Row[], key: string) => rows.map((r) => r[key] == null ? null : n(r, key));
+const groups = (rows: Row[], key: string) => [...new Set(rows.map((r) => r[key]))];
+const where = (rows: Row[], key: string, value: Cell) => rows.filter((r) => r[key] === value);
+const order = (rows: Row[], key: string) => [...rows].sort((a, b) => n(a, key) - n(b, key));
+const axis = (title: string, options: Axis = {}): Axis => ({ title: { text: title }, ...options });
+function category(rows: Row[], key: string, reverse = false): Axis {
+  const labels = groups(rows, key).map(String);
+  return { type: 'category', categoryorder: 'array', categoryarray: reverse ? labels.reverse() : labels };
+}
+const pct: Axis = { ticksuffix: '%' };
+const count: Axis = { tickformat: ',d' };
+const ci: [string, string] = ['ci_lower_95_percent', 'ci_upper_95_percent'];
+const oddsCI: [string, string] = ['ci_lower_95', 'ci_upper_95'];
+const escape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/** Matplotlib magma_r (as in the notebook): 0% missing = pale, 100% = near-black. */
-const MAGMA_R: [number, string][] = [
-  [0, '#fcfdbf'], [0.125, '#fec287'], [0.25, '#fb8761'], [0.375, '#e55064'], [0.5, '#b5367a'],
-  [0.625, '#812581'], [0.75, '#4f127b'], [0.875, '#1c1044'], [1, '#000004'],
+const hoverNames: Record<string, string> = {
+  crashes: 'Known outcomes', population_known_n: 'Population with known outcome', pairwise_n: 'Reports with both values',
+  severe_percent: 'Serious/fatal share (%)', fdr_bh_q: 'BH-adjusted q', serious_or_fatal: 'Serious/fatal outcomes',
+  positives: 'Serious/fatal outcomes', known_n: 'Known outcomes', known: 'Known outcomes', records: 'Reports',
+  ci_lower_95_percent: '95% interval lower (%)', ci_upper_95_percent: '95% interval upper (%)',
+};
+function hover(rows: Row[], keys: string[]) {
+  return rows.map((row) => [...new Set(keys)].filter((key) => row[key] !== undefined).map((key) =>
+    '<b>' + escape(hoverNames[key] ?? key.replaceAll('_', ' ')) + ':</b> ' + escape(String(row[key] ?? 'Unavailable')),
+  ).join('<br>'));
+}
+function series(rows: Row[], key: string, metric: string, opt: Options = {}): Data {
+  const { kind = 'line', horizontal, colour = blue, name, fields = [] } = opt;
+  const categories = rows.map((r) => r[key]);
+  const amounts = values(rows, metric);
+  const error = opt.ci ? {
+    [horizontal ? 'error_x' : 'error_y']: {
+      type: 'data', symmetric: false, width: 3, thickness: 1.25,
+      array: rows.map((r) => n(r, opt.ci![1]) - n(r, metric)),
+      arrayminus: rows.map((r) => n(r, metric) - n(r, opt.ci![0])),
+    },
+  } : {};
+  const common = {
+    x: horizontal ? amounts : categories, y: horizontal ? categories : amounts, ...error,
+    name, showlegend: !!name, customdata: hover(rows, [key, metric, ...fields, ...(opt.ci ?? [])]),
+    hovertemplate: '%{customdata}<extra></extra>',
+  };
+  if (kind === 'bar') return { ...common, type: 'bar', orientation: horizontal ? 'h' : 'v', marker: { color: colour } } as Data;
+  return {
+    ...common, type: 'scatter', mode: kind === 'dot' ? 'markers' : kind === 'step' ? 'lines' : 'lines+markers',
+    marker: { color: colour, size: 6 }, line: { color: Array.isArray(colour) ? colour[0] : colour, shape: kind === 'step' ? 'hv' : 'linear' },
+  } as Data;
+}
+function grouped(rows: Row[], group: string, key: string, metric: string, opt: Options = {}, selected = groups(rows, group)): Data[] {
+  return selected.map((name, i) => series(where(rows, group, name), key, metric, { name: String(name), colour: colours[i % colours.length], ...opt }));
+}
+function band(rows: Row[], key: string, metric: string, bounds: [string, string], opt: Options = {}): Data[] {
+  const base = { x: values(rows, key), type: 'scatter' as const, mode: 'lines' as const, showlegend: false, hoverinfo: 'skip' as const };
+  return [
+    { ...base, y: values(rows, bounds[0]), line: { width: 0 } },
+    { ...base, y: values(rows, bounds[1]), line: { width: 0 }, fill: 'tonexty', fillcolor: (opt.colour ?? blue) + '33' },
+    series(rows, key, metric, { ...opt, fields: [...(opt.fields ?? []), ...bounds] }),
+  ];
+}
+function chart(title: string, data: Data[], x: Axis, y: Axis, extra: Partial<Layout> = {}, height = 355, wide = false): Panel {
+  return { title, data, layout: { xaxis: x, yaxis: y, ...extra }, height, wide };
+}
+function horizontal(title: string, rows: Row[], key: string, metric: string, unit: string, opt: Options = {}, scale: Axis = {}): Panel {
+  return chart(title, [series(rows, key, metric, { kind: 'bar', horizontal: true, ...opt })],
+    axis(unit, { rangemode: 'tozero', ...scale }), category(rows, key, true), {}, Math.max(275, 130 + rows.length * 21), true);
+}
+function simple(title: string, rows: Row[], key: string, metric: string, x: Axis, y: Axis, opt: Options = {}): Panel {
+  return chart(title, [series(rows, key, metric, opt)], x, y);
+}
+function line(x: number[], y: number[], name?: string, colour = '#333333', dash: 'dash' | 'dot' = 'dash'): Data {
+  return { type: 'scatter', mode: 'lines', x, y, name, showlegend: !!name, hoverinfo: 'skip', line: { color: colour, dash, width: 1 } };
+}
+function vertical(x: number, color = '#333333'): Partial<Plotly.Shape> {
+  return { type: 'line', xref: 'x', yref: 'paper', x0: x, x1: x, y0: 0, y1: 1, line: { color, dash: 'dash', width: 1 } };
+}
+const diverging = [[0, '#3b4cc0'], [0.5, '#dddcdc'], [1, '#b40426']];
+const magma = [[0, '#fcfdbf'], [0.25, '#fc8961'], [0.5, '#b73779'], [0.75, '#51127c'], [1, '#000004']];
+function heat(title: string, xs: Cell[], ys: Cell[], grid: Row[][], metric: string, range: [number, number], fields: string[], annotate = true) {
+  const z = grid.map((r) => values(r, metric));
+  return chart(title, [{
+    type: 'heatmap', x: xs.map(String), y: ys.map(String), z, zmin: range[0], zmax: range[1], colorscale: annotate ? diverging : magma,
+    text: annotate ? z.map((row) => row.map((v) => v?.toFixed(2) ?? '')) : undefined, texttemplate: annotate ? '%{text}' : undefined,
+    customdata: grid.map((row) => hover(row, [metric, ...fields])), hoverongaps: false,
+    hovertemplate: '%{x} · %{y}<br>%{customdata}<extra></extra>', colorbar: { thickness: 12 },
+  } as Data], { type: 'category', tickangle: -45 }, { type: 'category', autorange: 'reversed' }, {}, 425, true);
+}
+function matrix(title: string, rows: Row[], x: string, y: string, value: string, range: [number, number], fields: string[], annotate = true) {
+  const xs = groups(rows, x), ys = groups(rows, y);
+  const cells = ys.map((yy) => xs.map((xx) => rows.find((r) => r[x] === xx && r[y] === yy) ?? {}));
+  return heat(title, xs, ys, cells, value, range, fields, annotate);
+}
+function mapPanel(title: string, rows: Row[], metric: string, grid: Grid, logarithmic: boolean, colorscale: string | (number | string)[][], colourTitle: string) {
+  const lon = grid.lon_edges, lat = grid.lat_edges;
+  const cells = new Map(rows.map((r) => [String(r.ix) + ':' + String(r.iy), r]));
+  const indexed = lat.slice(1).map((_, iy) => lon.slice(1).map((_, ix) => cells.get(String(ix) + ':' + String(iy)) ?? {}));
+  const max = Math.max(...rows.map((r) => n(r, metric)));
+  const ticks = [1, 10, 100, 1000, 10000].filter((tick) => tick <= max);
+  return chart(title, [{
+    type: 'heatmap', x: lon, y: lat,
+    z: indexed.map((row) => row.map((r) => n(r, metric) > 0 ? (logarithmic ? Math.log10(n(r, metric)) : n(r, metric)) : null)),
+    zmin: logarithmic ? 0 : 1, zmax: logarithmic ? Math.log10(max) : max, colorscale, hoverongaps: false,
+    customdata: indexed.map((row) => hover(row, [metric, 'reports', 'known_outcomes', 'lon_min', 'lon_max', 'lat_min', 'lat_max'])),
+    hovertemplate: '%{customdata}<extra>0.01° cell</extra>',
+    colorbar: { thickness: 12, title: { text: colourTitle }, ...(logarithmic ? {
+      tickmode: 'array', tickvals: ticks.map(Math.log10), ticktext: ticks.map(String),
+    } : {}) },
+  } as Data], axis('Longitude', { type: 'linear', range: [lon[0], lon[lon.length - 1]], tickformat: '.2f', constrain: 'domain' }),
+  axis('Latitude', { type: 'linear', range: [lat[0], lat[lat.length - 1]], tickformat: '.2f', scaleanchor: 'x',
+    scaleratio: 1 / Math.cos(40.45 * Math.PI / 180), constrain: 'domain' }), {}, 500);
+}
+
+const fig = (name: string) => 'figure_data/' + name + '.csv';
+const tab = (name: string) => 'tables/' + name + '.csv';
+const model = (name: string) => 'model_metrics/' + name + '.csv';
+const forestAxis: Axis = { type: 'log', tickmode: 'array', tickvals: [0.25, 0.5, 1, 2, 5, 10], ticktext: ['0.25', '0.5', '1', '2', '5', '10'] };
+const forestTitle = 'Adjusted odds ratio (log scale), HC0 95% CI';
+type Definition = { id: string; paths: Record<string, string>; render: (rows: Record<string, Row[]>, grid?: Grid) => Panel[]; grid?: boolean };
+const figures: Record<string, Definition> = {};
+function define(id: string, paths: Record<string, string>, render: Definition['render'], grid = false) {
+  figures[id] = { id, paths, render, grid };
+}
+
+define('fig_2_1_missingness_top20', { a: fig('fig_2_1_data') }, ({ a }) => [
+  horizontal('Fields with the highest percentage of missing values', order(a, 'display_order').reverse(), 'field', 'missing_percent',
+    'Missing records (%)', { fields: ['missing_count', 'records'] }, { ...pct, range: [0, 105] }),
+]);
+define('fig_2_2_availability_by_year', { a: fig('fig_2_2_data') }, ({ a }) => {
+  const panel = matrix('Missing values by year (%) for selected fields', a, 'CRASH_YEAR', 'field', 'missing_percent', [0, 100], ['missing_records', 'year_records'], false);
+  panel.layout.xaxis = { ...panel.layout.xaxis, title: { text: 'Crash year' } };
+  panel.layout.yaxis = { ...panel.layout.yaxis, title: { text: 'Field' } };
+  const annotations = [[2018, 'SPEED_LIMIT', '2018 speed-limit gap'], [2024, 'HOUR_OF_DAY', '2024 hour gap'],
+    [2024, 'ILLUMINATION', '2024 illumination gap']] as const;
+  panel.layout.annotations = annotations.map(([year, field, label]) => ({
+    x: String(year), y: field, text: label + ': ' + n(where(where(a, 'CRASH_YEAR', year), 'field', field)[0], 'missing_percent').toFixed(1) + '%',
+    showarrow: true, ax: -85, ay: field === 'HOUR_OF_DAY' ? -18 : 16, bgcolor: '#ffffff',
+  }));
+  return [panel];
+});
+define('fig_n01_co_missingness', { a: fig('fig_n01_data') }, ({ a }) => {
+  const keys = groups(a, 'field');
+  return [heat('Co-missingness correlation between selected source fields', keys, keys,
+    a.map((r) => keys.map((key) => ({ correlation: r[String(key)] }))), 'correlation', [-1, 1], [])];
+});
+define('fig_n02_speed_limit_anomaly', { a: fig('fig_n02a_data'), b: fig('fig_n02b_data'), c: fig('fig_n02c_data'), d: fig('fig_n02d_data') },
+  ({ a, b, c, d }) => {
+    const statuses = ['valid 5–85 mph', 'raw blank', 'zero (invalid)', 'other invalid'];
+    const agencies = order(c, 'blank_percent').reverse().map((r) => ({
+      ...r, agency: (typeof r.POLICE_AGCY === 'number' ? String(r.POLICE_AGCY).padStart(5, '0') : r.POLICE_AGCY) + ' (n=' + r.reports + ')',
+    }));
+    return [
+      chart('(a) Posted speed-limit status by year', grouped(a, 'SPEED_STATUS', 'CRASH_YEAR', 'percent_of_year',
+        { kind: 'bar', fields: ['records', 'year_records'] }, statuses), axis('Crash year', { tickformat: 'd' }), axis('% of reports', pct), { barmode: 'stack' }),
+      chart('(b) 2018: blank speed limit by month', band(b, 'CRASH_MONTH', 'blank_percent', ci, { fields: ['blank', 'reports'] }),
+        axis('Month', { dtick: 1 }), axis('% blank', pct)),
+      horizontal('(c) 2018: blank share by police agency (Wilson 95% CI)', agencies, 'agency', 'blank_percent', '% blank',
+        { kind: 'dot', ci, fields: ['blank', 'reports', 'groups_pooled'] }, pct),
+      chart('(d) Blank speed limit by state-route key, 2016–2024 (year-groups with ≥100 reports)',
+        grouped(d.filter((r) => n(r, 'reports') >= 100), 'KEY', 'YEAR', 'blank_percent', { fields: ['blank', 'reports'] }),
+        axis('Crash year', { tickformat: 'd' }), axis('% blank', pct)),
+    ];
+  });
+define('fig_3_1_modern_severity', { a: fig('fig_3_1a_data'), b: fig('fig_3_1b_data') }, ({ a, b }) => [
+  horizontal('(a) Modern severity, 2016–2024 (n=103,890)', a, 'label', 'crash_records', 'Number of reported crashes',
+    { colour: a.map((r) => r.binary_outcome === 'other known' ? blue : r.binary_outcome === 'unknown' ? grey : red),
+      fields: ['severity_code', 'percent_of_reports', 'binary_outcome'] }, count),
+  simple('(b) 2004–2015 raw codes (pre-standard definitions)', b, 'archival_code', 'crash_records',
+    axis('Archival MAX_SEVERITY_LEVEL code', category(b, 'archival_code')), axis('Reported crashes', count),
+    { kind: 'bar', colour: grey, fields: ['percent_of_reports'] }),
+]);
+define('fig_3_2_time_counts', {
+  a: fig('fig_3_2a_data'), b: fig('fig_3_2b_data'), c: fig('fig_3_2c_data'), d: fig('fig_3_2d_data'),
+}, ({ a, b, c, d }) => [
+  simple('Crash records by year', a, 'CRASH_YEAR', 'records', axis('Year', { tickformat: 'd' }), axis('Records', count)),
+  simple('Crash records by month', b, 'CRASH_MONTH', 'records', axis('Month', { dtick: 1 }), axis('Records', count), { kind: 'bar' }),
+  simple('Crash records by day-of-week code', c, 'DAY_OF_WEEK_CODE', 'records', axis('Recorded day code', category(c, 'DAY_OF_WEEK_CODE')), axis('Records', count), { kind: 'bar' }),
+  simple('Crash records by hour (valid hours n=235,041)', d, 'HOUR', 'records', axis('Hour of day', { dtick: 3 }), axis('Records', count),
+    { kind: 'bar', fields: ['valid_hour_denominator'] }),
+]);
+define('fig_3_3_severity_trend', { a: tab('tab_b_1_annual_severity') }, ({ a }) => [
+  chart('(a) Archival series: fatal-coded reports as % of all reports',
+    band(a, 'CRASH_YEAR', 'fatal_percent_of_all_reports', ['fatal_ci_lower_95_percent', 'fatal_ci_upper_95_percent'],
+      { fields: ['crash_records', 'fatal_code_records'] }), axis('Crash year', { tickformat: 'd' }), axis('Percent', pct),
+    { shapes: [vertical(2015.5, red)], annotations: [{ x: 2015.5, y: 1, yref: 'paper', text: 'Severity standard changed (2016)', showarrow: false }] }),
+  chart('(b) Serious/fatal share of known outcomes, 2016–2024',
+    band(a.filter((r) => r.modern_known_records !== null), 'CRASH_YEAR', 'modern_serious_fatal_percent_of_known',
+      ['modern_ci_lower_95_percent', 'modern_ci_upper_95_percent'], { colour: orange, fields: ['modern_known_records', 'modern_serious_fatal_records'] }),
+    axis('Crash year', { tickformat: 'd' }), axis('Percent', pct)),
+]);
+define('fig_n03_two_am_investigation', {
+  a: fig('fig_n03a_data'), b: fig('fig_n03b_data'), c: fig('fig_n03c_data'), d: fig('fig_n03d_data'),
+}, ({ a, b, c, d }) => {
+  const all = where(a, 'subset', 'all years');
+  const dayGroups = ['day codes 1 and 7 (weekend)', 'day codes 2–6 (weekday)'].map((name, i) => {
+    const days = b.filter((r) => [1, 7].includes(n(r, 'DAY_OF_WEEK')) === (i === 0));
+    const rows = groups(days, 'HOUR').map((hour) => ({ hour, reports: where(days, 'HOUR', hour).reduce((sum, r) => sum + n(r, 'reports'), 0) }));
+    return series(rows, 'hour', 'reports', { name, colour: colours[i] });
+  });
+  return [
+    chart('(a) Reports by hour (bars) and alcohol-flag share (line)', [
+      series(all, 'HOUR', 'reports', { kind: 'bar', colour: all.map((r) => r.HOUR === 2 ? red : blue), fields: ['percent_of_valid_hour_reports'] }),
+      { ...series(all, 'HOUR', 'alcohol_flag_percent', { colour: '#111111', fields: ['alcohol_flag_set', 'alcohol_flag_nonmissing'] }), yaxis: 'y2' } as Data,
+    ], axis('Hour', { dtick: 3 }), axis('Reports', count), {
+      margin: { r: 65 }, yaxis2: axis('Recorded alcohol flag (% of non-missing)', { overlaying: 'y', side: 'right', ...pct, showgrid: false }),
+    }, 355, true),
+    chart('(b) Early-morning reports: weekend vs weekday day codes', dayGroups, axis('Hour', { dtick: 1 }), axis('Reports', count)),
+    chart('(c) Recorded minute within hours 01–03 (valid HHMM)', [1, 2, 3].map((i) => ({
+      ...series(c, 'MINUTE', 'hour_0' + i + '_reports', { name: '0' + i + ':mm', colour: colours[i - 1] }), mode: 'lines',
+    } as Data)), axis('Minute'), axis('Reports', count)),
+    chart('(d) 02:00 bin relative to mean of 01:00 and 03:00 bins', [
+      series(d, 'YEAR', 'ratio_02_to_mean_01_03', { fields: ['valid_hour_reports', 'hour_01_reports', 'hour_02_reports', 'hour_03_reports'] }),
+      line([2004, 2024], [1, 1]),
+    ], axis('Year', { tickformat: 'd' }), axis('Ratio'), {
+      annotations: [{ x: 2024, y: n(d[d.length - 1], 'ratio_02_to_mean_01_03'), text: '2024: only 387 valid hours', showarrow: true, ax: -75, ay: 25 }],
+    }),
+  ];
+});
+define('fig_n04_environment_counts', { a: fig('fig_n04_data') }, ({ a }) => [
+  ['ILLUMINATION_LABEL', 'Recorded lighting'], ['WEATHER_GROUP', 'Grouped weather (provisional)'],
+  ['ROAD_SURFACE_GROUP', 'Grouped road surface (provisional)'],
+].map(([field, title]) => horizontal(title, order(where(a, 'field', field).filter((r) => r.shown_in_chart === 'True'), 'rank'),
+  'category', 'records', 'Crash records', { fields: ['percent_of_reports'] }, count)));
+define('fig_3_4_collision_road_context', { a: fig('fig_3_4_data') }, ({ a }) => {
+  const shown = a.filter((r) => r.shown_in_chart === 'True').map((r) => ({ ...r, category: String(r.category) }));
+  return groups(shown, 'panel_title').map((name) => horizontal(String(name), order(where(shown, 'panel_title', name), 'rank'),
+    'category', 'records', 'Crash records', {}, count));
+});
+define('fig_3_5_people_vehicles_injuries', { a: fig('fig_3_5_data') }, ({ a }) => groups(a, 'variable').map((name) => {
+  const rows = order(where(a, 'variable', name), 'display_order').map((r) => ({ ...r, display_bin: String(r.display_bin) }));
+  return simple(String(name), rows, 'display_bin', 'records', axis('Recorded count', category(rows, 'display_bin')), axis('Crash records', count),
+    { kind: 'bar', fields: ['non_missing_records', 'bin_rule'] });
+}));
+define('fig_n05_crash_factor_flags', { a: fig('fig_n05a_data'), b: fig('fig_n05b_data') }, ({ a, b }) => [
+  horizontal('(a) Severity by recorded flag, 2016–2023 (Wilson 95% CI)', [...a].reverse().map((r) => ({
+    ...r, label: String(r.flag) + ': ' + r.status + ' (n=' + Number(r.known_n).toLocaleString('en-US') + ')',
+  })), 'label', 'share_percent', 'Serious/fatal share of known outcomes (%)',
+  { kind: 'dot', ci, fields: ['known_n', 'serious_fatal'] }, pct),
+  chart('(b) How often each flag is recorded, by year', grouped(b, 'flag', 'CRASH_YEAR', 'percent_flag_set', { fields: ['nonmissing'] }),
+    axis('Crash year', { tickformat: 'd' }), axis('% of reports with flag = 1', pct)),
+]);
+define('fig_n06_outlier_boxplots', { a: fig('fig_n06a_data'), b: fig('fig_n06b_data') }, ({ a, b }) => a.map((r) => {
+  const name = String(r.variable);
+  const rows = where(b, 'variable', name);
+  return chart(name, [
+    { type: 'box', name, q1: [r.q1], median: [r.median], q3: [r.q3], lowerfence: [r.whisker_low], upperfence: [r.whisker_high],
+      boxpoints: false, showlegend: false, marker: { color: blue } } as Data,
+    { type: 'scatter', mode: 'markers', x: rows.map(() => name), y: values(rows, 'flier_value'), showlegend: false,
+      marker: { color: '#333333', size: 5, symbol: 'diamond-open' }, customdata: hover(rows, ['flier_value', 'records']),
+      hovertemplate: '%{customdata}<extra></extra>' },
+  ], { type: 'category', showticklabels: false }, axis('Recorded value', count));
+}));
+define('fig_3_6_correlations', { a: fig('fig_3_6_data') }, ({ a }) => ['pearson', 'spearman'].map((key) =>
+  matrix((key === 'pearson' ? 'Pearson' : 'Spearman') + ' correlation', a, 'variable_x', 'variable_y', key, [-1, 1], ['pairwise_n'])));
+define('fig_3_7_conditional_severity', { a: fig('fig_3_7_data') }, ({ a }) => groups(a, 'panel').map((name) => {
+  const rows = order(where(a, 'panel', name), 'display_order').reverse();
+  return horizontal(String(name), rows, 'category', 'severe_percent', 'Serious/fatal share of known outcomes (%)', {
+    ci, colour: rows.map((r) => r.category === 'Hit pedestrian' ? red : blue), fields: ['crashes', 'serious_or_fatal', 'population_known_n'],
+  }, { ...pct, range: [0, 1.35 * Math.max(...rows.map((r) => n(r, ci[1])))] });
+}));
+define('fig_n07_outcome_coverage', { a: tab('tab_outcome_coverage_by_collision') }, ({ a }) => {
+  const rows = order(a.filter((r) => n(r, 'all_reports') >= 100), 'observed_share_percent').reverse();
+  return [
+    horizontal('(a) Outcome coverage: known ÷ all reports', rows, 'COLLISION_LABEL', 'coverage_percent', 'Known outcomes (%)',
+      { colour: '#8172b3', fields: ['known', 'all_reports', 'unknown'] }, { ...pct, range: [0, 115] }),
+    horizontal('(b) Serious/fatal share among known outcomes (Wilson 95% CI)', rows, 'COLLISION_LABEL', 'observed_share_percent',
+      'Serious/fatal share (%)', { kind: 'dot', ci, fields: ['positives', 'known'] }, pct),
+  ];
+});
+define('fig_n08_unknown_outcome_sensitivity', { a: fig('fig_n08_data'), b: tab('tab_outcome_coverage_by_collision') }, ({ a, b }) => {
+  const data = ['Hit pedestrian', 'Angle'].flatMap((group, i) => {
+    const rows = where(a, 'collision_group', group).map((r) => ({ ...r, assumption_percent: 100 * n(r, 'assumed_unknown_positive_share') }));
+    const observed = n(where(b, 'COLLISION_LABEL', group)[0], 'observed_share_percent');
+    return [
+      { ...series(rows, 'assumption_percent', 'share_all_reports_percent', { name: group, colour: colours[i], fields: ['positives', 'unknown', 'all_reports'] }), mode: 'lines' } as Data,
+      line([0, 100], [observed, observed], group + ': observed known-outcome share ' + observed.toFixed(2) + '%', colours[i], 'dot'),
+    ];
+  });
+  return [chart('Sensitivity of the hit-pedestrian vs angle comparison to unknown outcomes', data,
+    axis('Assumed serious/fatal share among unknown outcomes (%, same for both groups)', { ...pct, range: [0, 100] }),
+    axis('Serious/fatal share among all reports (%)', pct), {}, 400, true)];
+});
+define('fig_3_8_adjusted_or_forest', { a: fig('fig_3_8_data') }, ({ a }) => {
+  const prefixes: Record<string, string> = { COLLISION_LABEL: 'Collision', TIME_PERIOD: 'Time', ILLUMINATION_LABEL: 'Illumination', INTERSECTION_LABEL: 'Intersection' };
+  const rows: Row[] = order(a, 'display_order').map((r) => ({ ...r, contrast: prefixes[String(r.variable)] + ': ' + String(r.label) }));
+  return [chart('Adjusted associations with serious/fatal outcome, 2016–2023 (red = BH q ≥ 0.05)', [
+    series(rows, 'contrast', 'odds_ratio', { kind: 'dot', horizontal: true, ci: oddsCI,
+      colour: rows.map((r) => r.q_below_0_05 === 'True' ? blue : red), fields: ['fdr_bh_q', 'n', 'events'] }),
+  ], axis(forestTitle, forestAxis), category(rows, 'contrast'), { shapes: [vertical(1)] }, 730, true)];
+});
+define('fig_n09_glm_sensitivity', { a: fig('fig_n09_data') }, ({ a }) => {
+  const headline = ['Hit pedestrian', 'Head-on', 'Noncollision', 'Rear-end', 'Night', 'Morning', 'Dark: no streetlights'];
+  const selected = a.filter((r) => headline.includes(String(r.level)));
+  const offsets = [-0.26, -0.09, 0.09, 0.26];
+  const data = groups(selected, 'specification').map((name, i) => {
+    const rows: Row[] = where(selected, 'specification', name).map((r) => ({ ...r, y: headline.indexOf(String(r.level)) + offsets[i] }));
+    return series(rows, 'y', 'odds_ratio', { name: String(name) + ' (n=' + Number(rows[0].n).toLocaleString('en-US') + ', events='
+      + Number(rows[0].events).toLocaleString('en-US') + ')', kind: 'dot', horizontal: true, colour: colours[i], ci: oddsCI,
+    fields: ['level', 'reference', 'n', 'events', 'fdr_bh_q'] });
+  });
+  const ticktext = headline.map((level) => level + ' vs ' + selected.find((r) => r.level === level)?.reference);
+  return [chart('Headline adjusted contrasts under four specifications', data, axis(forestTitle, forestAxis),
+    { tickmode: 'array', tickvals: headline.map((_, i) => i), ticktext, autorange: 'reversed' }, { shapes: [vertical(1)] }, 435, true)];
+});
+define('fig_4_1_historical_concentration', { a: 'spatial/fig_4_1_grid.csv' }, ({ a }, grid) => [
+  mapPanel('Candidate-coordinate crash concentration, 2004–2024 (n=238,168)', a, 'reports', grid!, true, 'Viridis', 'Reported crashes per 0.01° cell (log scale)'),
+], true);
+define('fig_4_2_common_era_spatial_layers', { a: 'spatial/fig_4_2_grid.csv' }, ({ a }, grid) => [
+  mapPanel('(a) All candidate records (n=93,184)', a, 'reports', grid!, true, 'Viridis', 'Reports per cell (log scale)'),
+  mapPanel('(b) Serious/fatal events (3,213 / 77,081 known)', a, 'serious_fatal_events', grid!, false, magma, 'Serious/fatal events per cell'),
+  mapPanel('(c) Recorded pedestrian or cyclist involvement (3,296 / 93,184)', a, 'ped_or_cyclist_reports', grid!, false, magma, 'Reports per cell'),
+], true);
+
+const workflowSelection = [
+  'Constant training prevalence', 'Collision lookup (smoothed, m=20)', 'Logistic Regression context-only',
+  'Logistic Regression + collision', 'Random Forest + collision', 'HistGradientBoosting + collision',
 ];
+define('fig_5_1_ap_top5', { a: fig('fig_5_1_data'), b: model('tab_f_1_review_queues') }, ({ a, b }) => {
+  const rows = order(a, 'display_order').reverse().map((r) => ({ ...where(where(b, 'budget_percent', 5), 'workflow', r.workflow)[0], ...r }));
+  const colour = rows.map((r) => String(r.role).startsWith('baseline') ? grey : blue);
+  const prevalence = n(rows[0], 'evaluation_prevalence');
+  const ap = horizontal('(a) Average precision', rows, 'workflow', 'average_precision', 'Average precision (year-month block bootstrap 95% CI)',
+    { colour, ci: ['ap_2_5_percentile', 'ap_97_5_percentile'], fields: ['evaluation_prevalence'] });
+  const queue = horizontal('(b) Top-5% review queue', rows, 'workflow', 'top5_precision_percent',
+    'Precision among top 5% of evaluation records (%)', { colour, fields: ['top5_recall_percent', 'records_flagged', 'serious_fatal_found'] }, { ...pct, range: [0, 30] });
+  ap.layout.shapes = [vertical(prevalence, red)];
+  queue.layout.shapes = [vertical(100 * prevalence, red)];
+  return [ap, queue];
+});
+define('fig_n11_reliability', { a: model('fig_n11_reliability') }, ({ a }) => {
+  const selected = ['Collision lookup (smoothed, m=20)', 'Logistic Regression + collision',
+    'Calibrated Logistic Regression + collision', 'HistGradientBoosting + collision'];
+  const traces = selected.map((name, i) => {
+    const rows = where(a, 'workflow', name);
+    return series(rows, 'mean_predicted_probability', 'observed_fraction', {
+      name: name + ' (Brier ' + n(rows[0], 'brier_score').toFixed(4) + ')', colour: colours[i],
+      fields: ['records', 'bin', 'brier_score'],
+    });
+  });
+  return [chart('Reliability on 2022–2024 evaluation records', [...traces, line([0.001, 1], [0.001, 1], 'Ideal calibration')],
+    axis('Mean predicted probability (bin)', { type: 'log' }), axis('Observed serious/fatal fraction (bin)', { type: 'log' }), {}, 440)];
+});
+define('fig_n10_pr_curves', { a: model('fig_n10_pr_curves'), b: fig('fig_5_1_data') }, ({ a, b }) => {
+  const prevalence = n(b[0], 'evaluation_prevalence');
+  return [chart('Precision–recall, later-period evaluation 2022–2024', [
+    ...grouped(a, 'workflow', 'recall', 'precision', { kind: 'step' }, workflowSelection),
+    line([0, 1], [prevalence, prevalence], 'Evaluation prevalence'),
+  ], axis('Recall', { range: [0, 1] }), axis('Precision', { range: [0, 1] }), {}, 445)];
+});
+define('fig_n12_roc_curves', { a: model('fig_n12_roc_curves') }, ({ a }) => [
+  chart('ROC curves, later-period evaluation 2022–2024', [
+    ...grouped(a, 'workflow', 'false_positive_rate', 'true_positive_rate', {}, workflowSelection).map((trace) => ({ ...trace, mode: 'lines' } as Data)),
+    line([0, 1], [0, 1], 'Chance'),
+  ], axis('False positive rate', { range: [0, 1] }), axis('True positive rate', { range: [0, 1] }), {}, 445),
+]);
 
-const num = (v: unknown) => (v === null || v === undefined ? NaN : Number(v));
-const col = (rows: Row[], k: string) => rows.map((r) => r[k]);
-
-export function Loading({ state }: { state: { loading: boolean; error: string | null } }) {
-  if (state.error) return <ErrorNote>Could not load the exported data for this item: {state.error}</ErrorNote>;
-  return <Spinner label="Loading exported data…" />;
+// Default axis bounds measured from the saved report artwork. Plotly uses log10
+// bounds on log axes. Categorical axes keep their explicit label ordering.
+type Bounds = [number, number];
+const publishedBounds: Record<string, [Bounds | null, Bounds | null][]> = {
+  fig_2_1_missingness_top20: [[[0, 104.37627], null]],
+  fig_3_1_modern_severity: [[[0, 59098.2], null], [null, [0, 75953.85]]],
+  fig_3_2_time_counts: [[[2003, 2025], [9710.75, 13060.25]], [[0.01, 12.99], [0, 25353.3]],
+    [null, [0, 43342.95]], [[-1.59, 24.59], [0, 18348.75]]],
+  fig_3_3_severity_trend: [[[2003, 2025], [0.25646, 1.0204]], [[2015.6, 2024.4], [3.13350, 5.31008]]],
+  fig_3_4_collision_road_context: [[[0, 70027.65], null], [[0, 177490.95], null], [[0, 148071], null], [[0, 221953.2], null]],
+  fig_3_5_people_vehicles_injuries: [[null, [0, 96234.60]], [null, [0, 140455.35]], [null, [0, 145962.60]],
+    [null, [0, 259779.45]], [null, [0, 255108]], [null, [0, 252732.90]]],
+  fig_3_8_adjusted_or_forest: [[[-0.71136, 1.16802], null]],
+  fig_5_1_ap_top5: [[[0, 0.19008], null], [[0, 30], null]],
+  fig_n02_speed_limit_anomaly: [[[2002.56, 2025.44], [0, 100]], [[0.45, 12.55], [0, 105]],
+    [[0, 100], null], [[2015.6, 2024.4], [-3.46816, 72.83143]]],
+  fig_n03_two_am_investigation: [[[-1.59, 24.59], [0, 18348.75]], [[-0.3, 6.3], [918.20, 6039.8]],
+    [[-2.95, 61.95], [8.4, 483.6]], [[2003, 2025], [0.75581, 1.72793]]],
+  fig_n04_environment_counts: [[[0, 156363.9], null], [[0, 202470.45], null], [[0, 191641.80], null]],
+  fig_n05_crash_factor_flags: [[[2.87425, 15.62225], null], [[2003, 2025], [0.81361, 16.40056]]],
+  fig_n06_outlier_boxplots: [[null, [-4.95, 103.95]], [null, [-0.8, 16.8]], [null, [-2.2, 46.2]]],
+  fig_n07_outcome_coverage: [[[0, 115], null], [[-0.90839, 30.35877], null]],
+  fig_n08_unknown_outcome_sensitivity: [[[-5, 105], [0.33712, 53.89056]]],
+  fig_n09_glm_sensitivity: [[[-0.60206, 1.1656], null]],
+  fig_n10_pr_curves: [[[-0.05, 1.05], [-0.05, 1.05]]],
+  fig_n11_reliability: [[[-1.94712, 0.09272], [-2.05322, 0.09777]]],
+  fig_n12_roc_curves: [[[-0.05, 1.05], [-0.05, 1.05]]],
+};
+function reportPanels(figure: Definition, data: Record<string, Row[]>, grid?: Grid) {
+  return figure.render(data, grid).map((panel, i) => {
+    const [x, y] = publishedBounds[figure.id]?.[i] ?? [];
+    if (x) panel.layout.xaxis = { ...panel.layout.xaxis, range: x };
+    if (y) panel.layout.yaxis = { ...panel.layout.yaxis, range: y };
+    return panel;
+  });
 }
 
-function PanelGrid({ children, cols = 2 }: { children: ReactNode; cols?: 2 | 3 }) {
-  return <div className={`grid gap-4 ${cols === 3 ? 'md:grid-cols-2 xl:grid-cols-3' : 'md:grid-cols-2'}`}>{children}</div>;
-}
-
-function Panel({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <h3 className="px-2 text-center text-sm font-semibold text-ink-soft">{title}</h3>
-      {children}
-    </div>
-  );
-}
-
-/** Turn a statsmodels term such as C(COLLISION_LABEL, Treatment(reference='Angle'))[T.Pedestrian] into readable text. */
-export function termLabel(term: string): { label: string; family: string } {
-  const m = term.match(/^C\((\w+), Treatment\(reference='([^']*)'\)\)\[T\.(.*)\]$/);
-  const names: Record<string, string> = {
-    COLLISION_LABEL: 'Collision',
-    ILLUMINATION_LABEL: 'Illumination',
-    TIME_PERIOD: 'Time period',
-    INTERSECTION_LABEL: 'Intersection',
-    CRASH_MONTH: 'Month',
-  };
-  if (m) return { label: `${m[3]} vs ${m[2]}`, family: names[m[1]] ?? m[1] };
-  const y = term.match(/^C\(CRASH_YEAR\)\[T\.(\d+)\]$/);
-  if (y) return { label: `${y[1]} vs 2016`, family: 'Year (default first-level reference)' };
-  if (term === 'SPEED_LIMIT_VALID') return { label: 'Speed limit (per 1 mph)', family: 'Numeric' };
-  return { label: term, family: 'Other' };
-}
-
-const binaryGroup = (label: string) =>
-  ['Fatal', 'Serious injury'].includes(label)
-    ? 'Serious/fatal (codes 1–2)'
-    : ['Property damage only', 'Possible injury', 'Minor injury'].includes(label)
-      ? 'Other known severity (codes 0, 3, 4)'
-      : 'Unknown — excluded from binary outcome';
-
-// ---------------------------------------------------------------------------------
-// Chapter 2
-// ---------------------------------------------------------------------------------
-
-export function Figure2_1() {
-  const s = useCsvs({ d: 'chart_data/report_figure_2_1/missing_top20.csv' });
-  const [metric, setMetric] = useState<'pct' | 'n'>('pct');
-  return (
-    <FigureFrame
-      label="Figure 2.1"
-      caption="Twenty source fields with the highest missing-record percentages. Several specialised work-zone fields are rarely recorded; missingness is a property of the extract, not evidence that the corresponding event did not occur."
-      itemId="report_figure_2_1"
-      page={15}
-      exploring={metric !== 'pct'}
-      onReset={() => setMetric('pct')}
-      controls={
-        <Segmented label="Measure" value={metric} onChange={setMetric}
-          options={[{ value: 'pct', label: 'Missing %' }, { value: 'n', label: 'Missing records' }]} />
+function PlotPanel({ panel, onZoom }: { panel: Panel; onZoom: (event: PlotRelayoutEvent) => void }) {
+  const element = useRef<HTMLElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!element.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setVisible(true);
+        observer.disconnect();
       }
-      downloads={[{ label: 'missing_top20.csv', path: 'chart_data/report_figure_2_1/missing_top20.csv' }]}
-      dataView={s.data && (
-        <DataTable rows={s.data.d} maxHeight={320} columns={[
-          { key: 'index_0', label: 'Field' },
-          { key: 'missing_count', label: 'Missing records', align: 'right', format: fmtInt },
-          { key: 'missing_percent', label: 'Missing %', align: 'right', format: (v) => fmtFixed(v, 2) },
-        ]} />
-      )}
-    >
-      {!s.data ? <Loading state={s} /> : (
-        <Plot
-          ariaLabel="Horizontal bar chart of the twenty source fields with the highest missing percentages; SPEC_JURIS_CD is highest at 99.41%."
-          height={560}
-          data={[{
-            type: 'bar', orientation: 'h',
-            y: col(s.data.d, 'index_0') as string[],
-            x: col(s.data.d, metric === 'pct' ? 'missing_percent' : 'missing_count') as number[],
-            customdata: s.data.d.map((r) => [r.missing_count, r.missing_percent]),
-            marker: { color: PALETTE.primary },
-            hovertemplate: '<b>%{y}</b><br>Missing records: %{customdata[0]:,}<br>Missing: %{customdata[1]:.2f}% of 248,810<extra></extra>',
-          }]}
-          layout={{
-            margin: { l: 150 },
-            xaxis: { title: { text: metric === 'pct' ? 'Missing records (%)' : 'Missing records' }, range: metric === 'pct' ? [0, 100] : undefined },
-          }}
-        />
-      )}
-    </FigureFrame>
-  );
-}
-
-export function Figure2_2() {
-  const s = useCsvs({ d: 'chart_data/report_figure_2_2/missing_percent_by_year.csv' });
-  const years = Array.from({ length: 21 }, (_, i) => String(2004 + i));
+    }, { rootMargin: '450px' });
+    observer.observe(element.current);
+    return () => observer.disconnect();
+  }, []);
   return (
-    <FigureFrame
-      label="Figure 2.2"
-      caption="Selected field availability by year. The strong year pattern shows why one pooled missingness percentage can conceal structural changes in recording."
-      itemId="report_figure_2_2"
-      page={15}
-      downloads={[{ label: 'missing_percent_by_year.csv', path: 'chart_data/report_figure_2_2/missing_percent_by_year.csv' }]}
-      dataView={s.data && (
-        <DataTable rows={s.data.d} columns={[
-          { key: 'index_0', label: 'Field' },
-          ...years.map((y) => ({ key: y, label: y, align: 'right' as const, format: (v: unknown) => fmtFixed(v as number, 2) })),
-        ]} />
-      )}
-    >
-      {!s.data ? <Loading state={s} /> : (
-        <Plot
-          ariaLabel="Heatmap of missing percentage by field and year; HOUR_OF_DAY is 96.18% missing and ILLUMINATION 100% missing in 2024."
-          height={420}
-          data={[{
-            type: 'heatmap',
-            x: years,
-            y: col(s.data.d, 'index_0') as string[],
-            z: s.data.d.map((r) => years.map((y) => num(r[y]))),
-            zmin: 0, zmax: 100,
-            colorscale: MAGMA_R,
-            colorbar: { title: { text: 'Missing %' } },
-            hovertemplate: '<b>%{y}</b>, %{x}<br>Missing: %{z:.2f}%<extra></extra>',
-            xgap: 1, ygap: 1,
-          }]}
-          layout={{ margin: { l: 140 }, xaxis: { title: { text: 'Crash year' }, tickangle: -45, type: 'category' }, yaxis: { autorange: 'reversed' } }}
-        />
-      )}
-    </FigureFrame>
-  );
-}
-
-// ---------------------------------------------------------------------------------
-// Chapter 3
-// ---------------------------------------------------------------------------------
-
-export function Figure3_1() {
-  const s = useCsvs({ d: 'chart_data/report_figure_3_1/severity_counts.csv' });
-  const [colour, setColour] = useState<'report' | 'binary'>('report');
-  const rows = s.data ? [...s.data.d].reverse() : [];
-  const groups = ['Serious/fatal (codes 1–2)', 'Other known severity (codes 0, 3, 4)', 'Unknown — excluded from binary outcome'];
-  const gColour = [PALETTE.red, PALETTE.primary, PALETTE.muted];
-  const traces: Data[] =
-    colour === 'report'
-      ? [{
-          type: 'bar', orientation: 'h', y: col(rows, 'SEVERITY_LABEL') as string[], x: col(rows, 'count') as number[],
-          marker: { color: PALETTE.primary },
-          customdata: rows.map((r) => [binaryGroup(String(r.SEVERITY_LABEL)), (100 * num(r.count)) / 248810]),
-          hovertemplate: '<b>%{y}</b><br>%{x:,} records (%{customdata[1]:.2f}% of 248,810)<br>%{customdata[0]}<extra></extra>',
-        }]
-      : groups.map((g, i) => {
-          const sub = rows.filter((r) => binaryGroup(String(r.SEVERITY_LABEL)) === g);
-          return {
-            type: 'bar', orientation: 'h', name: g, y: col(sub, 'SEVERITY_LABEL') as string[], x: col(sub, 'count') as number[],
-            marker: { color: gColour[i] },
-            hovertemplate: `<b>%{y}</b><br>%{x:,} records<br>${g}<extra></extra>`,
-          } as Data;
-        });
-  return (
-    <FigureFrame
-      label="Figure 3.1"
-      caption="Distribution of the source severity labels in the 2004–2024 extract. The long bar for property-damage-only records and the much smaller serious/fatal groups explain why accuracy alone is a weak model measure."
-      itemId="report_figure_3_1"
-      page={17}
-      exploring={colour !== 'report'}
-      onReset={() => setColour('report')}
-      controls={
-        <Segmented label="Colouring" value={colour} onChange={setColour}
-          options={[{ value: 'report', label: 'Single colour (report)' }, { value: 'binary', label: 'Colour by binary-outcome group' }]} />
-      }
-      downloads={[{ label: 'severity_counts.csv', path: 'chart_data/report_figure_3_1/severity_counts.csv' }]}
-      dataView={s.data && (
-        <DataTable rows={s.data.d} columns={[
-          { key: 'SEVERITY_LABEL', label: 'Source severity label' },
-          { key: 'count', label: 'Crash records', align: 'right', format: fmtInt },
-          { key: 'SEVERITY_LABEL', label: 'Binary-outcome group', format: (v) => binaryGroup(String(v)) },
-        ]} footnote="Total 248,810 records; 205,544 (82.61%) fall in the known 0–4 set used for the binary outcome." />
-      )}
-    >
-      {!s.data ? <Loading state={s} /> : (
-        <Plot
-          ariaLabel="Horizontal bar chart of source severity labels; property damage only 128,621, fatal 1,396."
-          height={360}
-          data={traces}
-          layout={{ margin: { l: 170 }, barmode: 'stack', showlegend: colour === 'binary', xaxis: { title: { text: 'Crash records' } } }}
-        />
-      )}
-    </FigureFrame>
-  );
-}
-
-export function Figure3_2() {
-  const s = useCsvs({
-    annual: 'chart_data/report_figure_3_2/annual.csv',
-    monthly: 'chart_data/report_figure_3_2/monthly.csv',
-    weekday: 'chart_data/report_figure_3_2/weekday.csv',
-    hour: 'chart_data/report_figure_3_2/hour.csv',
-  });
-  const d = s.data;
-  const bar = (rows: Row[], x: string, y: string, xl: string): Data => ({
-    type: 'bar', x: rows.map((r) => String(Math.round(num(r[x])))), y: col(rows, y) as number[], marker: { color: '#4c72b0' },
-    hovertemplate: `${xl} %{x}<br>%{y:,} records<extra></extra>`,
-  });
-  const small = { margin: { t: 10, l: 56, r: 10, b: 46 } };
-  return (
-    <FigureFrame
-      label="Figure 3.2"
-      caption="Annual, monthly, weekday and recorded-hour counts. These are totals in the source file and should not be read as traffic-normalised rates."
-      itemId="report_figure_3_2"
-      page={18}
-      downloads={[
-        { label: 'annual.csv', path: 'chart_data/report_figure_3_2/annual.csv' },
-        { label: 'monthly.csv', path: 'chart_data/report_figure_3_2/monthly.csv' },
-        { label: 'weekday.csv', path: 'chart_data/report_figure_3_2/weekday.csv' },
-        { label: 'hour.csv', path: 'chart_data/report_figure_3_2/hour.csv' },
-      ]}
-      notes="The day-of-week panel keeps the recorded source day codes (1–7), as in the notebook; no weekday-name mapping was asserted. The hour panel uses valid recorded hours only (2024 has 387 valid hours of 10,228 records)."
-    >
-      {!d ? <Loading state={s} /> : (
-        <PanelGrid>
-          <Panel title="Crash records by year">
-            <Plot ariaLabel="Line chart of crash records by year, 2004–2024, lowest 9,863 in 2020 and highest 12,908 in 2016." height={280}
-              data={[{ type: 'scatter', mode: 'lines+markers', x: col(d.annual, 'CRASH_YEAR') as number[], y: col(d.annual, 'value') as number[],
-                line: { color: '#4c72b0' }, hovertemplate: '%{x}: %{y:,} records<extra></extra>' }]}
-              layout={{ ...small, xaxis: { type: 'linear', title: { text: 'Year' }, dtick: 2 }, yaxis: { type: 'linear', title: { text: 'Records' } } }} />
-          </Panel>
-          <Panel title="Crash records by month">
-            <Plot ariaLabel="Bar chart of crash records by month." height={280} data={[bar(d.monthly, 'CRASH_MONTH', 'count', 'Month')]}
-              layout={{ ...small, xaxis: { title: { text: 'Month' }, type: 'category' }, yaxis: { type: 'linear', title: { text: 'Records' } } }} />
-          </Panel>
-          <Panel title="Crash records by day-of-week code">
-            <Plot ariaLabel="Bar chart of crash records by recorded day code 1 to 7." height={280} data={[bar(d.weekday, 'DAY_OF_WEEK', 'count', 'Day code')]}
-              layout={{ ...small, xaxis: { title: { text: 'Recorded day code' }, type: 'category' }, yaxis: { type: 'linear', title: { text: 'Records' } } }} />
-          </Panel>
-          <Panel title="Crash records by hour">
-            <Plot ariaLabel="Bar chart of crash records by valid recorded hour of day, peaking in the late afternoon." height={280} data={[bar(d.hour, 'HOUR_VALID', 'count', 'Hour')]}
-              layout={{ ...small, xaxis: { title: { text: 'Hour of day' }, type: 'category' }, yaxis: { type: 'linear', title: { text: 'Records' } } }} />
-          </Panel>
-        </PanelGrid>
-      )}
-    </FigureFrame>
-  );
-}
-
-export function Figure3_3() {
-  const s = useCsvs({ fatal: 'chart_data/report_figure_3_3/fatal.csv', sf: 'chart_data/report_figure_3_3/serious_fatal.csv' });
-  const d = s.data;
-  const small = { margin: { t: 10, l: 56, r: 10, b: 46 } };
-  return (
-    <FigureFrame
-      label="Figure 3.3"
-      caption="Fatal-share and post-2016 serious/fatal-share trends, alongside a marked severity-standard boundary. Pre-2016 serious/fatal shares are intentionally not plotted as comparable values."
-      itemId="report_figure_3_3"
-      page={18}
-      downloads={[
-        { label: 'fatal.csv', path: 'chart_data/report_figure_3_3/fatal.csv' },
-        { label: 'serious_fatal.csv', path: 'chart_data/report_figure_3_3/serious_fatal.csv' },
-      ]}
-      dataView={d && (
-        <PanelGrid>
-          <DataTable rows={d.fatal} maxHeight={300} columns={[
-            { key: 'CRASH_YEAR', label: 'Year' },
-            { key: 'fatal_records', label: 'Fatal', align: 'right', format: fmtInt },
-            { key: 'known_severity_records', label: 'Known severity', align: 'right', format: fmtInt },
-            { key: 'fatal_percent_of_known', label: 'Fatal %', align: 'right', format: (v) => fmtFixed(v, 2) },
-          ]} />
-          <DataTable rows={d.sf} columns={[
-            { key: 'CRASH_YEAR', label: 'Year' },
-            { key: 'serious_fatal_records', label: 'Serious/fatal', align: 'right', format: fmtInt },
-            { key: 'known_severity_records', label: 'Known severity', align: 'right', format: fmtInt },
-            { key: 'serious_fatal_percent_of_known', label: 'Serious/fatal %', align: 'right', format: (v) => fmtFixed(v, 2) },
-          ]} />
-        </PanelGrid>
-      )}
-    >
-      {!d ? <Loading state={s} /> : (
-        <PanelGrid>
-          <Panel title="Fatal crashes as a share of known-severity crashes">
-            <Plot ariaLabel="Line chart of fatal share of known-severity crashes 2004–2024 with a dashed line at the 2016 severity-standard change." height={300}
-              data={[{ type: 'scatter', mode: 'lines+markers', name: 'Fatal share', x: col(d.fatal, 'CRASH_YEAR') as number[], y: col(d.fatal, 'fatal_percent_of_known') as number[],
-                line: { color: '#4c72b0' }, customdata: d.fatal.map((r) => [r.fatal_records, r.known_severity_records]),
-                hovertemplate: '%{x}: %{y:.2f}%<br>%{customdata[0]:,} fatal of %{customdata[1]:,} known-severity<extra></extra>' }]}
-              layout={{ ...small, showlegend: false, xaxis: { type: 'linear', title: { text: 'Crash year' }, dtick: 2 }, yaxis: { type: 'linear', title: { text: 'Percent' }, tickformat: '.2f' },
-                shapes: [{ type: 'line', x0: 2016, x1: 2016, yref: 'paper', y0: 0, y1: 1, line: { color: PALETTE.red, dash: 'dash', width: 1.5 } }],
-                annotations: [{ x: 2016, yref: 'paper', y: 1, text: 'Severity standard changed', showarrow: false, xanchor: 'left', font: { size: 11, color: PALETTE.red } }] }} />
-          </Panel>
-          <Panel title="Serious/fatal share under the post-2016 standard">
-            <Plot ariaLabel="Line chart of serious/fatal share of known-severity crashes from 2016 to 2024." height={300}
-              data={[{ type: 'scatter', mode: 'lines+markers', x: col(d.sf, 'CRASH_YEAR') as number[], y: col(d.sf, 'serious_fatal_percent_of_known') as number[],
-                line: { color: '#dd8452' }, customdata: d.sf.map((r) => [r.serious_fatal_records, r.known_severity_records]),
-                hovertemplate: '%{x}: %{y:.2f}%<br>%{customdata[0]:,} serious/fatal of %{customdata[1]:,} known-severity<extra></extra>' }]}
-              layout={{ ...small, xaxis: { type: 'linear', title: { text: 'Crash year' }, dtick: 1 }, yaxis: { type: 'linear', title: { text: 'Percent' }, tickformat: '.1f' } }} />
-          </Panel>
-        </PanelGrid>
-      )}
-    </FigureFrame>
-  );
-}
-
-export function Figure3_4() {
-  const s = useCsvs({
-    collision: 'chart_data/report_figure_3_4/collision.csv',
-    road: 'chart_data/report_figure_3_4/road_relation.csv',
-    intersection: 'chart_data/report_figure_3_4/intersection.csv',
-    urban: 'chart_data/report_figure_3_4/urban_rural.csv',
-  });
-  const d = s.data;
-  const hbar = (rows: Row[], k: string): Data => {
-    const r = [...rows].reverse();
-    return { type: 'bar', orientation: 'h', y: r.map((x) => String(x[k])), x: col(r, 'crash_records') as number[], marker: { color: '#4c72b0' },
-      hovertemplate: '<b>%{y}</b><br>%{x:,} crash records<extra></extra>' };
-  };
-  const lay = { margin: { t: 10, l: 150, r: 10, b: 46 }, xaxis: { title: { text: 'Crash records' } } };
-  return (
-    <FigureFrame
-      label="Figure 3.4"
-      caption="Recorded collision and roadway context distributions. Category codes are interpreted only where their source labels are supported; urban/rural remains a source-coded field."
-      itemId="report_figure_3_4"
-      page={19}
-      downloads={[
-        { label: 'collision.csv', path: 'chart_data/report_figure_3_4/collision.csv' },
-        { label: 'road_relation.csv', path: 'chart_data/report_figure_3_4/road_relation.csv' },
-        { label: 'intersection.csv', path: 'chart_data/report_figure_3_4/intersection.csv' },
-        { label: 'urban_rural.csv', path: 'chart_data/report_figure_3_4/urban_rural.csv' },
-      ]}
-      notes="Each panel shows up to the 12 most frequent recorded values, all years 2004–2024, unknown categories retained."
-    >
-      {!d ? <Loading state={s} /> : (
-        <PanelGrid>
-          <Panel title="Collision type"><Plot ariaLabel="Horizontal bars of collision type counts." height={340} data={[hbar(d.collision, 'COLLISION_LABEL')]} layout={lay} /></Panel>
-          <Panel title="Relation to road"><Plot ariaLabel="Horizontal bars of relation-to-road counts." height={340} data={[hbar(d.road, 'ROAD_RELATION_LABEL')]} layout={lay} /></Panel>
-          <Panel title="Intersection type"><Plot ariaLabel="Horizontal bars of intersection type counts." height={340} data={[hbar(d.intersection, 'INTERSECTION_LABEL')]} layout={lay} /></Panel>
-          <Panel title="Urban/rural source code"><Plot ariaLabel="Horizontal bars of urban/rural source code counts." height={340} data={[hbar(d.urban, 'URBAN_RURAL')]}
-            layout={{ ...lay, yaxis: { type: 'category', title: { text: 'Source code (labels not validated)' } } }} /></Panel>
-        </PanelGrid>
-      )}
-    </FigureFrame>
-  );
-}
-
-export function Figure3_5() {
-  const fields = ['PERSON_COUNT', 'VEHICLE_COUNT', 'INJURY_COUNT', 'FATAL_COUNT', 'MAJ_INJ_COUNT', 'PED_COUNT'];
-  const paths = Object.fromEntries(fields.map((f) => [f, `chart_data/report_figure_3_5/${f.toLowerCase()}.csv`]));
-  const s = useCsvs(paths);
-  const [scale, setScale] = useState<'linear' | 'log'>('linear');
-  return (
-    <FigureFrame
-      label="Figure 3.5"
-      caption="Crash-level distributions of people, vehicles and injury-related counts. Display bins compress the upper tail for readability; no records are removed from the underlying data."
-      itemId="report_figure_3_5"
-      page={20}
-      exploring={scale !== 'linear'}
-      onReset={() => setScale('linear')}
-      controls={<Segmented label="Y axis scale" value={scale} onChange={setScale}
-        options={[{ value: 'linear', label: 'Linear axis (report)' }, { value: 'log', label: 'Log axis' }]} />}
-      downloads={fields.map((f) => ({ label: `${f.toLowerCase()}.csv`, path: paths[f] }))}
-      notes="Upper display bin = max(3, min(10, int(99th percentile))); values at or above it are pooled into the “+” bin. Missing values are dropped per field, so panel totals differ."
-    >
-      {!s.data ? <Loading state={s} /> : (
-        <PanelGrid cols={3}>
-          {fields.map((f) => (
-            <Panel key={f} title={f}>
-              <Plot ariaLabel={`Bar chart of crash records by recorded ${f}.`} height={250}
-                data={[{ type: 'bar', x: s.data![f].map((r) => String(r[f])), y: col(s.data![f], 'crash_records') as number[], marker: { color: '#4c72b0' },
-                  hovertemplate: `${f} = %{x}<br>%{y:,} crash records<extra></extra>` }]}
-                layout={{ margin: { t: 6, l: 60, r: 8, b: 40 }, xaxis: { type: 'category', title: { text: 'Recorded count' } }, yaxis: { type: scale, title: { text: 'Crash records' } } }} />
-            </Panel>
-          ))}
-        </PanelGrid>
-      )}
-    </FigureFrame>
-  );
-}
-
-export function Figure3_6() {
-  const s = useCsvs({
-    pearson: 'chart_data/report_figure_3_6/pearson.csv',
-    spearman: 'chart_data/report_figure_3_6/spearman.csv',
-    n: 'statistical_tables/correlation_pairwise_n.csv',
-  });
-  const d = s.data;
-  const heat = (rows: Row[]): Data => {
-    const vars = rows.map((r) => String(r.index_0));
-    const z = rows.map((r) => vars.map((v) => num(r[v])));
-    const nmat = vars.map((a) => vars.map((b) => d!.n.find((r) => r.index_0 === a)?.[b] ?? null));
-    return {
-      type: 'heatmap', x: vars, y: vars, z, zmin: -1, zmax: 1, colorscale: 'RdBu',
-      text: z.map((r) => r.map((v) => (Number.isFinite(v) ? v.toFixed(2) : ''))) as unknown as string[], texttemplate: '%{text}',
-      customdata: nmat as unknown as number[][],
-      hovertemplate: '%{y} × %{x}<br>r = %{z:.4f}<br>pairwise n = %{customdata:,}<extra></extra>',
-      colorbar: { len: 0.8 },
-    } as Data;
-  };
-  const lay = { margin: { t: 10, l: 130, r: 10, b: 120 }, yaxis: { autorange: 'reversed' as const }, xaxis: { tickangle: -45 } };
-  return (
-    <FigureFrame
-      label="Figure 3.6"
-      caption="Pearson and Spearman correlations among selected numerical quantities. Category codes and identifiers are excluded; count relationships remain descriptive."
-      itemId="report_figure_3_6"
-      page={21}
-      downloads={[
-        { label: 'pearson.csv', path: 'chart_data/report_figure_3_6/pearson.csv' },
-        { label: 'spearman.csv', path: 'chart_data/report_figure_3_6/spearman.csv' },
-        { label: 'correlation_pairwise_n.csv', path: 'statistical_tables/correlation_pairwise_n.csv' },
-      ]}
-      notes="Pairwise-complete observations; hover shows the pairwise n behind each coefficient (speed-limit pairs use fewer records)."
-    >
-      {!d ? <Loading state={s} /> : (
-        <PanelGrid>
-          <Panel title="Pearson"><Plot ariaLabel="Pearson correlation heatmap among person, vehicle, unit, injury, fatal counts and speed limit." height={430} data={[heat(d.pearson)]} layout={lay} /></Panel>
-          <Panel title="Spearman"><Plot ariaLabel="Spearman correlation heatmap among the same quantities." height={430} data={[heat(d.spearman)]} layout={lay} /></Panel>
-        </PanelGrid>
-      )}
-    </FigureFrame>
-  );
-}
-
-const SHARE_LABEL = 'Serious/fatal share among known-severity crashes (%)';
-
-function ShareBars({ rows, k, height }: { rows: Row[]; k: string; height: number }) {
-  const r = [...rows].reverse();
-  const [box, w] = useWidth<HTMLDivElement>();
-  const narrow = w < 640;
-  return (
-    <div ref={box}>
-    <Plot
-      ariaLabel={`Horizontal bars of serious/fatal share by ${k}.`}
-      height={height}
-      data={[{
-        type: 'bar', orientation: 'h', y: r.map((x) => String(x[k])), x: col(r, 'share_percent') as number[],
-        marker: { color: '#2a6690' },
-        text: r.map((x) => `${fmtFixed(x.share_percent, 1)}%  (n=${fmtInt(x.known_n)})`), textposition: narrow ? 'auto' : 'outside', cliponaxis: false,
-        textfont: { size: narrow ? 9 : 12 },
-        customdata: r.map((x) => [x.serious_fatal_n, x.known_n]),
-        hovertemplate: '<b>%{y}</b><br>%{x:.3f}% serious/fatal<br>%{customdata[0]:,} of %{customdata[1]:,} known-severity records<extra></extra>',
-      }]}
-      layout={{ margin: { t: 6, l: narrow ? 90 : 170, r: narrow ? 12 : 120, b: 46 }, xaxis: { title: { text: narrow ? 'Serious/fatal share (%) of known severity' : SHARE_LABEL } } }}
-    />
-    </div>
-  );
-}
-
-export function Figure3_7() {
-  const s = useCsvs({
-    collision: 'chart_data/report_figure_3_7/collision.csv',
-    time: 'chart_data/report_figure_3_7/time.csv',
-    illumination: 'chart_data/report_figure_3_7/illumination.csv',
-    eCollision: 'chart_data/report_table_e_1/collision.csv',
-    eTime: 'chart_data/report_table_e_2/time.csv',
-    eIllum: 'chart_data/report_table_e_2/illumination.csv',
-  });
-  const [view, setView] = useState<'report' | 'full'>('report');
-  const d = s.data;
-  const sortDesc = (rows: Row[]) => [...rows].sort((a, b) => num(b.share_percent) - num(a.share_percent));
-  return (
-    <FigureFrame
-      label="Figure 3.7"
-      caption="Conditional serious/fatal shares for selected collision, time and illumination groups in the 2016–2023 common era. Sample sizes are printed beside the bars."
-      itemId="report_figure_3_7"
-      page={22}
-      exploring={view !== 'report'}
-      onReset={() => setView('report')}
-      controls={<Segmented label="Categories" value={view} onChange={setView}
-        options={[{ value: 'report', label: 'Report selection' }, { value: 'full', label: 'All categories (Appendix E tables)' }]} />}
-      downloads={[
-        { label: 'collision.csv', path: 'chart_data/report_figure_3_7/collision.csv' },
-        { label: 'time.csv', path: 'chart_data/report_figure_3_7/time.csv' },
-        { label: 'illumination.csv', path: 'chart_data/report_figure_3_7/illumination.csv' },
-      ]}
-      notes={view === 'full'
-        ? 'All categories from Tables E.1–E.2, including very small groups (e.g. “Unknown”, n = 38 or 8) whose percentages are unstable. Shares are among reported, known-severity crashes; not exposure-adjusted risks.'
-        : 'Report-only selection: 8 collision, 4 time and 6 illumination levels in descending share. Shares are among reported, known-severity crashes; not exposure-adjusted risks.'}
-    >
-      {!d ? <Loading state={s} /> : (
-        <div className="space-y-2">
-          <Panel title="Collision type"><ShareBars rows={view === 'report' ? d.collision : sortDesc(d.eCollision)} k="COLLISION_LABEL" height={view === 'report' ? 300 : 400} /></Panel>
-          <Panel title="Derived time period"><ShareBars rows={view === 'report' ? d.time : sortDesc(d.eTime)} k="TIME_PERIOD" height={220} /></Panel>
-          <Panel title="Recorded illumination"><ShareBars rows={view === 'report' ? d.illumination : sortDesc(d.eIllum)} k="ILLUMINATION_LABEL" height={view === 'report' ? 260 : 300} /></Panel>
+    <section ref={element} className="min-w-0">
+      <h3 className="px-2 text-sm font-semibold">{panel.title}</h3>
+      <div className="overflow-x-auto">
+        <div className={panel.wide ? 'min-w-[520px]' : 'min-w-0'}>
+          {visible ? (
+            <Plot data={panel.data} height={panel.height} ariaLabel={panel.title} onRelayout={onZoom}
+              layout={{ ...panel.layout, uirevision: panel.title, legend: { itemclick: false, itemdoubleclick: false } }}
+              config={{ displayModeBar: 'hover', doubleClick: false, modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d', 'resetScale2d'], toImageButtonOptions: { format: 'svg' } }} />
+          ) : <div style={{ height: panel.height }} />}
         </div>
-      )}
+      </div>
+    </section>
+  );
+}
+
+function FigureWithData({ figure, label, caption, grid }: { figure: Definition; label: string; caption: string; grid?: ReturnType<typeof useJson<Grid>> }) {
+  const { data, error, loading } = useCsvs(figure.paths);
+  const [zoomed, setZoomed] = useState<string[]>([]);
+  const [reset, setReset] = useState(0);
+  const gridData = grid?.data;
+  const panels = useMemo(() => data && (!figure.grid || gridData) ? reportPanels(figure, data, gridData ?? undefined) : [], [data, figure, gridData]);
+
+  function trackZoom(title: string, event: PlotRelayoutEvent) {
+    const changes = Object.keys(event);
+    if (changes.some((key) => /^[xy]axis\d*\.range/.test(key))) setZoomed((old) => old.includes(title) ? old : [...old, title]);
+    else if (changes.some((key) => /^[xy]axis\d*\.autorange$/.test(key))) setZoomed((old) => old.filter((name) => name !== title));
+  }
+
+  return (
+    <FigureFrame label={label} caption={caption} exploring={zoomed.length > 0} onReset={() => { setZoomed([]); setReset((i) => i + 1); }}>
+      {(error || grid?.error) && <ErrorNote>{error ?? grid?.error}</ErrorNote>}
+      {(loading || grid?.loading) && <Spinner label="Loading saved figure data…" />}
+      <div className="grid min-w-0 gap-6">
+        {panels.map((panel) => <PlotPanel key={String(reset) + panel.title} panel={panel} onZoom={(event) => trackZoom(panel.title, event)} />)}
+      </div>
     </FigureFrame>
   );
 }
 
-export function Table3_1() {
-  const s = useCsvs({ d: 'chart_data/report_table_3_1/association_tests.csv', pool: 'chart_data/report_table_3_1/pooling_audit.csv' });
-  const names: Record<string, string> = {
-    COLLISION_LABEL: 'Collision type', TIME_PERIOD: 'Time period', ILLUMINATION_LABEL: 'Illumination', INTERSECTION_LABEL: 'Intersection type',
-  };
-  return (
-    <FigureFrame
-      kind="Table"
-      label="Table 3.1"
-      caption="Post-2016 association tests of crash severity. All four tests use 77,476 known-severity records."
-      itemId="report_table_3_1"
-      page={23}
-      downloads={[
-        { label: 'association_tests.csv', path: 'chart_data/report_table_3_1/association_tests.csv' },
-        { label: 'pooling_audit.csv', path: 'chart_data/report_table_3_1/pooling_audit.csv' },
-      ]}
-      dataView={s.data && (
-        <>
-          <p className="mb-2 font-semibold">Low-frequency levels pooled before testing</p>
-          <DataTable rows={s.data.pool} columns={[
-            { key: 'feature', label: 'Variable', format: (v) => names[String(v)] ?? v },
-            { key: 'reason', label: 'Audit' },
-            { key: 'pooled_original_levels', label: 'Pooled source levels' },
-          ]} />
-        </>
-      )}
-    >
-      {!s.data ? <Loading state={s} /> : (
-        <DataTable rows={s.data.d} columns={[
-          { key: 'feature', label: 'Variable', format: (v) => names[String(v)] ?? v },
-          { key: 'tested_levels', label: 'Levels tested', align: 'right' },
-          { key: 'chi2_stat', label: 'χ²', align: 'right', format: (v) => fmtFixed(v, 2) },
-          { key: 'degrees_freedom', label: 'd.f.', align: 'right' },
-          { key: 'cramers_v', label: 'Cramér V', align: 'right', format: (v) => fmtFixed(v, 4) },
-          { key: 'fdr_bh_q', label: 'BH-adjusted q', align: 'right', format: fmtQ },
-        ]} footnote="Chi-square tests of independence on 2016–2023 known-severity records; four tested families corrected with Benjamini–Hochberg. Weather and road-surface tests withheld (historical mappings unverified)." />
-      )}
-    </FigureFrame>
-  );
+function GridFigure(props: { figure: Definition; label: string; caption: string }) {
+  const grid = useJson<Grid>('spatial/grid_metadata.json');
+  return <FigureWithData {...props} grid={grid} />;
 }
 
-export function Figure3_8() {
-  const s = useCsvs({ sel: 'chart_data/report_figure_3_8/adjusted_selected.csv', all: 'models/adjusted_association/adjusted_or.csv' });
-  const [view, setView] = useState<'report' | 'all'>('report');
-  const d = s.data;
-  const rows = d ? (view === 'report' ? d.sel : d.all.filter((r) => !String(r.index_0).startsWith('Intercept'))) : [];
-  const r = [...rows].reverse();
-  const labels = r.map((x) => {
-    const t = termLabel(String(x.index_0));
-    return `${t.label}`;
-  });
-  const sig = r.map((x) => num(x.fdr_bh_q) > 0.05);
-  const trace = (mask: boolean, name: string, color: string): Data => {
-    const idx = r.map((_, i) => i).filter((i) => sig[i] === mask);
-    return {
-      type: 'scatter', mode: 'markers', name, marker: { color, size: 9 },
-      y: idx.map((i) => `${termLabel(String(r[i].index_0)).family}: ${labels[i]}`),
-      x: idx.map((i) => num(r[i].odds_ratio)),
-      error_x: { type: 'data', symmetric: false, array: idx.map((i) => num(r[i].ci_upper_95) - num(r[i].odds_ratio)), arrayminus: idx.map((i) => num(r[i].odds_ratio) - num(r[i].ci_lower_95)), color, thickness: 2 },
-      customdata: idx.map((i) => [r[i].ci_lower_95, r[i].ci_upper_95, fmtQ(r[i].fdr_bh_q), r[i].index_0]),
-      hovertemplate: '<b>%{y}</b><br>OR %{x:.2f} (95% CI %{customdata[0]:.2f}–%{customdata[1]:.2f})<br>BH-adjusted q = %{customdata[2]}<extra></extra>',
-    } as Data;
-  };
-  const yOrder = r.map((x, i) => `${termLabel(String(x.index_0)).family}: ${labels[i]}`);
-  return (
-    <FigureFrame
-      label="Figure 3.8"
-      caption="Selected adjusted odds ratios from the 2016–2023 logistic model. Estimates are conditional associations, not causal effects; the red interval’s adjusted q-value exceeds 0.05."
-      itemId="report_figure_3_8"
-      page={24}
-      exploring={view !== 'report'}
-      onReset={() => setView('report')}
-      controls={<Segmented label="Terms" value={view} onChange={setView}
-        options={[{ value: 'report', label: 'Report selection (7 terms)' }, { value: 'all', label: 'All model terms' }]} />}
-      downloads={[
-        { label: 'adjusted_selected.csv', path: 'chart_data/report_figure_3_8/adjusted_selected.csv' },
-        { label: 'adjusted_or.csv (all terms)', path: 'models/adjusted_association/adjusted_or.csv' },
-        { label: 'coefficients.csv', path: 'models/adjusted_association/coefficients.csv' },
-      ]}
-      dataView={d && (
-        <DataTable rows={rows} maxHeight={360} columns={[
-          { key: 'index_0', label: 'Term', format: (v) => { const t = termLabel(String(v)); return `${t.family}: ${t.label}`; } },
-          { key: 'odds_ratio', label: 'OR', align: 'right', format: (v) => fmtFixed(v, 2) },
-          { key: 'ci_lower_95', label: '95% CI low', align: 'right', format: (v) => fmtFixed(v, 2) },
-          { key: 'ci_upper_95', label: '95% CI high', align: 'right', format: (v) => fmtFixed(v, 2) },
-          { key: 'fdr_bh_q', label: 'BH q', align: 'right', format: fmtQ },
-        ]} footnote="HC0 robust 95% confidence intervals; Benjamini–Hochberg q-values. The exported formula also includes SPEED_LIMIT_VALID, which the report’s prose enumeration omits (documented export difference)." />
-      )}
-      notes="Log-scaled horizontal axis; the dashed line marks OR = 1. Red = BH-adjusted q > 0.05; blue otherwise."
-    >
-      {!d ? <Loading state={s} /> : (
-        <Plot
-          ariaLabel="Forest plot of adjusted odds ratios on a log scale; pedestrian vs angle OR 10.63, the dark/no-streetlight term in red with q 0.077."
-          height={view === 'report' ? 360 : 1100}
-          data={[trace(false, 'q ≤ 0.05', PALETTE.blue), trace(true, 'q > 0.05', PALETTE.red)]}
-          layout={{
-            margin: { l: view === 'report' ? 280 : 330, r: 20, t: 10, b: 50 },
-            xaxis: { type: 'log', title: { text: 'Adjusted odds ratio (log scale)' } },
-            yaxis: { categoryorder: 'array', categoryarray: yOrder },
-            shapes: [{ type: 'line', x0: 1, x1: 1, yref: 'paper', y0: 0, y1: 1, line: { color: '#555', dash: 'dash', width: 1 } }],
-            legend: { orientation: 'h', y: -0.12 },
-          }}
-        />
-      )}
-    </FigureFrame>
-  );
+export function ReportFigure({ asset, label, caption }: { asset: string; label: string; caption: string }) {
+  const figure = figures[asset];
+  if (!figure) return <FigureFrame label={label} caption={caption}><ErrorNote>Published chart data is unavailable.</ErrorNote></FigureFrame>;
+  const Frame = figure.grid ? GridFigure : FigureWithData;
+  return <Frame figure={figure} label={label} caption={caption} />;
 }

@@ -1,188 +1,224 @@
-"""Verify the published research bundle (web/public/data) without re-running any research.
-
-1. Every published file still matches the SHA-256 recorded in site_manifest.json, and
-   byte-copied files match the export's own hash; nothing internal was published.
-2. Representative values in the published data reproduce the numbers printed in the report.
-3. Every data path referenced by the frontend source exists in the bundle.
-
-Usage: python scripts/verify_site_data.py      (exit code 1 on any failure)
-"""
-
+"""Verify the committed v7 website bundle and representative final-report values."""
 from __future__ import annotations
 
 import csv
-import hashlib
-import json
+import math
 import re
-import sys
-from pathlib import Path
+from collections import Counter, defaultdict
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "web" / "public" / "data"
+from build_site_data import ACCESS_MANIFEST, EXPORT, OUT, PUBLIC_COLUMNS, PUBLISHABLE, ROOT, RUN_ID, load_json, sha256
+
+passed = 0
 failures: list[str] = []
-notes: list[str] = []
-passes = 0
 
 
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global passes
-    if ok:
-        passes += 1
+def check(label, actual, expected=True):
+    global passed
+    if actual == expected:
+        passed += 1
     else:
-        failures.append(f"{name}: {detail}")
+        failures.append(f"{label}: expected {expected!r}, got {actual!r}")
 
 
-def rows(rel: str) -> list[dict]:
-    with open(DATA / rel, encoding="utf-8", newline="") as fh:
-        return list(csv.DictReader(fh))
+def rows(name):
+    with (OUT / name).open(encoding="utf-8", newline="") as stream:
+        return list(csv.DictReader(stream))
 
 
-def f(v: str) -> float:
-    return float(v)
+def file(folder, name):
+    return rows(f"{folder}/{name}.csv")
 
 
-def near(a: float, b: float, decimals: int) -> bool:
-    return abs(round(a, decimals) - b) < 10 ** -(decimals + 3) or abs(a - b) <= 0.5 * 10 ** -decimals
+def one(records, **keys):
+    matches = [row for row in records if all(row[key] == str(value) for key, value in keys.items())]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one record for {keys}, got {len(matches)}")
+    return matches[0]
 
 
-# ---------------------------------------------------------------- 1. integrity
-manifest = json.loads((DATA / "site_manifest.json").read_text(encoding="utf-8"))
-check("run id", manifest["run_id"] == "v6-export-20261120-08", manifest["run_id"])
-check("run status", manifest["status"].startswith("validated"), manifest["status"])
-allowed = {"public_candidate_catalogue", "public_candidate_reference", "aggregate_review"}
-for p in manifest["published_files"]:
-    path = DATA / p["path"]
-    digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
-    check(f"hash {p['path']}", digest == p["published_sha256"], "file changed or missing")
-    if p["transform"] == "byte_copy":
-        check(f"source hash {p['path']}", digest == p["source_sha256"], "differs from export")
-    check(f"access {p['path']}", p["access"] in allowed, p["access"])
-check("no refused files listed", not manifest["refused_files"], str(manifest["refused_files"][:3]))
-for bad in ("joblib", "_internal", "scores_internal", "prepared/"):
-    hits = [p["path"] for p in manifest["published_files"] if bad in p["path"]]
-    check(f"no internal artifact '{bad}'", not hits, str(hits[:3]))
-
-# ---------------------------------------------------------------- 2. report values
-integ = rows("chart_data/report_table_2_1/integrity.csv")[0]
-check("T2.1 rows", integ["rows"] == "248810")
-check("T2.1 columns", integ["source_columns"] == "191")
-check("T2.1 unique ids", integ["unique_crash_ids"] == "248810")
-check("T2.1 duplicates", integ["exact_duplicates"] == "0" and integ["duplicate_ids"] == "0")
-check("T2.1 known outcomes 205,544 (82.61%)", integ["known_outcomes"] == "205544" and near(100 * 205544 / 248810, 82.61, 2))
-
-annual = {r["CRASH_YEAR"]: int(r["value"]) for r in rows("chart_data/report_figure_3_2/annual.csv")}
-check("F3.2 annual sum", sum(annual.values()) == 248810, str(sum(annual.values())))
-check("F3.2 2020 low 9,863", annual["2020"] == 9863 and min(annual.values()) == 9863)
-check("F3.2 2016 high 12,908", annual["2016"] == 12908 and max(annual.values()) == 12908)
-sev = rows("chart_data/report_figure_3_1/severity_counts.csv")
-check("F3.1 severity sum", sum(int(r["count"]) for r in sev) == 248810)
-
-col37 = {r["COLLISION_LABEL"]: r for r in rows("chart_data/report_figure_3_7/collision.csv")}
-ped = col37["Pedestrian"]
-check("F3.7 pedestrian 496/1,846 = 26.87%", ped["known_n"] == "1846" and f(ped["serious_fatal_n"]) == 496 and near(f(ped["share_percent"]), 26.87, 2))
-check("F3.7 head-on 9.48%", near(f(col37["Head-on"]["share_percent"]), 9.48, 2))
-check("F3.7 rear-end 1.74%", near(f(col37["Rear-end"]["share_percent"]), 1.74, 2))
-e1 = rows("chart_data/report_table_e_1/collision.csv")
-check("E.1 common-era known total 77,476", sum(int(r["known_n"]) for r in e1) == 77476)
-check("E.1 serious/fatal total 3,233", sum(f(r["serious_fatal_n"]) for r in e1) == 3233)
-tim = {r["TIME_PERIOD"]: r for r in rows("chart_data/report_table_e_2/time.csv")}
-check("E.2 night 955/16,295 = 5.86%", tim["Night"]["known_n"] == "16295" and near(f(tim["Night"]["share_percent"]), 5.86, 2))
-
-orr = {r["index_0"]: r for r in rows("chart_data/report_figure_3_8/adjusted_selected.csv")}
-p_ = orr["C(COLLISION_LABEL, Treatment(reference='Angle'))[T.Pedestrian]"]
-check("F3.8 pedestrian OR 10.63, CI low 9.35", near(f(p_["odds_ratio"]), 10.63, 2) and near(f(p_["ci_lower_95"]), 9.35, 2))
-# Report prose prints the upper CI as 12.10; the exported value 12.0946 rounds to 12.09 (site-verification finding).
-check("F3.8 pedestrian CI upper 12.0946 (report prose: 12.10)", abs(f(p_["ci_upper_95"]) - 12.0946) < 1e-4)
-notes.append("Report §3.7/abstract print the pedestrian OR upper 95% CI as 12.10; exported value is 12.0946 (12.09 at two decimals).")
-dk = orr["C(ILLUMINATION_LABEL, Treatment(reference='Daylight'))[T.Dark: no streetlights]"]
-check("F3.8 dark/no-streetlight OR 1.20, q 0.077 (> 0.05)", near(f(dk["odds_ratio"]), 1.20, 2) and near(f(dk["fdr_bh_q"]), 0.077, 3) and f(dk["fdr_bh_q"]) > 0.05)
-allor = {r["index_0"]: r for r in rows("models/adjusted_association/adjusted_or.csv")}
-re_ = allor["C(COLLISION_LABEL, Treatment(reference='Angle'))[T.Rear-end]"]
-check("§3.7 rear-end OR 0.45, CI high 0.52", near(f(re_["odds_ratio"]), 0.45, 2) and near(f(re_["ci_upper_95"]), 0.52, 2))
-check("§3.7 rear-end CI lower 0.3949 (report prose: 0.40)", abs(f(re_["ci_lower_95"]) - 0.3949) < 1e-4)
-notes.append("Report §3.7 prints the rear-end OR lower 95% CI as 0.40; exported value is 0.3949 (0.39 at two decimals).")
-
-at = {r["feature"]: r for r in rows("chart_data/report_table_3_1/association_tests.csv")}
-check("T3.1 collision χ² 3159.84, V 0.2020, df 10", near(f(at["COLLISION_LABEL"]["chi2_stat"]), 3159.84, 2) and near(f(at["COLLISION_LABEL"]["cramers_v"]), 0.2020, 4) and at["COLLISION_LABEL"]["degrees_freedom"] == "10")
-check("T3.1 intersection χ² 38.04", near(f(at["INTERSECTION_LABEL"]["chi2_stat"]), 38.04, 2))
-
-mc = {r["model"]: r for r in rows("chart_data/report_table_5_1/model_comparison.csv")}
-h = mc["HistGradientBoosting + collision"]
-check("T5.1 HGB AP 0.1548 / AUC 0.6921 / BA 0.6333 / Brier 0.2028", near(f(h["average_precision"]), 0.1548, 4) and near(f(h["roc_auc"]), 0.6921, 4)
-      and near(f(h["balanced_accuracy_at_0.50"]), 0.6333, 4) and near(f(h["brier_score_uncalibrated"]), 0.2028, 4))
-check("T5.1 LR AUC 0.6990", near(f(mc["Logistic Regression + collision"]["roc_auc"]), 0.6990, 4))
-check("T5.1 RF-no-collision AP 0.0517 / AUC 0.5461", near(f(mc["Random Forest without collision"]["average_precision"]), 0.0517, 4) and near(f(mc["Random Forest without collision"]["roc_auc"]), 0.5461, 4))
-check("T5.1 test n 27,697, prevalence 4.44%", h["test_records"] == "27697" and near(f(h["test_prevalence_percent"]), 4.44, 2))
-check("T5.1 baseline AP documented rounding (exact 0.04444…)", near(f(mc["Majority-class baseline"]["average_precision"]), 0.0444, 4))
-
-q = [r for r in rows("chart_data/report_table_f_1/review_queues.csv") if r["model"].startswith("HistGradientBoosting")]
-q5 = next(r for r in q if r["top_percent_flagged"] == "5")
-check("F.1 HGB top 5%: 310/1,385, 22.38% / 25.18%", q5["records_flagged"] == "1385" and q5["serious_fatal_found"] == "310"
-      and near(f(q5["precision_percent"]), 22.38, 2) and near(f(q5["recall_percent"]), 25.18, 2))
-q20 = next(r for r in q if r["top_percent_flagged"] == "20")
-check("F.1 HGB top 20%: 571/5,540", q20["serious_fatal_found"] == "571" and q20["records_flagged"] == "5540")
-
-cl = rows("chart_data/report_figure_5_2/cluster_size.csv")
-sizes = [int(r["crash_records"]) for r in cl]
-shares = [f(r["serious_fatal_percent"]) for r in cl]
-check("F5.2 cluster sizes 38,811 / 17,472", max(sizes) == 38811 and min(sizes) == 17472)
-check("F5.2 shares 3.16–5.28%", near(min(shares), 3.16, 2) and near(max(shares), 5.28, 2))
-cand = {r["candidate_clusters"]: r for r in rows("models/exploratory_kmeans/candidate_diagnostics.csv")}
-check("§5.5 silhouette 0.1172", near(f(cand["4"]["sampled_silhouette_score"]), 0.1172, 4))
-
-vh = {r["CRASH_YEAR"]: r for r in rows("chart_data/report_table_d_2/valid_hour_coverage.csv")}
-check("D.2 2024 valid hour 387 of 10,228 (3.78%)", vh["2024"]["valid_hour_records"] == "387" and vh["2024"]["total_reports"] == "10228" and near(f(vh["2024"]["valid_hour_percent"]), 3.78, 2))
-d1 = {r["CRASH_YEAR"]: r for r in rows("chart_data/report_table_d_1/annual_record_outcome_coverage.csv")}
-check("D.1 2023 serious/fatal 4.75%", near(f(d1["2023"]["serious_fatal_percent_of_known"]), 4.75, 2))
-check("D.1 pre-2016 serious/fatal blank", d1["2010"]["serious_fatal_percent_of_known"] == "")
-
-g1 = {r["field"]: r for r in rows("chart_data/report_table_g_1/report_display_completeness.csv")}
-check("G.1 speed limit 235,474 (94.64%)", g1["SPEED_LIMIT"]["available_n"] == "235474" and near(f(g1["SPEED_LIMIT"]["available_percent"]), 94.64, 2))
-check("G.1 latitude display 238,556 (95.90%)", g1["DEC_LAT"]["available_n"] == "238556" and near(f(g1["DEC_LAT"]["available_percent"]), 95.90, 2))
-cc = rows("spatial/candidate_coordinate_summary.csv")[0]
-check("§4.3 police-format median 4.16 m, p95 36.91 m, 2,146 > 500 m", near(f(cc["median_difference_m"]), 4.16, 2) and near(f(cc["p95_difference_m"]), 36.91, 2) and cc["candidate_pairs_over_500m"] == "2146")
-
-for g, expected in ((2, 2409), (3, 472)):
-    grid = json.loads((DATA / f"derived/rounded_grid_{g}.json").read_text(encoding="utf-8"))
-    check(f"§4.4 rounded grid {g} max cell {expected}", max(grid["count"]) == expected, str(max(grid["count"])))
-
-# ---------------------------------------------------------------- 3. frontend references
-src = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "web" / "src").rglob("*.tsx"))
-refs = set(re.findall(r"['\"`]((?:chart_data|statistical_tables|model_evaluation|models|spatial|resources|derived|reference_figures)/[^'\"`$]+\.(?:csv|json|geojson|pdf|ipynb|png))['\"`]", src))
-for ref in sorted(refs):
-    check(f"frontend ref {ref}", (DATA / ref).exists(), "missing in bundle")
-for page in (15, 17, 18, 19, 20, 21, 22, 24, 26, 27, 29, 31):
-    check(f"report page image {page}", (DATA / f"reference_figures/report_page_{page}.png").exists())
-
-# ---------------------------------------------------------------- 4. UI regressions (QA 2026-11-20)
-def src_of(rel: str) -> str:
-    return (ROOT / "web" / "src" / rel).read_text(encoding="utf-8")
+def total(records, key):
+    return sum(int(row[key]) for row in records)
 
 
-plot_src = src_of("components/Plot.tsx")
-check("Plot clones layout per render (no autotype leakage)", "structuredClone(baseLayout)" in plot_src)
-fig_src, fig2_src = src_of("research/figures.tsx"), src_of("research/figures2.tsx")
-check("Fig 3.2 numeric axes explicit", fig_src.count("yaxis: { type: 'linear', title: { text: 'Records' } }") >= 4)
-check("Fig 3.3 numeric axes explicit", fig_src.count("type: 'linear', title: { text: 'Crash year' }") == 2)
-check("Fig 2.2 uses explicit magma_r stops (Plotly has no 'Magma' name)", "MAGMA_R" in fig_src and "colorscale: 'Magma'" not in fig_src)
-check("Ch5 calibration axes explicit", "type: 'linear', title: { text: 'Mean predicted probability' }" in fig2_src)
-check("Ch5 ROC/PR axes explicit", "type: 'linear', title: { text: kind === 'pr' ? 'Recall'" in fig2_src)
-check("Grid map reset restores resolution", "setDec('2')" in fig2_src and "dec !== '2'" in fig2_src)
-frame_src = src_of("components/FigureFrame.tsx")
-for removed in ("How this was computed", "Compare with the report", "and exact values"):
-    check(f"FigureFrame no longer renders '{removed}'", removed not in frame_src)
-res_src, ov_src, app_src = src_of("pages/Resources.tsx"), src_of("pages/Overview.tsx"), src_of("content/appendices.tsx")
-check("Resources: removed downloads/dictionary/inventory", all(x not in res_src for x in ("Public data downloads", "Data dictionary and codebooks", "Field inventory")))
-check("Resources: no dead CrashCross repository link", "ExploratoryDataAnalysis/CrashCross" not in res_src)
-check("Overview: Data provenance removed", "Data provenance" not in ov_src)
-check("Appendices: S, contribution/bio and evidence-gate topics removed", all(x not in app_src for x in ("Supplementary notebook analyses", "Short Bio", "Evidence gates for analyses not run")))
-rep_src = src_of("pages/Report.tsx")
-check("Report reader resolves PDF link destinations", "getDestination" in rep_src and "getPageIndex" in rep_src and "onNavigate={goTo}" in rep_src)
-check("Report reader clamps ?page to the page count", "Math.min(Math.max(1, p), d.numPages)" in rep_src)
+def values(row, **expected):
+    for key, value in expected.items():
+        actual = row[key]
+        if isinstance(value, float):
+            places = len(str(value).split(".")[-1])
+            actual = round(float(actual), places)
+        elif isinstance(value, int):
+            actual = int(actual)
+        check(key, actual, value)
 
-print(f"{passes} checks passed, {len(failures)} failed ({len(refs)} frontend data references checked)")
-for n in notes:
-    print("NOTE", n)
-for x in failures:
-    print("FAIL", x)
-sys.exit(1 if failures else 0)
+
+def verify_bundle():
+    policy = load_json(ACCESS_MANIFEST)
+    manifest = load_json(OUT / "site_manifest.json")
+    permitted = {entry["path"]: entry for entry in policy["files"] if entry.get("access") in PUBLISHABLE}
+    published = manifest["published_files"]
+    check("run identifier", manifest["run_id"], RUN_ID)
+    check("scientific approval status", manifest["review_status"], "NOT_APPROVED_FOR_PRODUCTION")
+    check("no duplicate public paths", len({entry["path"] for entry in published}), len(published))
+    check("publication manifest matches access manifest", set(permitted), {entry["path"] for entry in published})
+    check("web directory has exactly the admitted files", {p.relative_to(OUT).as_posix() for p in OUT.rglob("*") if p.is_file()},
+          set(permitted) | {"site_manifest.json"})
+    for entry in published:
+        name = entry["path"]
+        target = OUT / name
+        classification = permitted[name]
+        check(f"{name} access", entry["access"], classification["access"])
+        check(f"{name} classified source hash", entry["source_sha256"], classification["sha256"])
+        check(f"{name} published hash", sha256(target), entry["published_sha256"])
+        check(f"{name} published size", target.stat().st_size, entry["bytes"])
+        if target.name in PUBLIC_COLUMNS:
+            check(f"{name} excludes private score columns", tuple(rows(name)[0]), PUBLIC_COLUMNS[target.name])
+            source = EXPORT / classification["source"]
+            if source.is_file():
+                with source.open(encoding="utf-8", newline="") as stream:
+                    expected = [{col: row[col] for col in PUBLIC_COLUMNS[target.name]} for row in csv.DictReader(stream)]
+                check(f"{name} preserves every public source value", rows(name) == expected)
+        else:
+            check(f"{name} byte-identical source", entry["source_sha256"], entry["published_sha256"])
+    pdf_name = "Final_B8_Submission.pdf"
+    if (ROOT / pdf_name).exists():
+        check("exact final PDF versus root original", sha256(OUT / "resources" / pdf_name), sha256(ROOT / pdf_name))
+    notebook = next(entry for entry in policy["files"] if entry["source"] == "EDA_IT462_Submission_IPYNB.ipynb")
+    check("exact notebook blocked from publication", notebook["access"], "internal_review_only")
+    if (ROOT / notebook["source"]).exists():
+        check("blocked notebook fingerprint", sha256(ROOT / notebook["source"]), notebook["sha256"])
+
+
+def verify_report_structure():
+    report = load_json(ROOT / "web/src/content/report-v7.json")
+    source = (ROOT / "web/src/research/figures.tsx").read_text(encoding="utf-8")
+    definitions = re.findall(r"define\('([^']+)'", source)
+    figures = [b for c in report["chapters"].values() for b in c["blocks"] if b["kind"] == "figure"]
+    tables = [b for c in report["chapters"].values() for b in c["blocks"] if b["kind"] == "table"]
+    check("six chapters and eight ordered appendices", list(report["chapters"]), list("123456ABCDEFGH"))
+    check("25 final PDF analytical figures", len(figures), 25)
+    check("46 final PDF tables", len(tables), 46)
+    check("every report figure is wired to exactly one numerical rendering", Counter(definitions), Counter(b["asset"] for b in figures))
+    for chapter, section in report["chapters"].items():
+        for kind in ("figure", "table"):
+            blocks = [b for b in section["blocks"] if b["kind"] == kind]
+            check(f"{chapter} {kind} numbering", [b["label"] for b in blocks],
+                  [f"{kind.title()} {chapter}.{i}" for i in range(1, len(blocks) + 1)])
+    for folder, name in re.findall(r"\b(fig|tab|model)\('([^']+)'\)", source):
+        directory = {"fig": "figure_data", "tab": "tables", "model": "model_metrics"}[folder]
+        check(f"figure references {name}", (OUT / directory / f"{name}.csv").is_file())
+    for path in re.findall(r"'(spatial/[^']+\.(?:csv|json))'", source):
+        check(f"map references {path}", (OUT / path).is_file())
+    for block in tables:
+        check(f"{block['label']} is rectangular", len({len(row) for row in block["rows"]}), 1)
+
+
+def verify_values():
+    cohorts = file("tables", "tab_1_1_cohorts")
+    values(one(cohorts, cohort="archive_2004_2024"), records=248810)
+    values(one(cohorts, cohort="modern_reports_2016_2024"), records=103890, known_outcomes=86357, serious_fatal=3615, unknown_outcomes=17533)
+    values(one(cohorts, cohort="common_era_reports_2016_2023"), records=93662, known_outcomes=77476, serious_fatal=3233, unknown_outcomes=16186)
+    values(one(cohorts, cohort="ml_train_2016_2021"), records=58660, serious_fatal=2384)
+    values(one(cohorts, cohort="ml_eval_2022_2024"), records=27697, serious_fatal=1231)
+
+    figures = "figure_data"
+    missing = file(figures, "fig_2_2_data")
+    values(one(missing, CRASH_YEAR=2018, field="SPEED_LIMIT"), missing_records=6252, year_records=12417, missing_percent=50.35)
+    values(one(missing, CRASH_YEAR=2024, field="HOUR_OF_DAY"), missing_records=9837, year_records=10228)
+    values(one(missing, CRASH_YEAR=2024, field="ILLUMINATION"), missing_records=10228, missing_percent=100.0)
+    check("Figure 2.1 missingness numerators and denominator", all(
+        math.isclose(float(r["missing_percent"]), 100 * int(r["missing_count"]) / 248810) for r in file(figures, "fig_2_1_data")))
+    monthly = file(figures, "fig_n02b_data")
+    values(one(monthly, CRASH_MONTH=1), blank_percent=2.2)
+    values(one(monthly, CRASH_MONTH=12), blank_percent=100.0)
+    values(one(file(figures, "fig_n01_data"), field="DEC_LAT"), DEC_LONG=0.997)
+    values(one(file(figures, "fig_n01_data"), field="HOUR_OF_DAY"), ILLUMINATION=0.97)
+
+    for panel, expected in (("a", 103890), ("b", 144920)):
+        check(f"modern/archival Figure 3.1 panel {panel} denominator", total(file(figures, f"fig_3_1{panel}_data"), "crash_records"), expected)
+    for panel, expected in (("a", 248810), ("b", 248810), ("c", 248810), ("d", 235041)):
+        check(f"Figure 3.2 panel {panel} denominator", total(file(figures, f"fig_3_2{panel}_data"), "records"), expected)
+    annual = file("tables", "tab_b_1_annual_severity")
+    check("pre-2016 modern share undefined", all(not r["modern_serious_fatal_percent_of_known"] for r in annual[:12]))
+    values(one(annual, CRASH_YEAR=2023), modern_known_records=8886, modern_serious_fatal_records=422, modern_serious_fatal_percent_of_known=4.75)
+    time = [r for r in file(figures, "fig_n03a_data") if r["subset"] == "all years"]
+    values(one(time, HOUR=2), reports=7419, alcohol_flag_set=3064, alcohol_flag_nonmissing=7419, alcohol_flag_percent=41.30)
+    check("2 AM archive alcohol-flag share", round(100 * total(time, "alcohol_flag_set") / total(time, "alcohol_flag_nonmissing"), 2), 8.94)
+    values(one(file(figures, "fig_n03c_data"), MINUTE=0), hour_02_reports=439)
+    values(one(file(figures, "fig_n03d_data"), YEAR=2024), valid_hour_reports=387)
+    check("2 AM versus adjacent hours (archive)", round(7419 / ((6226 + 4411) / 2), 2), 1.39)
+
+    for symbol, count_key, group, expected in (
+        ("n04", "records", "field", 248810), ("3_4", "records", "field", 248810), ("3_5", "records", "variable", 248810),
+    ):
+        groups = defaultdict(list)
+        for row in file(figures, f"fig_{symbol}_data"):
+            groups[row[group]].append(row)
+        for key, group_rows in groups.items():
+            check(f"{symbol} {key} denominator", total(group_rows, count_key), expected)
+    flags = file(figures, "fig_n05a_data")
+    values(one(flags, flag="ALCOHOL_RELATED", status="flag recorded (1)"), share_percent=10.57, known_n=6490)
+    values(one(flags, flag="SPEEDING", status="flag recorded (1)"), share_percent=13.84, known_n=3382)
+    for row in file(figures, "fig_n06a_data"):
+        check(f"{row['variable']} exact outlier count", total(
+            [r for r in file(figures, "fig_n06b_data") if r["variable"] == row["variable"]], "records"), int(row["flier_count"]))
+    correlation = file(figures, "fig_3_6_data")
+    check("correlation pairwise counts do not exceed archive", all(0 < int(r["pairwise_n"]) <= 248810 for r in correlation))
+
+    shares = file(figures, "fig_3_7_data")
+    values(one(shares, category="Hit pedestrian", panel="Collision type"), crashes=1846, serious_or_fatal=496, severe_percent=26.87)
+    values(one(shares, category="Angle", panel="Collision type"), crashes=20940, serious_or_fatal=697, severe_percent=3.33)
+    coverage = file("tables", "tab_outcome_coverage_by_collision")
+    values(one(coverage, COLLISION_LABEL="Hit pedestrian"), all_reports=2781, known=1846, unknown=935, coverage_percent=66.38)
+    values(one(coverage, COLLISION_LABEL="Angle"), all_reports=25150, known=20940, unknown=4210, coverage_percent=83.26)
+    bounds = file(figures, "fig_n08_data")
+    for group, lower, upper in (("Hit pedestrian", 17.84, 51.46), ("Angle", 2.77, 19.51)):
+        projected = [float(r["share_all_reports_percent"]) for r in bounds if r["collision_group"] == group]
+        check(f"{group} all-report lower severity bound", round(min(projected), 2), lower)
+        check(f"{group} all-report upper severity bound", round(max(projected), 2), upper)
+    values(one(file("tables", "tab_3_1_association_tests"), feature="COLLISION_LABEL"), chi2_stat=3159.84, degrees_freedom=10, cramers_v=0.202)
+    values(one(file(figures, "fig_3_8_data"), level="Hit pedestrian"), odds_ratio=10.633, ci_lower_95=9.347, ci_upper_95=12.095)
+    sensitivity = [float(r["odds_ratio"]) for r in file(figures, "fig_n09_data") if r["level"] == "Hit pedestrian"]
+    check("four adjusted specifications", len(sensitivity), 4)
+    check("adjusted hit-pedestrian sensitivity range", (round(min(sensitivity), 3), round(max(sensitivity), 3)), (10.453, 10.725))
+
+    stages = file("spatial", "tab_e_1b_coordinate_stages")
+    values(one(stages, stage="candidate coordinate pairs"), records=238556)
+    historical, common = (file("spatial", f"fig_4_{index}_grid") for index in (1, 2))
+    for records, counts in ((historical, {"reports": 238168}), (common, {"reports": 93184, "known_outcomes": 77081,
+                    "serious_fatal_events": 3213, "ped_or_cyclist_reports": 3296})):
+        for key, expected in counts.items():
+            check(f"spatial {key} in extent", total(records, key), expected)
+        check("one aggregate per 0.01° grid cell", len({(r["ix"], r["iy"]) for r in records}), len(records))
+        check("grid contains bin edges, not source coordinates", all(
+            math.isclose(float(r["lon_max"]) - float(r["lon_min"]), 0.01) and
+            math.isclose(float(r["lat_max"]) - float(r["lat_min"]), 0.01) for r in records))
+
+    metrics = file("model_metrics", "tab_5_1_model_comparison")
+    expected_ap = [0.0444, 0.1134, 0.1136, 0.0557, 0.1393, 0.0517, 0.1387, 0.1548, 0.1373]
+    check("nine workflows, evaluation AP", [round(float(r["average_precision"]), 4) for r in metrics], expected_ap)
+    check("evaluation population is shared", {int(r["evaluation_records"]) for r in metrics}, {27697})
+    queues = file("model_metrics", "tab_f_1_review_queues")
+    hgb, lookup = "HistGradientBoosting + collision", "Collision lookup (smoothed, m=20)"
+    values(one(queues, workflow=hgb, budget_percent=5.0), records_flagged=1385, serious_fatal_found=310, precision_percent=22.38)
+    values(one(queues, workflow=lookup, budget_percent=5.0), records_flagged=1385, serious_fatal_found=269, precision_percent=19.42)
+    values(one(metrics, workflow="Calibrated Logistic Regression + collision"), brier_score=0.04052, mean_predicted_probability=0.04434)
+    values(one(metrics, workflow=lookup), brier_score=0.04062)
+    bootstrap = file("model_metrics", "tab_ap_block_bootstrap_intervals")
+    check("300 valid bootstrap draws for all nine workflows", [int(r["valid_block_draws"]) for r in bootstrap], [300] * 9)
+    values(one(file("model_metrics", "tab_paired_ap_differences"), workflow_a=hgb, workflow_b=lookup),
+           ap_difference_point=0.0412, ci_2_5=0.0288, ci_97_5=0.0574, valid_block_draws=300)
+    reliability = file("model_metrics", "fig_n11_reliability")
+    check("reliability bins contain multiple evaluation records", min(int(r["records"]) for r in reliability) > 1)
+    for name, axes in (("fig_n10_pr_curves", ("precision", "recall")), ("fig_n12_roc_curves", ("false_positive_rate", "true_positive_rate"))):
+        curve = file("model_metrics", name)
+        check(f"{name} only unit interval coordinates", all(0 <= float(r[field]) <= 1 for r in curve for field in axes))
+
+
+if __name__ == "__main__":
+    verify_bundle()
+    verify_report_structure()
+    verify_values()
+    print(f"{passed} v7 checks passed, {len(failures)} failed")
+    for failure in failures:
+        print(f"FAIL {failure}")
+    raise SystemExit(bool(failures))

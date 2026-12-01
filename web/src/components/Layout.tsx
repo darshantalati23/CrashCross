@@ -28,17 +28,23 @@ function ScrollManager() {
       window.scrollTo(0, 0);
       return;
     }
-    // Content (figures) loads asynchronously; retry briefly until the anchor exists.
-    let tries = 0;
+    // Figures load asynchronously and can change the height above a deep link.
     const id = decodeURIComponent(hash.slice(1));
-    const t = setInterval(() => {
-      const el = document.getElementById(id);
-      if (el || ++tries > 30) {
-        clearInterval(t);
-        el?.scrollIntoView({ block: 'start' });
-      }
-    }, 100);
-    return () => clearInterval(t);
+    const main = document.getElementById('main');
+    if (!main) return;
+    const align = () => document.getElementById(id)?.scrollIntoView({ block: 'start' });
+    const observer = new ResizeObserver(align);
+    const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    const stop = () => {
+      observer.disconnect();
+      window.clearTimeout(timeout);
+      inputs.forEach((event) => window.removeEventListener(event, stop));
+    };
+    const timeout = window.setTimeout(stop, 5000);
+    observer.observe(main);
+    inputs.forEach((event) => window.addEventListener(event, stop, { passive: true }));
+    align();
+    return stop;
   }, [pathname, hash]);
   return null;
 }

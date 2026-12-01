@@ -1,0 +1,8 @@
+severity_code,crash_records,label,binary_outcome,percent_of_reports
+0,56284,Not injured (property damage only),other known,54.176532871306186
+1,604,Fatal,serious/fatal,0.5813841563191837
+2,3011,Suspected serious injury,serious/fatal,2.898257772644143
+3,18064,Suspected minor injury,other known,17.387621522764462
+4,8394,Possible injury,other known,8.079699682356338
+8,12202,"Injury, unknown severity",unknown,11.745115025507749
+9,5331,Unknown if injured,unknown,5.131388969101935

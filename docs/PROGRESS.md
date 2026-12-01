@@ -2,6 +2,19 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-01 — Milestone 10: final v7 submission candidate
+- Transcribed six chapters and Appendices A–H against the 68-page PDF. Rebuilt 25 analytical
+  figures from the saved v7 numerical outputs and included 46 tables with the report’s display values.
+- Replaced the v6 public bundle with 98 classified aggregates and the exact final PDF. Added a
+  hash-pinned publication manifest and omitted individual score columns and review-only artifacts.
+- Retained the existing routes and EDAgent upload pipeline. Updated PDF navigation and Resources.
+- Validated 745 data, hash and figure-wiring checks, 69 API tests, four frontend regressions and the
+  production build. Exercised responsive navigation, plot hover/zoom/reset, PDF navigation and the
+  exact PDF download in the browser. A synthetic upload through the local API proxy verified
+  profiling, missingness, filtering and chart values.
+- Release blocker remains: the exact notebook has record-level output in cell 8. It was fingerprinted
+  and excluded from the public bundle. The local candidate was not deployed.
+
 ## 2026-11-20 — Milestone 9: full-table lookup and no-AI search
 - Fixed the observed lookup failure: named records now have an approved `lookup_rows` operation,
   and the planner is told not to substitute a top-N aggregation or infer absence from examples.

@@ -10,15 +10,30 @@ import { ErrorNote, Segmented, Spinner } from '../components/ui';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-const PDF_URL = `${DATA_BASE}/resources/report.pdf`;
-const DOWNLOAD_NAME = 'EDA_report_Allegheny_crashes_GroupB8.pdf';
+const DOWNLOAD_NAME = 'Final_B8_Submission.pdf';
+const PDF_URL = `${DATA_BASE}/resources/${DOWNLOAD_NAME}`;
+const PAGE_COUNT = 68;
 
 const OUTLINE: [string, number][] = [
-  ['Title page', 1], ['Contents', 5], ['List of figures', 7], ['List of tables', 9], ['Abstract', 10],
-  ['1 Introduction', 11], ['2 Data Cleaning', 13], ['3 Visualization', 17], ['4 Feature Engineering', 25],
-  ['5 Model Fitting', 28], ['6 Conclusion & Future Scope', 32], ['Appendix A', 35], ['Appendix B', 37], ['Appendix C', 38],
-  ['Appendix D', 39], ['Appendix E', 41], ['Appendix F', 43], ['Appendix G', 45], ['Group contribution', 48], ['Short bio', 49], ['References', 50],
+  ['Title page', 1], ['Contents', 5], ['List of figures', 7], ['List of tables', 9], ['Abstract', 11],
+  ['1 Introduction', 12], ['2 Data Cleaning', 14], ['3 Visualization', 20], ['4 Feature Engineering', 34],
+  ['5 Model Fitting', 39], ['6 Conclusion & Future Scope', 45], ['Appendices', 48],
+  ['Appendix A', 49], ['Appendix B', 51], ['Appendix C', 52], ['Appendix D', 54],
+  ['Appendix E', 57], ['Appendix F', 58], ['Appendix G', 62], ['Appendix H', 64],
+  ['Group contribution', 66], ['Short bio', 67], ['References', 68],
 ];
+
+// Three contents links in the source PDF point to preceding pages. Keep the
+// downloadable PDF byte-identical and correct these destinations in the reader.
+const CONTENTS_LINKS: Record<string, [number, string]> = {
+  'chapter*.1': [7, 'List of figures'],
+  'chapter*.2': [9, 'List of tables'],
+  '237R': [68, 'References'],
+};
+
+function clampPage(value: number, total: number) {
+  return Math.min(total, Math.max(1, Number.isFinite(value) ? Math.trunc(value) : 1));
+}
 
 function usePrefersReducedMotion() {
   const [r, setR] = useState(() => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -110,11 +125,12 @@ function PdfPage({ doc, pageNumber, height, lazy = false, onNavigate }: {
       const resolved = await Promise.all(
         raw.map(async (a: { id: string; rect: number[]; dest?: unknown; url?: string }, i: number) => {
           const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(a.rect);
-          const target = a.url ? null : await resolveDestPage(doc, a.dest);
+          const correction = CONTENTS_LINKS[a.id] ?? (typeof a.dest === 'string' ? CONTENTS_LINKS[a.dest] : undefined);
+          const target = a.url ? null : correction?.[0] ?? await resolveDestPage(doc, a.dest);
           return {
             key: `${a.id ?? i}`, left: Math.min(x1, x2), top: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1),
             url: a.url, dest: a.dest, target,
-            title: a.url ? `Open ${a.url} in a new tab` : linkLabel(a.dest, target),
+            title: a.url ? `Open ${a.url} in a new tab` : correction ? 'Go to ' + correction[1] + ' (page ' + target + ')' : linkLabel(a.dest, target),
           };
         }),
       );
@@ -194,7 +210,8 @@ export function ReportPage() {
   const reduced = usePrefersReducedMotion();
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState(() => Math.max(1, Number(params.get('page')) || 1));
+  const [page, setPage] = useState(() => clampPage(Number(params.get('page')), PAGE_COUNT));
+  const [pageLabels, setPageLabels] = useState<string[] | null>(null);
   const [zoom, setZoom] = useState(1);
   const [isWide, setIsWide] = useState(() => window.innerWidth >= 1024);
   const [mode, setMode] = useState<'book' | 'scroll'>(() => (window.innerWidth >= 1024 && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'book' : 'scroll'));
@@ -204,7 +221,8 @@ export function ReportPage() {
   const stage = useRef<HTMLDivElement | null>(null);
   const [stageH, setStageH] = useState(700);
   const scrollBox = useRef<HTMLDivElement | null>(null);
-  const total = doc?.numPages ?? 50;
+  const total = doc?.numPages ?? PAGE_COUNT;
+  const navigation = useRef(0);
   const suppressVisible = useRef(0); // ignore page-visibility updates while we scroll programmatically
 
   useEffect(() => {
@@ -213,9 +231,9 @@ export function ReportPage() {
     task.promise
       .then((d) => {
         if (!alive) return;
-        // Clamp out-of-range deep links (e.g. ?page=51) before the first render with the document.
-        setPage((p) => Math.min(Math.max(1, p), d.numPages));
+        setPage((p) => clampPage(p, d.numPages));
         setDoc(d);
+        void d.getPageLabels().then((labels) => { if (alive) setPageLabels(labels); }).catch(() => undefined);
       })
       .catch((e: Error) => alive && setError(e.message));
     return () => {
@@ -253,7 +271,9 @@ export function ReportPage() {
 
   const goTo = useCallback(
     async (target: number) => {
-      const t = Math.min(Math.max(1, target), total);
+      const request = ++navigation.current;
+      const t = clampPage(target, total);
+      setFlip(null);
       if (effectiveMode === 'scroll') {
         setPage(t);
         suppressVisible.current = Date.now() + 1200;
@@ -270,24 +290,24 @@ export function ReportPage() {
       const backN = forward ? nxt[0] : nxt[nxt.length - 1];
       try {
         const [front, back] = await Promise.all([snapshot(doc, frontN, pageH), snapshot(doc, backN, pageH)]);
+        if (request !== navigation.current) return;
         // Underneath the moving leaf: the page that stays put plus the newly revealed page.
         const under = forward ? [cur[0], nxt[1] ?? nxt[0]] : [nxt[0], cur[cur.length - 1]];
         setFlip({ dir: forward ? 1 : -1, front, back, under: cur.length === 1 || nxt.length === 1 ? (forward ? nxt : cur) : under });
         setTimeout(() => {
+          if (request !== navigation.current) return;
           setPage(t);
           setFlip(null);
         }, 650);
       } catch {
-        setPage(t);
+        if (request === navigation.current) setPage(t);
       }
     },
     [effectiveMode, page, total, reduced, doc, flip, pageH],
   );
 
-  const step = effectiveMode === 'book' ? (page <= 1 ? 1 : 2) : 1;
   const next = () => goTo(effectiveMode === 'book' ? (spread[spread.length - 1] + 1) : page + 1);
   const prev = () => goTo(effectiveMode === 'book' ? spread[0] - 1 : page - 1);
-  void step;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -317,11 +337,11 @@ export function ReportPage() {
         <div>
           <h1 className="font-serif text-3xl font-semibold">The report</h1>
           <p className="mt-1 text-ink-soft">
-            “Exploratory Data Analysis on Road Accidents in Allegheny County, Pennsylvania” — Group B8, IT 462, 18 November 2026 · 50 pages.
+            “Exploratory Data Analysis on Road Accidents in Allegheny County, Pennsylvania” — Group B8, IT 462, 1 December 2026 · {total} pages.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <a className="btn-primary" href={PDF_URL} download={DOWNLOAD_NAME}><Download aria-hidden className="h-4 w-4" /> Download PDF (1.4 MB)</a>
+          <a className="btn-primary" href={PDF_URL} download={DOWNLOAD_NAME}><Download aria-hidden className="h-4 w-4" /> Download PDF</a>
           <a className="btn-secondary" href={PDF_URL} target="_blank" rel="noreferrer"><ExternalLink aria-hidden className="h-4 w-4" /> Open in browser viewer</a>
         </div>
       </div>
@@ -341,8 +361,9 @@ export function ReportPage() {
               onBlur={() => goTo(Number(pageInput) || page)}
             />
             of {total}
+            {pageLabels && page > 1 && <span className="ml-1 text-xs text-ink-faint">(printed {pageLabels[page - 1]})</span>}
           </label>
-          <button type="button" className="btn-secondary" onClick={next} disabled={spread[spread.length - 1] >= total && page >= total || !!flip} aria-label="Next page"><ChevronRight className="h-4 w-4" /></button>
+          <button type="button" className="btn-secondary" onClick={next} disabled={(effectiveMode === 'book' ? spread[spread.length - 1] : page) >= total || !!flip} aria-label="Next page"><ChevronRight className="h-4 w-4" /></button>
           <label className="ml-1 flex items-center gap-1.5 text-sm">
             <span className="hidden sm:inline">Go to</span>
             <select className="input py-1" value="" onChange={(e) => e.target.value && goTo(Number(e.target.value))} aria-label="Jump to section">

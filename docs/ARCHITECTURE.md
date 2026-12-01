@@ -5,7 +5,7 @@
 ```
             ┌──────────────────────── static site (Vercel / any CDN) ───────────────────────┐
  browser ──►│ React SPA (web/dist)                                                           │
-            │  research pages ──fetch──► /data/*.csv|json|png|pdf  (web/public/data, static) │
+            │  research pages ──fetch──► /data/*.csv|json|pdf  (web/public/data, static) │
             │  EDAgent tab ─────fetch──► VITE_EDAGENT_API_URL/api/* ──┐                      │
             └─────────────────────────────────────────────────────────┼──────────────────────┘
                                                                       ▼
@@ -18,10 +18,10 @@
 | Decision | Choice | Why |
 | --- | --- | --- |
 | Research results | Static files served with the site | Fixed, verified results; no server needed; fast and cheap; the site works when the API sleeps |
-| Data source | One explicitly identified export run (`v6-export-20261120-08`), verified at build time | Requirement: never mix runs; COMPLETE.json + manifest hash are checked |
-| Publication filter | Manifest `access` classes | The export already classifies files; internal artifacts never reach the bundle |
-| Frontend | React 18, Vite, TypeScript, Tailwind, Plotly (cartesian bundle), pdf.js | Same stack family as the existing EDAgent frontend; Plotly gives hover/zoom/legend toggling |
-| Charts | Rebuilt client-side from exported CSV/JSON | Exact values, hover denominators, downloads; reference image only where data is not publishable |
+| Data source | One explicitly identified export run (`v7-20261130T171533Z`), verified at build time | Requirement: never mix runs; Completion and source hashes are checked |
+| Publication filter | Manifest `access` classes | The repository records explicit, hash-pinned v7 access classes |
+| Frontend | React 18, Vite, TypeScript, Tailwind, Plotly (cartesian bundle), pdf.js | Same stack family as the existing EDAgent frontend; Plotly provides precise hover and zoom |
+| Charts | Rebuilt client-side from exported CSV/JSON | Exact hover values and denominators, with source downloads on Resources |
 | Report viewer | pdf.js canvas + text layer; custom CSS 3D page-turn | Selectable text, page navigation, zoom, fullscreen; no extra page-flip dependency; graceful fallbacks |
 | Backend | FastAPI, only for EDAgent | Uploads, aggregation, AI calls and exports need server code; research does not |
 | Storage | **None** (no DB, no accounts, no durable uploads) | Not required by any implemented feature; avoids personal-data retention and free-tier DB expiry |
@@ -34,13 +34,10 @@
 
 - `src/main.tsx` — routes (lazy-loaded chapters, report, resources, EDAgent).
 - `src/components/Layout.tsx` — header, research tabs + separated EDAgent tab, mobile menu, hash scrolling.
-- `src/components/FigureFrame.tsx` — every report figure/table: exact caption, "Published report view"
-  vs "Exploring" badge with reset, data table + downloads, provenance from the export catalogue
-  (`derived/catalogue_items.json`), and "Compare with the report" (public page image + reader link).
-- `src/components/Plot.tsx` — lazy Plotly wrapper; responsive margins/fonts on phones; reduced-motion aware.
-- `src/lib/data.ts` — cached CSV/JSON loading; CSV empty cell → `null` (missing, never zero).
-- Progressive disclosure: report "practical example" paragraphs are collapsed by default; data,
-  provenance and supplementary diagnostics are in disclosures.
+- `src/content/ResearchChapter.tsx` renders chapters 1–6 and Appendices A–H using the final PDF transcription.
+- `src/components/FigureFrame.tsx` displays the report caption and view badge, with a reset after zoom.
+- `src/components/Plot.tsx` provides the lazy, responsive Plotly wrapper.
+- `src/lib/data.ts` loads classified CSV/JSON data and keeps missing values as null.
 
 ## Backend structure (`api/app`)
 
@@ -53,8 +50,6 @@ and numeric consistency check · `report.py` HTML/JSON/ZIP exports · `sessions.
 
 ## Data flow for a research figure
 
-`analysis/v6-export-20261120-08/chart_data/report_figure_3_7/collision.csv` →
-`scripts/build_site_data.py` (access check, sha256 check, byte copy) →
-`web/public/data/chart_data/report_figure_3_7/collision.csv` →
-`Figure3_7` in `web/src/research/figures.tsx` (`useCsvs`) → Plotly bars with `known_n`,
-`serious_fatal_n` in hover → `FigureFrame` downloads link to the same file.
+Final Figure 3.11 uses `figure_data/fig_3_7_data.csv` from the saved v7 run. The build verifies the
+access class and source hash before copying the values. `ReportFigure` uses the file for
+categories, Wilson intervals and denominators. The final PDF supplies the figure number and caption.

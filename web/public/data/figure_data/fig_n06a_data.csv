@@ -1,0 +1,4 @@
+variable,n,q1,median,q3,whisker_low,whisker_high,mean,flier_count,rule
+PERSON_COUNT,248810,1.0,2.0,3.0,0,6,2.396222016799968,4652,whiskers at most 1.5*IQR beyond the box
+VEHICLE_COUNT,248810,1.0,2.0,2.0,0,3,1.8313492222981391,7189,whiskers at most 1.5*IQR beyond the box
+INJURY_COUNT,248810,0.0,0.0,1.0,0,2,0.5955789558297496,7287,whiskers at most 1.5*IQR beyond the box

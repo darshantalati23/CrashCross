@@ -1,0 +1,7 @@
+finding,evidence,limitation
+Data integrity,"248,810 reports; SHA-256 verified","reported crashes, not exposure"
+Outcome coverage,"1,846/2,781 known (66.38%); share 26.87% (95% CI 24.90–28.94)",known-outcome shares cannot identify the severity of unresolved records
+2018 speed gap,January 2.2% → December 100.0%; agencies with ≥100 reports range 29.1–58.3%; no state route key 69.4% vs route key recorded 0.3%,cause of the recording change is not identified by the data
+Adjusted associations,10.453–10.725,"conditional associations, not causal effects"
+Model value beyond collision type,best AP HistGradientBoosting + collision 0.1548 vs smoothed lookup 0.1136; paired difference 0.0412 (0.0288 to 0.0574),retrospective ranking of reported crashes; evaluation years previously examined
+Spatial concentration,candidate coordinates among supplied Allegheny County crash records; county membership not independently polygon-verified,not polygon-verified unless a boundary is supplied; not exposure-adjusted

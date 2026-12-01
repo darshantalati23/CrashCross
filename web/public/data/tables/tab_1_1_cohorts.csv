@@ -1,0 +1,8 @@
+cohort,first_year,last_year,records,known_outcomes,serious_fatal,unknown_outcomes,reference_records,reference_serious_fatal,matches_reference
+archive_2004_2024,2004,2024,248810,86357,3615,162453,248810.0,,True
+modern_reports_2016_2024,2016,2024,103890,86357,3615,17533,,,
+common_era_reports_2016_2023,2016,2023,93662,77476,3233,16186,93662.0,,True
+common_era_known_2016_2023,2016,2023,77476,77476,3233,0,77476.0,3233.0,True
+ml_known_2016_2024,2016,2024,86357,86357,3615,0,,,
+ml_train_2016_2021,2016,2021,58660,58660,2384,0,58660.0,,True
+ml_eval_2022_2024,2022,2024,27697,27697,1231,0,27697.0,1231.0,True

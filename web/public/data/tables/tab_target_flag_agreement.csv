@@ -1,0 +1,4 @@
+field,rule,compared_with,eligible_records,disagreements,interpretation
+FATAL,FATAL == 1,severity code 1,103889,0,flag reproduces severity code (definitional)
+FATAL_OR_MAJ_INJ,FATAL_OR_MAJ_INJ == 1,severity code 1 or 2,103889,0,flag reproduces severity code (definitional)
+MAJ_INJ_COUNT,MAJ_INJ_COUNT > 0,severity code 2,103890,91,disagreements are fatal crashes that also contain serious injuries (definitional)

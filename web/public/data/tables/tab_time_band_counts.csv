@@ -1,0 +1,6 @@
+TIME_PERIOD,invalid code,missing,valid 0–23,total
+Afternoon,0,0,71268,71268
+Evening,0,0,49893,49893
+Missing,3781,9988,0,13769
+Morning,0,0,62788,62788
+Night,0,0,51092,51092

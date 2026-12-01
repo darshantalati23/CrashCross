@@ -1,0 +1,5 @@
+comparison,eligible_records,flagged_records,first_eligible_year,last_eligible_year
+FATAL_COUNT > PERSON_COUNT (logical flag),248810,0,2004,2024
+INJURY_COUNT > PERSON_COUNT (logical flag),248810,1,2004,2024
+INJURY_COUNT vs MAJ+MOD+MIN+UNK_INJ_DEG (nonfatal components),182782,743,2004,2018
+TOT_INJ_COUNT vs MAJ+MOD+MIN+UNK_INJ_DEG (nonfatal components),24954,0,2017,2018

@@ -1,0 +1,8 @@
+stage,records,percent_of_reports
+all reports,248810,100.0
+raw DEC_LAT non-missing,238608,95.89968248864595
+raw DEC_LONG non-missing,238600,95.89646718379487
+valid decimal latitude (format + 38–43),238608,95.89968248864595
+valid decimal longitude (format + -82 to -78),238590,95.892448052731
+placeholder pairs excluded,12,0.004822957276636791
+candidate coordinate pairs,238556,95.87878300711387

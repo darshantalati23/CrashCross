@@ -1,0 +1,6 @@
+scenario,hit_pedestrian_percent,angle_percent,difference_points,angle_unknown_share_needed_to_close_gap_if_hitped_s0
+observed known-outcome shares (unknowns excluded),26.868905742145177,3.328557784145177,23.540347958,0.8999004100611461
+common assumption s = 0 (all unknown non-serious),17.835311039194533,2.771371769383698,15.063939269810835,0.8999004100611461
+common assumption s = 1 (all unknown serious/fatal),51.45631067961165,19.51093439363817,31.945376285973477,0.8999004100611461
+"least favourable separate: hit-ped s = 0, angle s = 1",17.835311039194533,19.51093439363817,-1.675623354443637,0.8999004100611461
+"most favourable separate: hit-ped s = 1, angle s = 0",51.45631067961165,2.771371769383698,48.68493891022795,0.8999004100611461

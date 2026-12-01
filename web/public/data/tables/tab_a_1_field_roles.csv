@@ -1,0 +1,20 @@
+column,analytical_role,meaning_or_unit,present,coverage_percent
+DEC_LAT,State-route decimal latitude,degrees north; selected mapping coordinate,True,95.89968248864595
+DEC_LONG,State-route decimal longitude,degrees east; selected mapping coordinate,True,95.89646718379487
+LATITUDE,Police GPS latitude,text 'DD MM:SS.sss'; diagnostic only (format not officially verified),True,95.94509866966762
+LONGITUDE,Police GPS longitude,text 'DDD MM:SS.sss'; diagnostic only (format not officially verified),True,95.94469675656123
+ROUTE,Road-network key,"state route identifier; string, not a measurement",True,58.87544712833086
+SEGMENT,Road-network key,state-road segment identifier; string,True,55.69872593545276
+OFFSET,Road-network reference,linear reference offset; units not verified here,True,61.40227482818214
+STREET_NAME,Unverified local-street reference,name; not globally unique,True,95.05003818174511
+LANE_COUNT,Roadway measurement,travel lanes,True,93.9684900124593
+SPEED_LIMIT,Roadway measurement,"mph; 5–85 retained (range screen, not verification)",True,94.64008681323098
+HOUR_OF_DAY,Time code,0–23 valid; 99 and other values treated as invalid,True,95.98569189341264
+TIME_OF_DAY,Time code,"HHMM; 9999 is a sentinel, not a clock time",True,95.98569189341264
+MAX_SEVERITY_LEVEL,Target source,category code; never used as a predictor,True,100.0
+INJURY_COUNT,Outcome-derived count,nonfatal injured persons; compared with MAJ+MOD+MIN+UNK_INJ_DEG; all years,True,100.0
+TOT_INJ_COUNT,Outcome-derived count,separate total-injury field; populated 2017 onward only,True,36.56685824524738
+FATAL_COUNT,Outcome-derived count,persons killed; consistency check against severity code,True,100.0
+MAJ_INJ_COUNT,Outcome-derived count,suspected serious (major) injuries; not a predictor,True,100.0
+ALCOHOL_RELATED,Recorded crash-factor flag,0/1 as recorded; descriptive comparison only,True,99.99959808689361
+SPEEDING,Recorded crash-factor flag,0/1 as recorded; descriptive comparison only,True,99.99959808689361
