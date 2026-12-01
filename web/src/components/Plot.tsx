@@ -11,22 +11,22 @@ const LazyPlot = lazy(async () => {
 });
 
 export const PALETTE = {
-  primary: '#1f5f8b',
-  secondary: '#c0692b',
-  tertiary: '#5a8f5a',
-  muted: '#9aa4b1',
-  red: '#c0392b',
-  blue: '#2a63b5',
-  grid: '#e7e4dd',
-  ink: '#1c2430',
+  primary: '#0f766e',
+  secondary: '#e63b1f',
+  tertiary: '#2b4c7e',
+  muted: '#7d8a97',
+  red: '#e63b1f',
+  blue: '#0f766e',
+  grid: '#e6e3da',
+  ink: '#0d1318',
 };
 
 const baseLayout: Partial<Layout> = {
-  font: { family: '"Source Sans 3", system-ui, sans-serif', size: 13, color: PALETTE.ink },
+  font: { family: '"Plus Jakarta Sans", system-ui, sans-serif', size: 13, color: PALETTE.ink },
   paper_bgcolor: 'rgba(0,0,0,0)',
   plot_bgcolor: 'rgba(0,0,0,0)',
   margin: { l: 60, r: 20, t: 36, b: 52 },
-  hoverlabel: { bgcolor: '#ffffff', bordercolor: '#c9c4b8', font: { color: PALETTE.ink, size: 13 } },
+  hoverlabel: { bgcolor: '#0b1014', bordercolor: '#0b1014', font: { color: '#f6f5f0', size: 13 } },
   legend: { orientation: 'h', y: -0.2 },
   xaxis: { gridcolor: PALETTE.grid, zeroline: false, automargin: true },
   yaxis: { gridcolor: PALETTE.grid, zeroline: false, automargin: true },
@@ -102,7 +102,7 @@ export function Plot({ data, layout, height = 380, config, ariaLabel, onClick, o
     <div ref={box} role="img" aria-label={ariaLabel} className="w-full min-w-0">
       <Suspense
         fallback={
-          <div className="flex items-center justify-center text-sm text-ink-faint" style={{ height }}>
+          <div className="flex items-center justify-center rounded-xl bg-paper-well/50 font-mono text-xs text-ink-faint" style={{ height }}>
             Loading chart…
           </div>
         }
@@ -118,7 +118,7 @@ export function Plot({ data, layout, height = 380, config, ariaLabel, onClick, o
             displaylogo: false,
             responsive: true,
             modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d'],
-            toImageButtonOptions: { format: 'png', scale: 2 },
+            toImageButtonOptions: { format: 'svg', scale: 2 },
             ...(width < 640 ? { displayModeBar: false } : {}),
             ...config,
           }}

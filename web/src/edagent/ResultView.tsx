@@ -13,7 +13,7 @@ const fmt = (v: unknown) => {
 export function ResultView({ result, compact = false }: { result: ResultBody; compact?: boolean }) {
   const rows = (result.table?.rows ?? []) as Row[];
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {result.figure && (
         <Plot
           ariaLabel={`${result.title}. Values are listed in the table below the chart.`}
@@ -23,16 +23,16 @@ export function ResultView({ result, compact = false }: { result: ResultBody; co
         />
       )}
       {result.notes && result.notes.length > 0 && (
-        <ul className="list-disc space-y-0.5 pl-5 text-sm text-ink-soft">
+        <ul className="list-disc space-y-1 rounded-xl border border-paper-line bg-paper px-4 py-3 pl-8 text-sm text-ink-soft">
           {result.notes.map((n) => <li key={n}>{n}</li>)}
         </ul>
       )}
       {result.facts && !result.figure && (
-        <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[12rem_1fr]">
+        <dl className="grid gap-x-4 gap-y-2 rounded-xl border border-paper-line bg-paper p-4 text-sm sm:grid-cols-[12rem_1fr]">
           {Object.entries(result.facts).map(([k, v]) => (
             <div key={k} className="contents">
               <dt className="font-semibold text-ink">{k.replace(/_/g, ' ')}</dt>
-              <dd className="tabular-nums text-ink-soft">{fmt(v)}</dd>
+              <dd className="font-mono text-xs tabular-nums text-ink-soft">{fmt(v)}</dd>
             </div>
           ))}
         </dl>
@@ -47,7 +47,7 @@ export function ResultView({ result, compact = false }: { result: ResultBody; co
         )
       )}
       {typeof result.rows_used === 'number' && (
-        <p className="text-xs text-ink-faint">
+        <p className="font-mono text-[0.72rem] text-ink-faint">
           Computed by the EDAgent server from {result.rows_used.toLocaleString()} of {result.rows_total?.toLocaleString()} rows.
         </p>
       )}

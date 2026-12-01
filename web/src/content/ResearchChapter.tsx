@@ -18,16 +18,31 @@ const appendixNumbers = 'ABCDEFGH'.split('');
 function ReportTable({ label, caption, rows: [heading, ...rows] }: Extract<Block, { kind: 'table' }>) {
   return (
     <FigureFrame kind="Table" label={label} caption={caption}>
-      <div className="overflow-x-auto rounded-md border border-paper-line" tabIndex={0} role="region" aria-label={label}>
+      <div className="overflow-x-auto rounded-xl border border-ink/15 bg-white shadow-sm" tabIndex={0} role="region" aria-label={label}>
         <table className="w-full border-collapse text-sm">
           <caption className="sr-only">{label}. {caption}</caption>
-          <thead className="bg-[#f3f1ec]">
-            <tr>{heading.map((cell, i) => <th key={i} scope="col" className="px-3 py-2 text-left font-semibold" dangerouslySetInnerHTML={{ __html: cell }} />)}</tr>
+          <thead className="bg-obsidian text-white">
+            <tr>
+              {heading.map((cell, i) => (
+                <th
+                  key={i}
+                  scope="col"
+                  className="px-4 py-3 text-left font-mono text-[0.72rem] font-semibold uppercase tracking-wider text-white/90"
+                  dangerouslySetInnerHTML={{ __html: cell }}
+                />
+              ))}
+            </tr>
           </thead>
-          <tbody>
+          <tbody className="divide-y divide-paper-line">
             {rows.map((row, i) => (
-              <tr className="border-t border-paper-line odd:bg-white even:bg-paper" key={i}>
-                {row.map((cell, j) => <td key={j} className="min-w-16 px-3 py-1.5 align-top tabular-nums" dangerouslySetInnerHTML={{ __html: cell }} />)}
+              <tr className="transition-colors odd:bg-white even:bg-paper/65 hover:bg-accent-soft/45" key={i}>
+                {row.map((cell, j) => (
+                  <td
+                    key={j}
+                    className="min-w-16 px-4 py-2.5 align-top text-ink tabular-nums"
+                    dangerouslySetInnerHTML={{ __html: cell }}
+                  />
+                ))}
               </tr>
             ))}
           </tbody>
@@ -43,7 +58,7 @@ function renderBlock(block: Block, key: number) {
     case 'prose': return <div key={key} className="report-prose mb-4" dangerouslySetInnerHTML={{ __html: block.html }} />;
     case 'figure': return <ReportFigure key={key} asset={block.asset} label={block.label} caption={block.caption} />;
     case 'table': return <ReportTable key={key} {...block} />;
-    case 'heading': return <h3 key={key} id={block.id} className="mb-3 mt-6 scroll-mt-28 font-serif text-xl font-semibold">{block.number} {block.title}</h3>;
+    case 'heading': return <h3 key={key} id={block.id} className="mb-3 mt-8 scroll-mt-32 border-b border-paper-line pb-1.5 font-serif text-xl font-semibold text-ink">{block.number} {block.title}</h3>;
   }
 }
 
@@ -56,9 +71,9 @@ function ChapterBody({ chapter }: { chapter: Chapter }) {
   return <>{sections.map(({ heading, nodes }, i) => heading
     ? <S key={heading.id} number={heading.number} title={heading.title}>
       {nodes}
-      {['6.3', 'H.3'].includes(heading.number) && <div className="mt-4 flex flex-wrap gap-2">
+      {['6.3', 'H.3'].includes(heading.number) && <div className="mt-5 flex flex-wrap gap-2.5">
         <Link className="btn-secondary" to="/resources">Project downloads</Link>
-        <Link className="btn-secondary" to="/edagent">Open EDAgent</Link>
+        <Link className="btn-primary" to="/edagent">Open EDAgent</Link>
       </div>}
     </S>
     : <div key={i} className="mt-5">{nodes}</div>)}</>;
@@ -84,8 +99,13 @@ export function Appendices() {
     <ChapterLayout eyebrow="Appendices A–H" title="Appendices" toc={toc(entries)} pages="48–65 (PDF)"
       lead={report.appendicesLead} prev={{ to: '/conclusion', label: chapters['6'].title }} next={{ to: '/report', label: 'Final report' }}>
       {appendixNumbers.map((number) => (
-        <section key={number} id={'sec-' + number} className="mt-9 scroll-mt-28 border-t border-paper-line pt-5">
-          <h2 className="font-serif text-2xl font-semibold">Appendix {number}. {chapters[number].title}</h2>
+        <section key={number} id={'sec-' + number} className="scroll-mt-32 border-t-2 border-ink/10 pt-9 first:border-t-0 first:pt-2">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <span className="font-stat text-3xl font-bold leading-none text-signal">{number}</span>
+            <h2 className="font-serif text-2xl font-semibold tracking-tight text-ink sm:text-[1.65rem]">
+              Appendix {number}. {chapters[number].title}
+            </h2>
+          </div>
           <ChapterBody chapter={chapters[number]} />
         </section>
       ))}

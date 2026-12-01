@@ -5,45 +5,56 @@
 @layer base {
   html {
     -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
   }
   body {
-    @apply bg-paper font-sans text-ink antialiased;
+    @apply bg-paper font-sans text-ink antialiased selection:bg-signal selection:text-white;
   }
   :focus-visible {
-    outline: 2px solid #1f5f8b;
+    outline: 2px solid #e63b1f;
     outline-offset: 2px;
   }
 }
 
 @layer components {
   .link {
-    @apply text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent;
+    @apply font-semibold text-accent-dark underline decoration-accent/40 decoration-[1.5px] underline-offset-[3px] transition-colors hover:text-signal-dark hover:decoration-signal;
   }
   .btn-primary {
-    @apply inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-accent-dark disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-signal px-5 py-2.5 text-sm font-semibold tracking-tight text-white shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:bg-signal-dark hover:shadow-elevated active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0;
   }
   .btn-secondary {
-    @apply inline-flex items-center gap-1.5 rounded-md border border-paper-line bg-white px-3 py-1.5 text-sm font-medium text-ink hover:bg-paper disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-full border border-ink/20 bg-white px-4 py-2 text-sm font-semibold text-ink shadow-sm transition-all duration-150 hover:border-ink hover:bg-ink hover:text-white active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-dark {
+    @apply inline-flex items-center justify-center gap-2 rounded-full border border-white/25 bg-white/10 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm transition-all duration-150 hover:border-white hover:bg-white hover:text-obsidian disabled:cursor-not-allowed disabled:opacity-50;
   }
   .input {
-    @apply rounded-md border border-paper-line bg-white px-2.5 py-1.5 text-sm text-ink focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30;
+    @apply rounded-lg border border-paper-strong bg-white px-3 py-2 text-sm text-ink transition-colors placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25;
   }
   .card {
-    @apply rounded-lg border border-paper-line bg-paper-card shadow-sm;
+    @apply rounded-xl border border-paper-line bg-paper-card shadow-card;
+  }
+  .plate {
+    @apply rounded-xl border-2 border-ink bg-paper-card shadow-plate;
+  }
+  .eyebrow {
+    @apply font-mono text-[0.72rem] font-semibold uppercase tracking-[0.16em] text-signal;
   }
   .report-prose {
-    @apply max-w-prose text-[1.03rem] leading-[1.7] text-ink;
+    @apply max-w-prose text-[1.02rem] leading-[1.76] text-ink/90;
   }
   .report-prose p {
-    @apply my-3;
+    @apply my-4;
   }
   .report-prose ol {
-    @apply my-3 list-decimal space-y-2 pl-6;
+    @apply my-4 list-decimal space-y-2.5 pl-6;
   }
   .report-prose ul {
-    @apply my-3 list-disc space-y-1 pl-6;
+    @apply my-4 list-disc space-y-2 pl-6;
   }
   .report-prose code {
+    @apply rounded bg-paper-well px-1.5 py-0.5 font-mono text-[0.86em] text-ink;
     overflow-wrap: anywhere;
   }
   .report-prose a {
@@ -53,6 +64,23 @@
   .report-prose figure {
     max-width: none;
   }
+}
+
+/* Subtle engineering survey coordinate grid for dark broadsheet headers & hero stages. */
+.bg-survey-grid {
+  background-color: #0b1014;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.bg-paper-grid {
+  background-color: #f6f5f0;
+  background-image:
+    linear-gradient(to right, rgba(13, 19, 24, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(13, 19, 24, 0.035) 1px, transparent 1px);
+  background-size: 32px 32px;
 }
 
 /* The equation class is emitted by the report transcription, outside Tailwind's TSX scan. */
@@ -77,11 +105,14 @@
   .report-prose > ul,
   .report-prose > h3,
   .report-prose > aside {
-    max-width: 72ch;
+    max-width: 70ch;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   *,
   *::before,
   *::after {
@@ -115,9 +146,9 @@
   border-radius: 2px;
 }
 .pdf-link:hover {
-  background: rgba(31, 95, 139, 0.12);
+  background: rgba(230, 59, 31, 0.14);
 }
 .pdf-link:focus-visible {
-  outline: 2px solid #1f5f8b;
+  outline: 2px solid #e63b1f;
   outline-offset: 1px;
 }

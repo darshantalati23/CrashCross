@@ -1,11 +1,19 @@
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation, Link } from 'react-router-dom';
-import { Menu, X } from 'lucide-react';
+import { Menu, X, FlaskConical, ArrowUpRight } from 'lucide-react';
 
 const TITLES: Record<string, string> = {
-  '/': 'Overview', '/introduction': 'Introduction', '/data-cleaning': 'Data Cleaning', '/visualization': 'Visualization',
-  '/feature-engineering': 'Feature Engineering', '/model-fitting': 'Model Fitting', '/conclusion': 'Conclusion & Future Scope',
-  '/appendices': 'Appendices', '/report': 'Report', '/resources': 'Resources', '/edagent': 'EDAgent',
+  '/': 'Overview',
+  '/introduction': 'Introduction',
+  '/data-cleaning': 'Data Cleaning',
+  '/visualization': 'Visualization',
+  '/feature-engineering': 'Feature Engineering',
+  '/model-fitting': 'Model Fitting',
+  '/conclusion': 'Conclusion & Future Scope',
+  '/appendices': 'Appendices',
+  '/report': 'Report',
+  '/resources': 'Resources',
+  '/edagent': 'EDAgent',
 };
 
 export const RESEARCH_TABS = [
@@ -50,14 +58,17 @@ function ScrollManager() {
 }
 
 const tabClass = ({ isActive }: { isActive: boolean }) =>
-  `whitespace-nowrap rounded-t-md border-b-2 px-2.5 py-2 text-[0.84rem] font-medium transition-colors motion-reduce:transition-none ${
-    isActive ? 'border-accent text-accent-dark' : 'border-transparent text-ink-soft hover:border-paper-line hover:text-ink'
+  `relative whitespace-nowrap rounded-full px-3 py-1.5 text-[0.82rem] font-medium tracking-tight transition-colors duration-100 motion-reduce:transition-none ${
+    isActive
+      ? 'bg-signal text-white font-semibold shadow-sm'
+      : 'text-white/75 hover:bg-white/10 hover:text-white'
   }`;
 
 export function Layout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   useEffect(() => setOpen(false), [pathname]);
+
   // Escape closes the mobile menu and returns focus to its toggle.
   const toggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -71,37 +82,74 @@ export function Layout({ children }: { children: ReactNode }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
+
   // Distinct document title per route.
   useEffect(() => {
     const t = TITLES[pathname] ?? 'Page not found';
     document.title = pathname === '/' ? 'CrashCross — Allegheny County crash records, 2004–2024' : `${t} · CrashCross`;
   }, [pathname]);
+
   const isEdagent = pathname.startsWith('/edagent');
   const skip = () => {
     const main = document.getElementById('main');
     main?.focus();
     main?.scrollIntoView();
   };
+
   return (
     <div className="flex min-h-screen flex-col bg-paper text-ink">
-      <button type="button" onClick={skip} className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-white focus:px-3 focus:py-2">
+      <button
+        type="button"
+        onClick={skip}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-full focus:border-2 focus:border-signal focus:bg-obsidian focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-elevated"
+      >
         Skip to content
       </button>
       <ScrollManager />
-      <header className="sticky top-0 z-40 border-b border-paper-line bg-paper/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 pt-3 lg:px-8">
-          <Link to="/" className="flex items-center gap-2.5">
-            <img src="/favicon.svg" alt="" className="h-7 w-7" />
+
+      <header className="sticky top-0 z-40 border-t-[3px] border-signal border-b border-obsidian-border bg-obsidian text-white shadow-elevated">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 lg:px-8">
+          <Link to="/" className="group flex items-center gap-3">
+            <img src="/favicon.svg" alt="" className="h-9 w-9 rounded-lg border border-white/15 shadow-sm transition-transform group-hover:scale-105 motion-reduce:transition-none" />
             <span className="leading-tight">
-              <span className="block font-serif text-lg font-semibold text-ink">CrashCross</span>
-              <span className="block text-xs text-ink-faint">Allegheny County crash records, 2004–2024 · IT 462 EDA</span>
+              <span className="flex items-center gap-2.5 font-serif text-xl font-semibold tracking-tight text-white sm:text-2xl">
+                CrashCross
+                <span className="hidden rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 font-mono text-[0.65rem] font-medium uppercase tracking-widest text-white/80 sm:inline-block">
+                  IT 462 · Group B8
+                </span>
+              </span>
+              <span className="block text-xs text-white/60">
+                Allegheny County crash records · 2004–2024 investigation
+              </span>
             </span>
           </Link>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-2.5">
+            <div className="hidden items-center gap-2.5 lg:flex">
+              <span className="rounded-full border border-obsidian-border bg-obsidian-surface px-3 py-1 font-mono text-[0.72rem] text-white/75">
+                <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-signal align-middle" aria-hidden />
+                248,810 records
+              </span>
+              <NavLink
+                to="/edagent"
+                className={({ isActive }) =>
+                  `inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-sm font-semibold transition-all duration-150 motion-reduce:transition-none ${
+                    isActive
+                      ? 'border-accent bg-accent text-white shadow-sm'
+                      : 'border-accent/60 bg-accent/20 text-teal-100 hover:border-accent hover:bg-accent hover:text-white'
+                  }`
+                }
+              >
+                <FlaskConical aria-hidden className="h-4 w-4" />
+                <span>EDAgent</span>
+                <ArrowUpRight aria-hidden className="h-3.5 w-3.5 opacity-80" />
+              </NavLink>
+            </div>
+
             <button
               ref={toggle}
               type="button"
-              className="rounded-md p-2 text-ink-soft hover:bg-paper-line/50 lg:hidden"
+              className="rounded-full border border-white/20 bg-obsidian-surface p-2 text-white hover:bg-white/10 lg:hidden"
               aria-expanded={open}
               aria-controls="mobile-nav"
               aria-label={open ? 'Close navigation' : 'Open navigation'}
@@ -111,48 +159,86 @@ export function Layout({ children }: { children: ReactNode }) {
             </button>
           </div>
         </div>
-        <nav aria-label="Research sections" className="mx-auto hidden max-w-7xl flex-wrap gap-x-0.5 px-4 pt-2 lg:flex lg:px-8">
-          {RESEARCH_TABS.map((t) => (
-            <NavLink key={t.to} to={t.to} end={t.end} className={tabClass}>
-              {t.label}
-            </NavLink>
-          ))}
-          <span aria-hidden className="mx-2 my-2 w-px bg-paper-line" />
-          <NavLink to="/edagent" className={tabClass}>
-            EDAgent
-          </NavLink>
+
+        <nav
+          aria-label="Research sections"
+          className="border-t border-obsidian-border bg-obsidian-surface/95"
+        >
+          <div className="mx-auto hidden max-w-7xl items-center gap-1 overflow-x-auto px-4 py-2 lg:flex lg:px-8">
+            {RESEARCH_TABS.map((t) => (
+              <NavLink key={t.to} to={t.to} end={t.end} className={tabClass}>
+                {t.label}
+              </NavLink>
+            ))}
+          </div>
         </nav>
+
         {open && (
-          <nav id="mobile-nav" aria-label="Site navigation" className="border-t border-paper-line px-4 py-2 lg:hidden">
-            <ul className="grid gap-0.5">
-              {[...RESEARCH_TABS, { to: '/edagent', label: 'EDAgent (analysis tool)', end: false }].map((t) => (
+          <nav id="mobile-nav" aria-label="Site navigation" className="border-t border-obsidian-border bg-obsidian-surface px-4 py-4 shadow-elevated lg:hidden">
+            <p className="mb-2 px-2 font-mono text-[0.68rem] font-semibold uppercase tracking-widest text-white/50">
+              Research investigation
+            </p>
+            <ul className="grid gap-1">
+              {RESEARCH_TABS.map((t) => (
                 <li key={t.to}>
                   <NavLink
                     to={t.to}
                     end={t.end}
-                    className={({ isActive }) => `block rounded px-3 py-2 text-sm ${isActive ? 'bg-accent-soft font-semibold text-accent-dark' : 'text-ink-soft'}`}
+                    className={({ isActive }) =>
+                      `block rounded-lg px-3.5 py-2 text-sm transition-colors ${
+                        isActive ? 'bg-signal font-semibold text-white' : 'text-white/80 hover:bg-white/10 hover:text-white'
+                      }`
+                    }
                   >
                     {t.label}
                   </NavLink>
                 </li>
               ))}
             </ul>
+            <div className="mt-4 border-t border-obsidian-border pt-4">
+              <p className="mb-2 px-2 font-mono text-[0.68rem] font-semibold uppercase tracking-widest text-teal-300/80">
+                Separate workspace
+              </p>
+              <NavLink
+                to="/edagent"
+                className={({ isActive }) =>
+                  `flex items-center justify-between rounded-lg border px-3.5 py-2.5 text-sm ${
+                    isActive
+                      ? 'border-accent bg-accent text-white font-semibold'
+                      : 'border-accent/50 bg-accent/15 text-teal-100 font-medium'
+                  }`
+                }
+              >
+                <span className="flex items-center gap-2">
+                  <FlaskConical aria-hidden className="h-4 w-4" />
+                  EDAgent (analyse your own data)
+                </span>
+                <ArrowUpRight aria-hidden className="h-4 w-4 opacity-80" />
+              </NavLink>
+            </div>
           </nav>
         )}
-        {!open && <div className="h-3 lg:hidden" />}
       </header>
+
       <main id="main" tabIndex={-1} className="flex-1 focus:outline-none">
         {children}
       </main>
-      <footer className="border-t border-paper-line bg-white/60">
-        <div className="mx-auto flex max-w-7xl flex-wrap justify-between gap-3 px-4 py-5 text-xs text-ink-faint lg:px-8">
-          <p>
-            Group B8 · IT 462 Exploratory Data Analysis · Dhirubhai Ambani University · Data: WPRDC Allegheny County Crash Data (CC0).
-          </p>
-          <p>
+
+      <footer className="border-t-2 border-ink bg-obsidian text-white">
+        <div className="mx-auto flex max-w-7xl flex-col justify-between gap-5 px-4 py-8 text-xs sm:flex-row sm:items-center lg:px-8">
+          <div className="space-y-1.5">
+            <p className="font-serif text-base font-semibold text-white">
+              CrashCross · IT 462 Exploratory Data Analysis (Group B8)
+            </p>
+            <p className="text-white/65">
+              Dhirubhai Ambani University · Source: WPRDC Allegheny County Crash Data (CC0) · Export{' '}
+              <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[0.7rem] text-white/90">v7-20261130T171533Z</code>
+            </p>
+          </div>
+          <p className="max-w-md rounded-lg border border-obsidian-border bg-obsidian-surface px-4 py-3 leading-relaxed text-white/75">
             {isEdagent
-              ? 'EDAgent analyses only the file you upload; it is separate from the research results.'
-              : 'Figures and tables are drawn from the project’s saved, verified analysis results.'}
+              ? 'EDAgent analyses only the file you upload in session memory; it never reads or modifies the Allegheny County research data.'
+              : 'All research figures and tables reflect saved, verified analysis exports. Counts describe reported crashes, not exposure-adjusted risk.'}
           </p>
         </div>
       </footer>
