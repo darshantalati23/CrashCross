@@ -8,24 +8,27 @@ maps show counts for candidate coordinates and preserve the report’s two cohor
 Appendix F has interactive PR and ROC curves. The published default is restored through each
 figure’s Report view button after zoom.
 
-The download in Resources and Report is a byte copy of the root final PDF. The reader keeps Book and
+The download in Resources and Report is a byte copy of the root final PDF, and Resources provides the
+byte-identical executed submission notebook (`EDA_IT462_Submission_IPYNB.ipynb`). The reader keeps Book and
 Scroll modes, reports both physical and printed page numbers, and corrects three contents
 destinations without modifying the downloadable PDF. Resources lists 98 supporting aggregate files
-from the generated site manifest.
+from the generated site manifest (100 published files total including the PDF and notebook).
+
+The Overview hero includes a desktop-only (`>= 1280px`, fine-pointer, reduced-motion-safe) animated
+cartographic SVG (`HeroArt.tsx`) combining topographic contours, road corridors with moving nodes, and
+intersection ripples in the CrashCross palette.
 
 EDAgent and its API remain on the existing routes. The synthetic upload through the local Vite API
 proxy profiled 3 rows and 1 missing value, filtered to 2 rows and produced a chart total of 10.
 The browser’s file picker could not be driven through the available automation. Grounded lookups
 were exercised by the API tests using the test planner. No live AI provider was configured locally.
 
-## Release blocker
+## Release status
 
-The exact EDA_IT462_Submission_IPYNB.ipynb displays individual crash records and crash reference
-numbers in cell 8. The publication gate excludes it as internal_review_only. Its root SHA-256 is
-7b00c6442016700b288364e1ec5309f3eb85bcaaa73ca25eb591db8728b7df6e.
-An author-supplied submission notebook that is eligible for public release is needed to satisfy the
-download requirement. The migration is local and should stay off the deployment branch until this
-blocker is resolved.
+`EDA_IT462_Submission_IPYNB.ipynb` (SHA-256
+`7b00c6442016700b288364e1ec5309f3eb85bcaaa73ca25eb591db8728b7df6e`) was authorized for public release
+by the project owner as `public_candidate_reference` (sourced from the public WPRDC Allegheny County
+Crash Data release) and published to `web/public/data/resources/EDA_IT462_Submission_IPYNB.ipynb`.
 
 The exact report SHA-256 is
 368f9867b90ed6ef428fc5a76b5ddf67a4c569458efd866d5b7a9685d0d4755b.

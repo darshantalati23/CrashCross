@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { BookOpen, FolderOpen, BarChart3, FlaskConical, ArrowRight } from 'lucide-react';
 import { Callout } from '../components/ui';
+import { HeroArt } from '../components/HeroArt';
 import report from '../content/report-v7.json';
 
 const STATS: { value: string; label: string; note: string }[] = [
@@ -24,8 +25,9 @@ const CHAPTERS = [
 export function Overview() {
   return (
     <div>
-      <section className="border-b border-paper-line bg-white">
-        <div className="mx-auto max-w-7xl px-4 py-10 lg:px-8 lg:py-14">
+      <section className="relative overflow-hidden border-b border-paper-line bg-white">
+        <HeroArt />
+        <div className="relative z-10 mx-auto max-w-7xl px-4 py-10 lg:px-8 lg:py-14">
           <p className="text-sm font-semibold uppercase tracking-wide text-accent">IT 462 Exploratory Data Analysis · Group B8 · Autumn 2026</p>
           <h1 className="mt-2 max-w-4xl font-serif text-3xl font-semibold leading-tight text-ink sm:text-5xl">
             Road accidents in Allegheny County, Pennsylvania

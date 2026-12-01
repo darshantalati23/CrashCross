@@ -60,6 +60,10 @@ def resolve_source(entry: dict, export: Path) -> tuple[Path, tuple[str, ...]]:
         if source.as_posix() != "Final_B8_Submission.pdf" or entry["access"] != "public_candidate_reference":
             raise ValueError("Invalid PDF publication entry")
         return ROOT / source, ()
+    if target.as_posix() == "resources/EDA_IT462_Submission_IPYNB.ipynb":
+        if source.as_posix() != "EDA_IT462_Submission_IPYNB.ipynb" or entry["access"] != "public_candidate_reference":
+            raise ValueError("Invalid notebook publication entry")
+        return ROOT / source, ()
     if (
         len(source.parts) != 2 or source.parts[0] not in RUN_FOLDERS
         or (source.name != "grid_metadata.json" and not re.fullmatch(r"(?:fig|tab|glm|spatial)_[a-z0-9_]+\.(csv|json)", source.name))

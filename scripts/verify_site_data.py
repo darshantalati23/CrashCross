@@ -82,10 +82,11 @@ def verify_bundle():
     pdf_name = "Final_B8_Submission.pdf"
     if (ROOT / pdf_name).exists():
         check("exact final PDF versus root original", sha256(OUT / "resources" / pdf_name), sha256(ROOT / pdf_name))
-    notebook = next(entry for entry in policy["files"] if entry["source"] == "EDA_IT462_Submission_IPYNB.ipynb")
-    check("exact notebook blocked from publication", notebook["access"], "internal_review_only")
-    if (ROOT / notebook["source"]).exists():
-        check("blocked notebook fingerprint", sha256(ROOT / notebook["source"]), notebook["sha256"])
+    notebook_name = "EDA_IT462_Submission_IPYNB.ipynb"
+    notebook = next(entry for entry in policy["files"] if entry["source"] == notebook_name)
+    check("exact notebook approved for publication", notebook["access"], "public_candidate_reference")
+    if (ROOT / notebook_name).exists():
+        check("exact notebook versus root original", sha256(OUT / "resources" / notebook_name), sha256(ROOT / notebook_name))
 
 
 def verify_report_structure():

@@ -2,6 +2,15 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-01 — Milestone 11: downloadable notebook and Overview hero animation
+- Authorized and published `EDA_IT462_Submission_IPYNB.ipynb` (`public_candidate_reference`, byte copy
+  in `web/public/data/resources/`) via `scripts/v7_publication_manifest.json` and `build_site_data.py`,
+  removed the root `.gitignore` exclusion, and added the `Download .ipynb` action on Resources.
+- Added `web/src/components/HeroArt.tsx` to `Overview.tsx`: a combined loop of topographic contours,
+  road corridors with moving nodes, and intersection ripples in the CrashCross palette (`>= 1280px`,
+  hidden on coarse-pointer/touch devices and respecting `prefers-reduced-motion`).
+- Verified `verify_site_data.py` (750 checks), 69 API tests, `web` production build, and `dist/` asset placement.
+
 ## 2026-12-01 — Milestone 10: final v7 submission candidate
 - Transcribed six chapters and Appendices A–H against the 68-page PDF. Rebuilt 25 analytical
   figures from the saved v7 numerical outputs and included 46 tables with the report’s display values.
