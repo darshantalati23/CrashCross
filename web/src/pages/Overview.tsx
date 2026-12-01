@@ -75,9 +75,6 @@ export function Overview() {
                 <span className="font-mono text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-teal-300">
                   Extract anatomy · 2004–2024
                 </span>
-                <span className="rounded-full bg-white/10 px-2.5 py-0.5 font-mono text-[0.65rem] text-white/80">
-                  v7-20261130T171533Z
-                </span>
               </div>
 
               <div className="mt-5 flex items-baseline justify-between gap-4">
@@ -139,10 +136,6 @@ export function Overview() {
                   </p>
                 </div>
               </div>
-
-              <div className="mt-5 rounded-lg border border-signal/35 bg-signal/10 px-3.5 py-2.5 text-xs leading-relaxed text-white/85">
-                <strong className="font-semibold text-white">Denominator rule:</strong> No vehicle-miles-travelled data exists here; every percentage is a share of <em>reported</em> crashes, not crash risk.
-              </div>
             </aside>
           </div>
         </div>
@@ -158,9 +151,6 @@ export function Overview() {
             <span aria-hidden className="hidden text-white/30 sm:inline">|</span>
             <span><strong className="text-white">2024 Gap:</strong> 387 of 10,228 valid hours recorded</span>
           </div>
-          <span className="rounded-full border border-signal/50 bg-signal/15 px-3 py-0.5 font-mono text-[0.68rem] font-semibold uppercase tracking-wider text-red-200">
-            Retrospective · Not for production scoring
-          </span>
         </div>
       </div>
 

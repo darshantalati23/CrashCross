@@ -79,3 +79,92 @@ test('Gemini presets and the requested default render without discovery', () => 
   assert.match(html, /value="gemini-3.5-flash-lite"/);
   assert.match(html, /value="gemini-3-flash-preview"/);
 });
+
+function loadWarmup(apiExports) {
+  const require = createRequire(import.meta.url);
+  const warmupSource = readFileSync(new URL('../src/edagent/warmup.ts', import.meta.url), 'utf8');
+  const warmupCode = ts.transpileModule(warmupSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const context = {
+    exports: {},
+    require: (name) => (name === './api' ? apiExports : require(name)),
+  };
+  vm.runInNewContext(warmupCode, context);
+  return context.exports;
+}
+
+const VALID_HEALTH = {
+  status: 'ok',
+  ai: { server_configured: false, byok_allowed: false, server_providers: [], providers: [] },
+  limits: { max_upload_mb: 10, max_rows: 200000, max_columns: 300, session_ttl_minutes: 60, supported_extensions: ['.csv'] },
+};
+
+test('warmup deduplicates concurrent and repeat calls and caches readiness', async () => {
+  const { ApiError } = client(async () => ({ ok: true, json: async () => ({}) }));
+  const { createWarmupController } = loadWarmup({ api: { health: async () => VALID_HEALTH }, ApiError });
+
+  let calls = 0;
+  let resolveHealth;
+  const ctrl = createWarmupController(() => {
+    calls += 1;
+    return new Promise((resolve) => { resolveHealth = resolve; });
+  });
+
+  assert.equal(ctrl.getSnapshot().status, 'idle');
+  const p1 = ctrl.ensure();
+  const p2 = ctrl.ensure();
+  assert.equal(calls, 1);
+  assert.equal(ctrl.getSnapshot().status, 'loading');
+
+  resolveHealth(VALID_HEALTH);
+  const [s1, s2] = await Promise.all([p1, p2]);
+  assert.equal(s1.status, 'ready');
+  assert.equal(s2.status, 'ready');
+  assert.equal(s1.health.limits.max_upload_mb, 10);
+
+  // Navigating back to EDAgent after readiness completes should not refetch.
+  const s3 = await ctrl.ensure();
+  assert.equal(calls, 1);
+  assert.equal(s3.status, 'ready');
+});
+
+test('warmup transitions cleanly on timeout/error and recovers on retry', async () => {
+  const { api, ApiError } = client((_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+  }));
+  const { createWarmupController } = loadWarmup({ api, ApiError });
+
+  let attempt = 0;
+  const ctrl = createWarmupController(() => {
+    attempt += 1;
+    if (attempt === 1) return api.health({ timeoutMs: 10 });
+    return Promise.resolve(VALID_HEALTH);
+  });
+
+  const failed = await ctrl.ensure();
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.errorCode, 'timeout');
+  assert.match(failed.error, /took too long/i);
+
+  // Ensure repeat ensure() does not auto-spam failed requests until Retry is clicked.
+  const stillFailed = await ctrl.ensure();
+  assert.equal(attempt, 1);
+  assert.equal(stillFailed.status, 'error');
+
+  const recovered = await ctrl.retry();
+  assert.equal(attempt, 2);
+  assert.equal(recovered.status, 'ready');
+  assert.equal(recovered.error, null);
+  assert.equal(recovered.health.status, 'ok');
+});
+
+test('warmup rejects malformed health payloads instead of marking ready', async () => {
+  const { ApiError } = client(async () => ({ ok: true, json: async () => ({}) }));
+  const { createWarmupController } = loadWarmup({ api: { health: async () => ({}) }, ApiError });
+
+  const ctrl = createWarmupController(async () => ({ unexpected: true }));
+  const res = await ctrl.ensure();
+  assert.equal(res.status, 'error');
+  assert.equal(res.errorCode, 'invalid_health');
+});
