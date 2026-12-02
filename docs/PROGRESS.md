@@ -2,6 +2,11 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-02 — Overview Act 03 copy & favicon cache-bust sync
+- Removed the `All classifiers remain NOT_APPROVED_FOR_PRODUCTION.` line from the `Act 03 · Post-Crash Ranking` card in `web/src/pages/Overview.tsx` while keeping all boundary/retrospective ranking wording and manifest `review_status` intact.
+- Updated `web/index.html`, `web/src/components/Layout.tsx`, and `web/vercel.json` to reference `/favicon.svg?v=2` and exclude `favicon.svg` from the SPA rewrite so browser tabs sync with the current header CrashCross logo.
+- Verified `web` production build (`tsc -b && vite build`) and `web/dist/favicon.svg`.
+
 ## 2026-12-01 — Milestone 11: downloadable notebook and Overview hero animation
 - Authorized and published `EDA_IT462_Submission_IPYNB.ipynb` (`public_candidate_reference`, byte copy
   in `web/public/data/resources/`) via `scripts/v7_publication_manifest.json` and `build_site_data.py`,

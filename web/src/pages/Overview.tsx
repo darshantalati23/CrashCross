@@ -271,7 +271,6 @@ export function Overview() {
                   </p>
                   <p className="mt-2 text-sm leading-relaxed text-white/75">
                     Ranking gains over baseline are real but modest, and the strongest signal — collision type — is recorded <em>after</em> the crash occurs.
-                    All classifiers remain <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-xs text-red-200">NOT_APPROVED_FOR_PRODUCTION</code>.
                   </p>
                 </div>
 

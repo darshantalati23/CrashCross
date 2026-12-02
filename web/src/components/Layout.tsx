@@ -116,7 +116,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <header className="sticky top-0 z-40 border-t-[3px] border-signal border-b border-obsidian-border bg-obsidian text-white shadow-elevated">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 lg:px-8">
           <Link to="/" className="group flex items-center gap-3">
-            <img src="/favicon.svg" alt="" className="h-9 w-9 rounded-lg border border-white/15 shadow-sm transition-transform group-hover:scale-105 motion-reduce:transition-none" />
+            <img src="/favicon.svg?v=2" alt="" className="h-9 w-9 rounded-lg border border-white/15 shadow-sm transition-transform group-hover:scale-105 motion-reduce:transition-none" />
             <span className="leading-tight">
               <span className="flex items-center gap-2.5 font-serif text-xl font-semibold tracking-tight text-white sm:text-2xl">
                 CrashCross
