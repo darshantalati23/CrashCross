@@ -54,7 +54,7 @@ export function Chat({ session, health, onResultsChange }: {
     try {
       const c = await api.models({ provider, key: useKey ? byok.trim() : undefined, model: m }, controller.signal);
       if (checkRequest.current !== controller) return;
-      setDiscovered(c.models);
+      setDiscovered((previous) => c.auto ? c.models : [...new Set([...previous, ...c.models])]);
       setCheck(c);
     } catch (e) {
       if (checkRequest.current === controller) setCheckError((e as ApiError).message);
@@ -113,7 +113,8 @@ export function Chat({ session, health, onResultsChange }: {
       <Callout kind="note" title="Chat is optional and not configured on this server">
         <p>
           The EDAgent server has no AI provider key, so dataset chat is turned off. Everything else — overview, quality checks, charts and
-          exports — works without it. Operators can enable chat by setting a provider key (<code className="rounded bg-white/80 px-1 py-0.5 font-mono text-xs">ANTHROPIC_API_KEY</code>, <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-xs">GEMINI_API_KEY</code> or <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-xs">XAI_API_KEY</code>) on the backend (see the
+          exports — works without it. Operators can enable chat by setting a provider key (<code>ANTHROPIC_API_KEY</code>,{' '}
+          <code>GEMINI_API_KEY</code>, <code>XAI_API_KEY</code> or <code>GROQ_API_KEY</code>) on the backend (see the
           deployment guide).
         </p>
       </Callout>
@@ -135,7 +136,7 @@ export function Chat({ session, health, onResultsChange }: {
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label htmlFor="llm-provider" className="block text-sm font-semibold text-ink">Provider</label>
-            <select id="llm-provider" className="input mt-1" value={provider} disabled={busy} onChange={(e) => { setProvider(e.target.value); resetCheck(e.target.value); }}>
+            <select id="llm-provider" className="input mt-1" value={provider} disabled={busy} onChange={(e) => { setProvider(e.target.value); setByok(''); resetCheck(e.target.value); }}>
               {usable.map((p) => <option key={p.id} value={p.id}>{p.label}{p.server_configured ? ' (server key)' : ''}</option>)}
             </select>
           </div>
@@ -154,6 +155,7 @@ export function Chat({ session, health, onResultsChange }: {
           {checking && <button type="button" className="btn-secondary" onClick={cancelCheck}>Cancel check</button>}
         </div>
         {provider === 'gemini' && <p className="text-xs text-ink-soft">Presets have a published free tier; project quotas and billing settings apply. You can chat without checking first. Checks stop within 25 seconds.</p>}
+        {provider === 'groq' && <p className="text-xs text-ink-soft">Use Check key &amp; model to load Groq chat models. Auto selects a model for the active key.</p>}
         {health.ai.byok_allowed && (
           <div className="border-t border-paper-line pt-3">
             <label htmlFor="byok" className="flex items-center gap-2 text-sm font-semibold text-ink"><KeyRound aria-hidden className="h-4 w-4 text-accent" /> API key{cur?.server_configured ? ' (optional — this server has one)' : ''}</label>

@@ -49,6 +49,7 @@ class Settings:
     anthropic_api_key: str = os.environ.get("ANTHROPIC_API_KEY", "")
     gemini_api_key: str = os.environ.get("GEMINI_API_KEY", "")
     xai_api_key: str = os.environ.get("XAI_API_KEY", "")
+    groq_api_key: str = os.environ.get("GROQ_API_KEY", "")
     llm_model: str = os.environ.get("LLM_MODEL", "claude-opus-5-5")
     llm_effort: str = os.environ.get("LLM_EFFORT", "low")
     llm_timeout_seconds: int = _int("LLM_TIMEOUT_SECONDS", 60)
@@ -64,11 +65,14 @@ class Settings:
         return self.max_upload_mb * 1024 * 1024
 
     def server_key(self, provider: str) -> str:
-        return {"anthropic": self.anthropic_api_key, "gemini": self.gemini_api_key, "grok": self.xai_api_key}.get(provider, "").strip()
+        return {
+            "anthropic": self.anthropic_api_key, "gemini": self.gemini_api_key,
+            "grok": self.xai_api_key, "groq": self.groq_api_key,
+        }.get(provider, "").strip()
 
     @property
     def server_providers(self) -> list[str]:
-        return [p for p in ("anthropic", "gemini", "grok") if self.server_key(p)]
+        return [p for p in ("anthropic", "gemini", "grok", "groq") if self.server_key(p)]
 
     @property
     def server_ai_configured(self) -> bool:

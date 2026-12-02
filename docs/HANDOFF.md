@@ -2,6 +2,10 @@
 
 ## Current state
 
+EDAgent supports GroqCloud. Set `GROQ_API_KEY` on the Render API service for shared access, or
+enable `ALLOW_BYOK` for a per-request override. Groq model checks and grounded chat are covered
+by mocked HTTP tests. A live key must be checked after deploying the provider code.
+
 CrashCross uses the final 68-page report for the Overview, six chapters, Appendices A–H, 25 figure
 captions and 46 tables. All 25 analytical figures have interactive Plotly renderings. The fixed-grid
 maps show counts for candidate coordinates and preserve the report’s two cohorts and denominators.

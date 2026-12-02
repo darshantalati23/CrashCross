@@ -1,10 +1,11 @@
-"""Gemini and Grok providers, key handling, model validation and Auto selection (HTTP mocked; no network)."""
+"""Provider key handling, model validation and Auto selection (HTTP mocked; no network)."""
 
 from __future__ import annotations
 
 import asyncio
 import io
 import json
+from dataclasses import replace
 
 import httpx
 import pandas as pd
@@ -18,7 +19,7 @@ from app.sessions import store  # noqa: F401
 from test_api import CSV, upload
 
 client = TestClient(app)
-GKEY, XKEY = "AIzaSECRETgeminikey", "xai-SECRETgrokkey"
+GKEY, XKEY, GROQ_KEY = "AIzaSECRETgeminikey", "xai-SECRETgrokkey", "gsk_mock_groq_key"
 
 
 def test_gemini_preset_check_skips_discovery(monkeypatch):
@@ -127,6 +128,36 @@ def test_grok_explicit_model_validated_and_unavailable(monkeypatch):
     assert auto["auto"] and auto["model"] == "grok-4.3"  # grok-4.3 is the only model the mock lets pass validation
 
 
+def test_groq_server_key_and_auto_model_selection(monkeypatch):
+    config = replace(providers.settings, groq_api_key=GROQ_KEY)
+    monkeypatch.setattr(providers, "settings", config)
+    monkeypatch.setattr(chat_mod, "settings", config)
+
+    def handler(req):
+        assert req.url.host == "api.groq.com"
+        assert req.headers["Authorization"] == f"Bearer {GROQ_KEY}"
+        if req.method == "GET":
+            assert req.url.path == "/openai/v1/models"
+            ids = ["whisper-large-v3", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+            return httpx.Response(200, json={"data": [{"id": model} for model in ids]})
+        assert req.url.path == "/openai/v1/chat/completions"
+        payload = json.loads(req.content)
+        assert payload["reasoning_effort"] == "low" and "tools" not in payload
+        if payload["model"] == "openai/gpt-oss-120b":
+            return httpx.Response(429, json={"error": {"message": "Model rate limit reached"}})
+        assert payload["model"] == "openai/gpt-oss-20b"
+        return httpx.Response(200, json=grok_ok())
+
+    mock(monkeypatch, handler)
+    health = client.get("/api/health").json()["ai"]
+    assert "groq" in health["server_providers"] and GROQ_KEY not in json.dumps(health)
+    response = client.post("/api/models", headers={"X-LLM-Provider": "groq"})
+    assert response.status_code == 200, response.text
+    check = response.json()
+    assert check["model"] == "openai/gpt-oss-20b"
+    assert check["models"] == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+
+
 @pytest.mark.parametrize("provider,key,resp", [
     ("gemini", GKEY, httpx.Response(400, json={"error": {"message": f"API key not valid. Please pass a valid API key. {GKEY}"}})),
     ("gemini", GKEY, httpx.Response(403, json={"error": {"message": "denied"}})),
@@ -174,6 +205,7 @@ def test_server_managed_key_per_provider(monkeypatch):
 @pytest.mark.parametrize("provider,key,model,reply", [
     ("gemini", GKEY, "gemini-2.5-flash", lambda t: gemini_ok(t)),
     ("grok", XKEY, "grok-4.3", lambda t: grok_ok(t)),
+    ("groq", GROQ_KEY, "openai/gpt-oss-120b", lambda t: grok_ok(t)),
 ])
 def test_chat_uses_provider_and_keeps_grounding(monkeypatch, provider, key, model, reply):
     sid = upload().json()["session_id"]

@@ -2,6 +2,11 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-03 — GroqCloud provider for EDAgent
+- Added GroqCloud model discovery and completions with `GROQ_API_KEY` and the existing per-request key option.
+- Added mocked coverage for a server key, Auto model fallback, and the grounded chat path.
+- All 71 API tests and the web production build passed. The site-data verifier passed 749 checks and found one pre-existing Windows checkout mismatch: the root notebook is CRLF and the published copy is LF. Git stores identical bytes for both.
+
 ## 2026-12-02 — Overview Act 03 copy & favicon cache-bust sync
 - Removed the `All classifiers remain NOT_APPROVED_FOR_PRODUCTION.` line from the `Act 03 · Post-Crash Ranking` card in `web/src/pages/Overview.tsx` while keeping all boundary/retrospective ranking wording and manifest `review_status` intact.
 - Updated `web/index.html`, `web/src/components/Layout.tsx`, and `web/vercel.json` to reference `/favicon.svg?v=2` and exclude `favicon.svg` from the SPA rewrite so browser tabs sync with the current header CrashCross logo.

@@ -79,6 +79,7 @@ Providers (`api/app/providers.py`, one small interface: `list_models` + `complet
 | Anthropic | official `anthropic` SDK (`anthropic==2.11.0`), `output_config.effort` = `LLM_EFFORT`, server-side refusal fallbacks (`LLM_FALLBACKS`) | `models.list`; default `LLM_MODEL` (`claude-opus-5-5`) |
 | Gemini | REST `GET /v1beta/models`, `POST /v1beta/models/{model}:generateContent`, key in `x-goog-api-key` | models supporting `generateContent` |
 | Grok (xAI) | REST `GET /v1/models`, `POST /v1/chat/completions`, `Authorization: Bearer` | `grok-*` text models |
+| Groq | REST `GET /openai/v1/models`, `POST /openai/v1/chat/completions`, `Authorization: Bearer` | Supported GroqCloud text models, with GPT-OSS 120B and 20B preferred in Auto |
 
 The Chat tab has a provider selector, a model selector and a password field (shown when BYOK is enabled).
 Gemini defaults to **Gemini 3.1 Flash Lite** (`gemini-3.1-flash-lite`), with immediately available presets for
@@ -102,7 +103,7 @@ Raw rows are not sent.
 
 ## API-key approach
 
-- **Server-managed (default):** `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and/or `XAI_API_KEY` set only in the backend environment. It is never
+- **Server-managed (default):** `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY` and/or `GROQ_API_KEY` set only in the backend environment. A server key is never
   returned by any endpoint (`/api/health` exposes only which providers are configured, as booleans/ids) or bundled in the site.
 - **Bring-your-own-key (optional, `ALLOW_BYOK=true`, off by default):** the user selects a provider and types its key in the
   Chat tab; it is kept in React state only (not localStorage/sessionStorage), sent over HTTPS in the

@@ -1,4 +1,4 @@
-"""LLM providers behind one small interface (Anthropic, Gemini, Grok).
+"""LLM providers behind one small interface (Anthropic, Gemini, Grok, Groq).
 
 Each provider can list the models a key can use and run one text completion. The planner and
 explanation steps in `chat.py` only use `Provider.complete`. A key is only ever sent to the provider
@@ -8,6 +8,7 @@ call, never stored, cached or logged, and are scrubbed from any provider error t
 Endpoints (official docs):
 - Gemini: GET /v1beta/models, POST /v1beta/models/{model}:generateContent, key in `x-goog-api-key`.
 - Grok (xAI): GET /v1/models, POST /v1/chat/completions (OpenAI-compatible), `Authorization: Bearer`.
+- Groq: OpenAI-compatible models and chat endpoints under https://api.groq.com/openai/v1.
 - Anthropic: official `anthropic` SDK (Messages API, models.list).
 """
 
@@ -159,24 +160,22 @@ class Gemini(_Http):
         return text
 
 
-class Grok(_Http):
-    name, label, key_hint, base = "grok", "xAI Grok", "xai-…", XAI_BASE
+class _OpenAICompatible(_Http):
+    api_path = "/v1"
 
     def _headers(self, key):
         return {"Authorization": f"Bearer {key}"}
 
     async def list_models(self, key):
-        body = await self._call(key, "GET", "/v1/models")
+        body = await self._call(key, "GET", f"{self.api_path}/models")
         return [str(m["id"]) for m in body.get("data", []) if isinstance(m, dict) and m.get("id")]
 
-    def rank(self, ids):
-        ok = [i for i in ids if i.startswith("grok") and not re.search(r"image|imagine|video|embed|multi-agent", i)]
-        reasoning = lambda i: "reasoning" in i and "non-reasoning" not in i
-        return sorted(ok, key=lambda i: (-_version(i, "grok"), reasoning(i), i))
+    def _completion_options(self, model, max_tokens):
+        return {"max_completion_tokens": self._budget(max_tokens)}
 
     async def complete(self, key, model, system, user, max_tokens, *, require_text=True):
-        body = await self._call(key, "POST", "/v1/chat/completions", {
-            "model": model, "max_completion_tokens": self._budget(max_tokens),
+        body = await self._call(key, "POST", f"{self.api_path}/chat/completions", {
+            "model": model, **self._completion_options(model, max_tokens),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         })
         choice = (body.get("choices") or [{}])[0]
@@ -187,6 +186,36 @@ class Grok(_Http):
         if require_text and not text.strip():
             raise ChatProviderError("bad_response", "The AI provider returned no text.")
         return text
+
+
+class Grok(_OpenAICompatible):
+    name, label, key_hint, base = "grok", "xAI Grok", "xai-…", XAI_BASE
+
+    def rank(self, ids):
+        ok = [i for i in ids if i.startswith("grok") and not re.search(r"image|imagine|video|embed|multi-agent", i)]
+        reasoning = lambda i: "reasoning" in i and "non-reasoning" not in i
+        return sorted(ok, key=lambda i: (-_version(i, "grok"), reasoning(i), i))
+
+
+class Groq(_OpenAICompatible):
+    name, label, key_hint, base = "groq", "Groq", "gsk_…", "https://api.groq.com"
+    api_path = "/openai/v1"
+
+    async def list_models(self, key):
+        ids = await super().list_models(key)
+        # The catalogue also includes audio, moderation and tool-enabled systems.
+        supported = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b",
+                     "llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+        return [model for model in supported if model in ids]
+
+    def rank(self, ids):
+        return ids  # list_models returns higher-capability text models first.
+
+    def _completion_options(self, model, max_tokens):
+        options = super()._completion_options(model, max_tokens)
+        if model in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+            options["reasoning_effort"] = "low"
+        return options
 
 
 def anthropic_client(key: str) -> anthropic.AsyncAnthropic:
@@ -242,7 +271,7 @@ class Anthropic(Provider):
         return text
 
 
-PROVIDERS: dict[str, Provider] = {p.name: p for p in (Anthropic(), Gemini(), Grok())}
+PROVIDERS: dict[str, Provider] = {p.name: p for p in (Anthropic(), Gemini(), Grok(), Groq())}
 
 
 def get_provider(name: str | None) -> Provider:

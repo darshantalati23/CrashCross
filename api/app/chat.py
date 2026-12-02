@@ -6,7 +6,7 @@ explanation of the computed result → grounding check: every number in the expl
 appear in the computed result (or the question); otherwise the explanation is replaced by a
 deterministic summary. The model never executes code and never supplies statistics.
 
-Providers (Anthropic, Gemini, Grok) sit behind the small interface in providers.py; only `complete` is used here.
+Providers sit behind the small interface in providers.py; only `complete` is used to plan and explain.
 """
 
 from __future__ import annotations

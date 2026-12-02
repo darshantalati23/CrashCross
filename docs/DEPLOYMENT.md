@@ -4,7 +4,7 @@ Two independent parts. The website is static and works on its own. The API is ne
 If the API is asleep or missing, the EDAgent tab shows "Connecting… (can take up to a minute if it was asleep)",
 then an "unreachable / may be starting up" message with **Try again**. All research pages are unaffected.
 
-**Initial deployment is AI-free.** The Render blueprint sets no provider key (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`), and `ALLOW_BYOK=false`.
+**Initial deployment is AI-free.** The Render blueprint sets no provider key, and `ALLOW_BYOK=false`.
 The chat tab therefore says "Chat is optional and not configured on this server". Nothing incurs AI cost.
 
 ## Deployment source: use a personal GitHub repository
@@ -64,19 +64,21 @@ Environment variables:
 | `MAX_SESSIONS` | `8` |
 | `SESSION_MEMORY_BUDGET_MB` | `240` |
 | `SESSION_TTL_MINUTES` | `60` |
-| `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / `XAI_API_KEY` | **leave unset** (chat disabled). Add one or more later as secrets to enable chat for that provider; this incurs API costs |
+| `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / `XAI_API_KEY` / `GROQ_API_KEY` | Leave unset to disable server-managed chat. A configured key enables the corresponding provider and uses its account quota. |
 
 Afterwards open `https://<service>.onrender.com/api/health`.
 
 ### Enable or change AI keys on a live deployment
 
 In Render, select the **EDAgent API service → Environment → Add Environment Variable**. Add
-`GEMINI_API_KEY` for Gemini, `XAI_API_KEY` for Grok, and/or `ANTHROPIC_API_KEY` for Anthropic.
+`GEMINI_API_KEY` for Gemini, `XAI_API_KEY` for xAI Grok, `GROQ_API_KEY` for GroqCloud, and/or `ANTHROPIC_API_KEY` for Anthropic.
 Keep actual key values out of Git, `render.yaml` and Vercel's frontend variables. Key configuration is
 independent of commits: deploy the provider-support code, set the key in Render, then **Save and deploy**.
 To rotate a key later, edit that variable and select **Save and deploy** again; no code commit is needed.
 The restarted backend clears in-memory upload sessions, so re-upload the dataset if necessary.
 The Rows tab's full-table search does not need an AI key and remains available without provider quota.
+
+For GroqCloud, set one `GROQ_API_KEY` value. EDAgent → Chat → **Groq** → **Auto** → **Check key & model** verifies the active key and discovers supported text models. With `ALLOW_BYOK=true`, entering a personal Groq key overrides the server key for requests from that tab. Clearing it restores the server key. Groq applies rate limits across the organization, so keys from the same organization share those limits.
 
 The checked-in blueprint enables auto-deploy (`autoDeploy: true`). Confirm the actual service's linked
 branch and **Auto-Deploy: On Commit** setting in Render; pushing backend changes under `api/` triggers
