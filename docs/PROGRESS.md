@@ -2,6 +2,16 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-03 — EDAgent reliability
+
+- Added full-table entity resolution, separate cohort comparisons, stable roles and a structural import audit.
+- Shared aggregation semantics across analyses and charts. Chat now supports local prompts, comparison
+  follow-ups, structured ambiguity handling and server-rendered findings.
+- Made provider use opt-in in the web workspace, bounded model checks, reduced provider inputs, and
+  fixed passive session retention. Added a demo dataset and reproducible evidence in exports.
+- Verified synthetic and private comparisons locally. The synthetic Groq smoke passed on
+  `openai/gpt-oss-120b`. See VALIDATION for scope and the pre-existing notebook checksum mismatch.
+
 ## 2026-12-03 — GroqCloud provider for EDAgent
 - Added GroqCloud model discovery and completions with `GROQ_API_KEY` and the existing per-request key option.
 - Added mocked coverage for a server key, Auto model fallback, and the grounded chat path.

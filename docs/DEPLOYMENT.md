@@ -46,7 +46,7 @@ New → **Blueprint** → select your personal repo (uses `render.yaml`). Or New
 | Root Directory | `api` |
 | Runtime / Language | Python 3 |
 | Build Command | `pip install --no-cache-dir -r requirements.txt` |
-| Start Command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips="*"` |
+| Start Command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips="*" --no-access-log` |
 | Instance Type | Free |
 | Health Check Path | `/api/health` |
 | Auto-Deploy | On commit (optional) |
@@ -64,7 +64,8 @@ Environment variables:
 | `MAX_SESSIONS` | `8` |
 | `SESSION_MEMORY_BUDGET_MB` | `240` |
 | `SESSION_TTL_MINUTES` | `60` |
-| `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / `XAI_API_KEY` / `GROQ_API_KEY` | Leave unset to disable server-managed chat. A configured key enables the corresponding provider and uses its account quota. |
+| `CHAT_RATE_PER_MIN` / `PROVIDER_RATE_PER_MIN` | Defaults are 12 per IP and session, and 30 shared AI workflows per API process per minute |
+| `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / `XAI_API_KEY` / `GROQ_API_KEY` | Optional. A configured key enables AI planning with that provider and uses its quota. |
 
 Afterwards open `https://<service>.onrender.com/api/health`.
 
@@ -76,9 +77,9 @@ Keep actual key values out of Git, `render.yaml` and Vercel's frontend variables
 independent of commits: deploy the provider-support code, set the key in Render, then **Save and deploy**.
 To rotate a key later, edit that variable and select **Save and deploy** again; no code commit is needed.
 The restarted backend clears in-memory upload sessions, so re-upload the dataset if necessary.
-The Rows tab's full-table search does not need an AI key and remains available without provider quota.
+Rows search, visualisations and the supported local chat prompts remain available without provider quota.
 
-For GroqCloud, set one `GROQ_API_KEY` value. EDAgent → Chat → **Groq** → **Auto** → **Check key & model** verifies the active key and discovers supported text models. With `ALLOW_BYOK=true`, entering a personal Groq key overrides the server key for requests from that tab. Clearing it restores the server key. Groq applies rate limits across the organization, so keys from the same organization share those limits.
+For GroqCloud, set one `GROQ_API_KEY` value. Under **Chat → Provider settings**, choose **Groq → Auto → Check key & model**. A local synthetic smoke test verified Groq. Test a production host separately because regional availability and quotas can differ. With `ALLOW_BYOK=true`, a personal Groq key overrides the server key on individual requests from that tab.
 
 The checked-in blueprint enables auto-deploy (`autoDeploy: true`). Confirm the actual service's linked
 branch and **Auto-Deploy: On Commit** setting in Render; pushing backend changes under `api/` triggers

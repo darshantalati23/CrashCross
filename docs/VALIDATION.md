@@ -1,5 +1,28 @@
 # Validation record
 
+## EDAgent reliability upgrade (2026-12-03)
+
+- Baseline at `fa8fd04` passed 71 API tests, seven frontend checks and the production build. The
+  Windows research verifier passed 749 checks and reported one root notebook CRLF mismatch.
+  The root and public notebook paths point to the same Git blob.
+- The private workbook was read locally. Independent calculations used the 107 complete assessments
+  among 108 named records and 109 imported rows. The old lookup found no abbreviated-name match
+  and returned only the total for the exact name. The upgraded workspace completed the original
+  comparative question locally and matched independently calculated metric ranks and means.
+- The synthetic workbook regression reproduces missed middle names, equal totals, a summary formula and
+  a cached zero for missing inputs. The old lookup would miss “Maya Rao”. The upgraded answer resolves
+  the name, and returns 27 against a reference mean of 27 with a tied rank of 2 of 4 at the 50th percentile.
+- Local Uvicorn through the Vite proxy passed upload, comparison, chart/ZIP parity and session deletion.
+  Phone, tablet and desktop browser layout and interactions remain unverified. Node tests cover the
+  request contract, cancellation, render output and restoration controller.
+- The updated API suite passed 205 tests, including 120 deterministic benchmark cases. All nine
+  Node frontend checks passed. The production build and TypeScript check passed.
+- Synthetic Groq smoke selected `openai/gpt-oss-120b` and correctly summed East revenue to 10.
+  The successful run took 1.59 seconds end to end and made three provider calls, all HTTP 200.
+  Initial runs returned a shorthand discriminator. The planner now normalizes the approved shorthand
+  before schema validation. Other providers are covered by mocked tests.
+- No hosted deployment verification was performed. The production branch and publication bundle were outside the diff.
+
 ## Downloadable notebook & HeroArt update (2026-12-01)
 
 - `python scripts/verify_site_data.py`: 750 checks passed, 0 failed (100 published files in

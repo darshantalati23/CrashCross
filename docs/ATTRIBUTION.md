@@ -9,9 +9,9 @@ the same organization's project. If a licence is later added there, record it he
 
 Adapted (rewritten, not copied verbatim):
 
-- Chat architecture "the backend computes every number; AI only plans and explains", planner rules
+- Chat architecture with server-side computation and planner rules
   (data-not-instructions, clarify/decline, follow-up reuse) — from `backend/app/services/ai/prompts.py`
-  and `grounding.py`; here extended with a numeric grounding check on free-text explanations.
+  and `grounding.py`. EDAgent now renders findings directly from structured results.
 - Provider error categories (auth / rate limit / timeout / unavailable) — from `services/ai/llm.py`;
   here implemented with the official `anthropic` SDK exception classes and HTTP status mapping for Gemini and Grok.
 - Supported-format ideas (delimiter sniffing, zip-bomb guard for XLSX, formula-injection-safe CSV) —

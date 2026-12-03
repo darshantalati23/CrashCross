@@ -1,10 +1,12 @@
-# Handoff — v7 submission migration, 2026-12-01
+# Handoff — EDAgent reliability, 2026-12-03
 
 ## Current state
 
-EDAgent supports GroqCloud. Set `GROQ_API_KEY` on the Render API service for shared access, or
-enable `ALLOW_BYOK` for a per-request override. Groq model checks and grounded chat are covered
-by mocked HTTP tests. A live key must be checked after deploying the provider code.
+The EDAgent reliability upgrade lives on `codex/edagent-reliability`. The core path resolves abbreviated
+labels locally, compares a target to a defined cohort, and renders evidence-backed findings. See
+[EDAgent](EDAGENT.md) for supported operations, role overrides, the import audit and session rules.
+The synthetic Groq check verified model selection and a filtered aggregate on the local host. Configure
+production credentials separately through the Render API service and validate the deployed environment.
 
 CrashCross uses the final 68-page report for the Overview, six chapters, Appendices A–H, 25 figure
 captions and 46 tables. All 25 analytical figures have interactive Plotly renderings. The fixed-grid
@@ -22,10 +24,10 @@ The Overview hero includes a desktop-only (`>= 1280px`, fine-pointer, reduced-mo
 cartographic SVG (`HeroArt.tsx`) combining topographic contours, road corridors with moving nodes, and
 intersection ripples in the CrashCross palette.
 
-EDAgent and its API remain on the existing routes. The synthetic upload through the local Vite API
-proxy profiled 3 rows and 1 missing value, filtered to 2 rows and produced a chart total of 10.
-The browser’s file picker could not be driven through the available automation. Grounded lookups
-were exercised by the API tests using the test planner. No live AI provider was configured locally.
+EDAgent keeps its existing routes and adds an optional role override endpoint. The benchmark and
+integration tests use synthetic datasets. The private source workbook was checked locally and kept offline.
+The Windows notebook checksum mismatch predates the upgrade. The two notebook paths resolve to the same
+Git blob. No research files were rebuilt.
 
 ## Release status
 
