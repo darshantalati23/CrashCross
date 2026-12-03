@@ -1,6 +1,7 @@
 """Local routing for explicit, supported analytical questions."""
 
 import re
+from difflib import SequenceMatcher
 
 
 def plan(operation: str, **params) -> dict:
@@ -30,10 +31,30 @@ _PEER_QUESTION = re.compile(
     r"(?: (?:according|acc) to this data)?(?:[?.,;:! ]+(?:give|use|choose|pick) .*)?[?!.]*",
     re.I,
 )
+_MARKS_COMPARISON = re.compile(
+    r"compare (?:the student )?(?P<entity>.+?)['’]s (?:marks|scores|grades) (?:with|against|to) "
+    r"(?:the )?(?P<statistics>[^\W\d_]+(?: and [^\W\d_]+)?)(?: (?:marks|scores|grades))?",
+    re.I,
+)
+
+
+def _summary_statistic(word: str) -> bool:
+    for term in ("mean", "median", "average"):
+        if SequenceMatcher(None, word, term).ratio() >= 0.9:
+            return True
+        if any(word == term[:i] + term[i + 1] + term[i] + term[i + 2:] for i in range(len(term) - 1)):
+            return True
+    return False
+
+
+def _marks_comparison(text: str) -> re.Match | None:
+    match = _MARKS_COMPARISON.fullmatch(text)
+    # Allow spelling slips in statistical terms only within this comparison pattern.
+    return match if match and all(_summary_statistic(w) for w in _key(match["statistics"]).split(" and ")) else None
 
 
 def comparison_requested(question: str) -> bool:
-    return bool(_PEER_QUESTION.fullmatch(question.strip()) or re.search(
+    return bool(_PEER_QUESTION.fullmatch(question.strip()) or _marks_comparison(question.strip().rstrip("?! .")) or re.search(
         r"\b(?:percentile|relative to (?:\w+ )?(?:peers|classmates)|compared (?:with|to) (?:the )?(?:cohort|class|average|median))\b",
         question, re.I,
     ))
@@ -84,13 +105,16 @@ def local_plan(question: str, overview: dict, previous: dict | None) -> dict | N
         interval = {"daily": "day", "weekly": "week", "monthly": "month", "quarterly": "quarter", "yearly": "year"}[_key(match[1])]
         return plan("chart", chart_type="line", x=date, y=target, interval=interval, agg="mean")
 
-    match = _PEER_QUESTION.fullmatch(text)
+    marks_question = _marks_comparison(text)
+    match = _PEER_QUESTION.fullmatch(text) or marks_question
     labels = [c["name"] for c in overview["column_info"] if c.get("role") == "entity"]
-    if match and match["label"]:
+    if match and match.groupdict().get("label"):
         qualified = [c for c in labels if _key(match["label"]) in _key(c).split()]
         labels = qualified or labels
-    if match and len(labels) == 1 and 0 < len(numeric) <= 20:
-        return plan("compare_entity", entity_column=labels[0], entity=match["entity"].strip(" \"'"))
+    metrics = [c for c in numeric if re.search(r"\b(?:marks?|grades?|scores?)\b", c, re.I)] if marks_question else numeric
+    if match and len(labels) == 1 and 0 < len(metrics) <= 20:
+        return plan("compare_entity", entity_column=labels[0], entity=match["entity"].strip(" \"'"),
+                    **({"columns": metrics} if marks_question else {}))
 
     if not previous or previous.get("operation") != "compare_entity":
         return None

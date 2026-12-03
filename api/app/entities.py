@@ -57,18 +57,30 @@ def match_entity(series: pd.Series, value: str, *, strict: bool = False) -> tupl
     # ponytail: bound approximate matching over distinct labels. A skipped fuzzy scan is disclosed.
     if len(vocabulary) > 10_000:
         return result(exact, "fuzzy_skipped")
-    if not target.replace(" ", "").isalpha() or len(target) < 5:
+    if not all(token.isalpha() for token in query) or len(target) < 5:
         return result(exact, "none")
+    # An accidental held key can inflate an otherwise exact name, e.g. "marianaaa".
+    spelling = re.sub(r"([^\W\d_])\1{2,}", r"\1", " ".join(query))
     scored = []
     for label, parts in vocabulary.items():
         if not parts or any(not part.isalpha() for part in parts):
             continue
-        forms = {label}
+        forms = {" ".join(parts)}
+        if len(query) == 1:
+            forms.update(parts)
         if len(query) == 2 and len(parts) >= 2:
             forms.add(f"{parts[0]} {parts[-1]}")
-        score = max((SequenceMatcher(None, target, form).ratio()
-                     for form in forms if abs(len(target) - len(form)) <= 3), default=0)
+        score = max((SequenceMatcher(None, spelling, form).ratio()
+                     for form in forms if abs(len(spelling) - len(form)) <= 3), default=0)
         if score >= 0.82:
             scored.append((score, label))
-    best = {label for _, label in sorted(scored, key=lambda item: (-item[0], item[1]))[:4]}
-    return result(exact, "fuzzy", series[labels.isin(best)].drop_duplicates().head(4).tolist())
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    if scored:
+        score, winner = scored[0]
+        runner_up = scored[1][0] if len(scored) > 1 else 0
+        hits = labels.eq(winner).fillna(False)
+        if len(spelling) >= 5 and score >= 0.90 and score - runner_up >= 0.08 and hits.sum() == 1:
+            return result(hits, "fuzzy_corrected")
+    best = [label for _, label in scored[:4]]
+    candidates = [series[labels.eq(label).fillna(False)].iloc[0] for label in best]
+    return result(exact, "fuzzy", candidates)

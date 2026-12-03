@@ -3,8 +3,9 @@ import { DataTable, Disclosure } from '../components/ui';
 import type { ResultBody } from './api';
 import type { Cell, Row } from '../lib/data';
 
-const fmt = (v: unknown) => {
+export const formatResultValue = (v: unknown, identifier = false) => {
   if (v === null || v === undefined) return '–';
+  if (identifier) return String(v);
   if (typeof v === 'number') return Number.isInteger(v) ? v.toLocaleString('en-US') : v.toLocaleString('en-US', { maximumSignificantDigits: 5 });
   if (typeof v === 'boolean') return v ? 'true' : 'false';
   return String(v);
@@ -13,13 +14,17 @@ const fmt = (v: unknown) => {
 export function ResultView({ result, compact = false }: { result: ResultBody; compact?: boolean }) {
   const rows = (result.table?.rows ?? []) as Row[];
   const comparison = result.operation === 'compare_entity';
-  const columns = (result.table?.columns ?? []).map((c) => ({ key: c, label: c.replaceAll('_', ' '), format: (v: Cell) => fmt(v) }));
+  const records = result.operation === 'lookup_rows' || result.operation === 'rank';
+  const columns = (result.table?.columns ?? []).map((c) => ({
+    key: c, label: c.replaceAll('_', ' '),
+    format: (v: Cell) => formatResultValue(v, records && result.column_roles?.[c] === 'identifier'),
+  }));
   const primary = ['metric', 'target', 'reference_n', 'reference_mean', 'reference_median', 'rank', 'percentile'];
   return (
     <div className="space-y-4">
       {comparison && <DataTable rows={rows} maxHeight={360} columns={primary.map((key) => ({
         key, label: { metric: 'Metric', target: 'Target', reference_n: 'Valid reference rows', reference_mean: 'Reference mean',
-          reference_median: 'Reference median', rank: 'Rank', percentile: 'Percentile' }[key] ?? key, format: (v: Cell) => fmt(v),
+          reference_median: 'Reference median', rank: 'Rank', percentile: 'Percentile' }[key] ?? key, format: (v: Cell) => formatResultValue(v),
       }))} />}
       {result.figure && (
         <Plot
@@ -39,7 +44,7 @@ export function ResultView({ result, compact = false }: { result: ResultBody; co
           {Object.entries(result.facts).map(([k, v]) => (
             <div key={k} className="contents">
               <dt className="font-semibold text-ink">{k.replace(/_/g, ' ')}</dt>
-              <dd className="font-mono text-xs tabular-nums text-ink-soft">{fmt(v)}</dd>
+              <dd className="font-mono text-xs tabular-nums text-ink-soft">{formatResultValue(v)}</dd>
             </div>
           ))}
         </dl>

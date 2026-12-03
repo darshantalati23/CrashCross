@@ -6,6 +6,7 @@ import {
 import { api, ApiError, Health, SessionPayload } from './api';
 import { ChartBuilder } from './ChartBuilder';
 import { Chat } from './Chat';
+import { formatResultValue } from './ResultView';
 import { EDAgentErrorPanel, EDAgentHeader, EDAgentLoadingPanel } from './EDAgentStatus';
 import {
   ensureEDAgentWarmup, getCachedSession, getCachedSessionAgeMs,
@@ -332,6 +333,7 @@ function RowsTab({ s }: { s: SessionPayload }) {
   const [value, setValue] = useState('');
   const [match, setMatch] = useState('smart');
   const [search, setSearch] = useState<{ column: string; value: string; match: string } | undefined>();
+  const identifiers = new Set(s.overview.kinds.identifier);
   const limit = 50;
 
   useEffect(() => {
@@ -397,6 +399,9 @@ function RowsTab({ s }: { s: SessionPayload }) {
             </div>
           </div>
           {data.resolution?.status === 'ambiguous' && <ErrorNote>Several labels match. Choose an exact label to narrow the search.</ErrorNote>}
+          {data.resolution?.method === 'fuzzy_corrected' && <p role="status" className="text-sm text-ink-soft">
+            Used the dataset label “{data.resolution.candidates[0]}” for “{search?.value}”.
+          </p>}
           {data.resolution?.status === 'suggestions' && <div className="flex flex-wrap gap-2">
             {data.resolution.candidates.map((candidate) => <button key={candidate} type="button" className="btn-secondary"
               onClick={() => { setValue(candidate); setMatch('eq'); setOffset(0); setSearch({ column, value: candidate, match: 'eq' }); }}>{candidate}</button>)}
@@ -404,7 +409,9 @@ function RowsTab({ s }: { s: SessionPayload }) {
           <DataTable
             rows={data.rows as Row[]}
             maxHeight={560}
-            columns={data.columns.map((c) => ({ key: c, label: c, format: (v: Cell) => fmt(v) }))}
+            columns={data.columns.map((c) => ({
+              key: c, label: c, format: (v: Cell) => identifiers.has(c) ? formatResultValue(v, true) : fmt(v),
+            }))}
           />
         </>
       )}

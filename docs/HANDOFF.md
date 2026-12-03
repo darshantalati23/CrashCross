@@ -2,8 +2,9 @@
 
 ## Current state
 
-The EDAgent reliability upgrade lives on `codex/edagent-reliability`. The core path resolves abbreviated
-labels locally, compares a target to a defined cohort, and renders evidence-backed findings. See
+The EDAgent reliability upgrade merged in PR #5. The identifier and spelling follow-up keeps roll numbers
+verbatim and resolves clear name typos locally, with confirmation for uncertain matches. The core path
+compares a target to a defined cohort and renders evidence-backed findings. See
 [EDAgent](EDAGENT.md) for supported operations, role overrides, the import audit and session rules.
 The synthetic Groq check verified model selection and a filtered aggregate on the local host. Configure
 production credentials separately through the Render API service and validate the deployed environment.

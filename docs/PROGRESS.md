@@ -2,6 +2,12 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-03 — EDAgent identifier display and spelling correction
+
+- Display roll numbers and other identifiers verbatim in lookups, Rows, and HTML exports.
+- Resolve clear spelling slips against the uploaded data and disclose the matched label. Close alternatives
+  and weaker matches still require confirmation. The reported mean-and-median question now runs locally.
+
 ## 2026-12-03 — EDAgent reliability
 
 - Added full-table entity resolution, separate cohort comparisons, stable roles and a structural import audit.

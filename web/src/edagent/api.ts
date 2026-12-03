@@ -96,6 +96,7 @@ export interface ResultBody {
   spec?: Record<string, unknown>;
   evidence?: Record<string, unknown>;
   resolution?: Resolution;
+  column_roles?: Record<string, ColumnInfo['role']>;
 }
 
 export interface Resolution {

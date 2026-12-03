@@ -128,6 +128,51 @@ def test_ambiguous_and_fuzzy_decisions_are_structured():
     assert absent["type"] == "clarify" and "No matching entity" in absent["message"]
 
 
+def test_unique_name_typo_and_mean_median_request_stay_local():
+    payload = upload("sample.csv", b"Student Name,Roll No,Marks,Age\nMARIANA ISABEL SOTO,734512809,38,18\nBela Fisher,734512810,26,19\nAsh Kim,734512811,20,18\n").json()
+    path = f"/api/sessions/{payload['session_id']}"
+    question = "compare marianaaa's marks with the mena and mediana marks"
+    reply = post_chat(path, question)
+    result = reply["result"]
+    assert reply["type"] == "answer" and reply["provider"] == "local"
+    assert reply["question"] == question
+    assert reply["plan"]["params"]["entity"] == result["params"]["entity"] == "MARIANA ISABEL SOTO"
+    assert reply["plan"]["params"]["match"] == "eq"
+    assert result["resolution"]["method"] == "fuzzy_corrected"
+    assert "marianaaa" in result["notes"][0]
+    metric, = result["table"]["rows"]
+    assert (metric["target"], metric["reference_mean"], metric["reference_median"]) == (38, 28, 26)
+    assert post_chat(path, "What about her marks?")["plan"]["params"]["entity"] == "MARIANA ISABEL SOTO"
+
+    rows = client.post(path + "/rows/search", json={"column": "Student Name", "value": "marianaa", "match": "smart"}).json()
+    assert rows["resolution"]["method"] == "fuzzy_corrected"
+    assert rows["rows"][0]["Roll No"] == 734512809
+    wrong_id = client.post(path + "/rows/search", json={"column": "Roll No", "value": "734512808", "match": "smart"}).json()
+    assert wrong_id["total"] == 0
+    weak_match = post_chat(path, "Compare marinaa's marks with mean marks")
+    assert weak_match["type"] == "clarify" and weak_match["options"] == ["MARIANA ISABEL SOTO"]
+
+
+def test_close_competing_names_require_confirmation():
+    payload = upload("sample.csv", b"Student Name,Marks\nMariana Soto,38\nMariana Chen,26\n").json()
+    path = f"/api/sessions/{payload['session_id']}"
+    result = post_chat(path, "Compare marianaaa's marks with the mean and median marks")
+    assert result["type"] == "clarify"
+    assert set(result["options"]) == {"Mariana Soto", "Mariana Chen"}
+
+
+def test_html_lookup_keeps_numeric_identifier_digits(monkeypatch):
+    payload = upload("sample.csv", b"Student Name,Roll No,Marks\nMariana Soto,734512809,12000\nBela Fisher,734512810,9000\n").json()
+    path = f"/api/sessions/{payload['session_id']}"
+    _fake(monkeypatch, [json.dumps({"type": "plan", "operation": "lookup_rows",
+                                   "params": {"entity_column": "Student Name", "entity": "Mariana", "columns": ["Marks"]}})])
+    result = post_chat(path, "What did Mariana score?", allow_ai=True)["result"]
+    assert result["column_roles"]["Roll No"] == "identifier"
+    assert result["table"]["rows"][0]["Roll No"] == 734512809
+    html = client.get(path + "/export/report.html").text
+    assert "<td>734512809</td>" in html and "<td>12,000</td>" in html
+
+
 def test_roles_filter_stability_and_exact_integer_ids():
     data = b'[{"Name":"A","account id":9007199254740992,"Code":1,"Reading":2},{"Name":"B","account id":9007199254740993,"Code":2,"Reading":5},{"Name":"B","Code":2,"Reading":5}]'
     payload = upload("test.json", data).json()

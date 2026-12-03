@@ -259,5 +259,11 @@ async def answer(question: str, _filename: str, df, overview: dict, history: lis
         if resolution["method"] == "fuzzy_skipped":
             message += " Spelling suggestions are limited to columns with 10,000 distinct labels or fewer."
         return {"type": "clarify", "message": message}
+    if resolution and resolution["method"] == "fuzzy_corrected":
+        resolved_name = resolution["candidates"][0]
+        result["notes"].insert(0, f'Used the dataset label “{resolved_name}” for “{params["entity"]}”.')
+        params = {**params, "entity": resolved_name, "match": "eq"}
+        plan = {**plan, "params": params}
+        result["params"] = params
     return {"type": "answer", "plan": plan, "result": result, "explanation": grounded(result),
             "explanation_source": "template", **(provider_used or {"provider": "local", "model": None})}

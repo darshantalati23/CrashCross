@@ -104,6 +104,30 @@ test('supported local prompts render without a provider and avoid identifiers', 
   assert.doesNotMatch(html, /disabled=""[^>]*>Dataset overview|Provider settings|histogram of Record ID/);
 });
 
+test('a lookup renders identifier digits verbatim and groups measurement digits', () => {
+  const require = createRequire(import.meta.url);
+  const source = readFileSync(new URL('../src/edagent/ResultView.tsx', import.meta.url), 'utf8');
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const context = { exports: {}, require: (name) => {
+    if (name === '../components/Plot') return {};
+    if (name === '../components/ui') return {
+      DataTable: ({ rows, columns }) => React.createElement('div', null, columns.map((c) =>
+        React.createElement('span', { key: c.key }, c.format(rows[0][c.key])))),
+    };
+    return require(name);
+  } };
+  vm.runInNewContext(code, context);
+  const html = renderToStaticMarkup(React.createElement(context.exports.ResultView, { result: {
+    operation: 'lookup_rows', column_roles: { 'Roll No': 'identifier', 'Student Code': 'identifier', Marks: 'numeric' },
+    table: { columns: ['Roll No', 'Student Code', 'Marks'], rows: [{ 'Roll No': 734512809, 'Student Code': '0042', Marks: 12000 }] },
+  } }));
+  assert.match(html, /<span>734512809<\/span>/);
+  assert.match(html, /<span>0042<\/span>/);
+  assert.match(html, /<span>12,000<\/span>/);
+});
+
 function loadWarmup(apiExports) {
   const require = createRequire(import.meta.url);
   const warmupSource = readFileSync(new URL('../src/edagent/warmup.ts', import.meta.url), 'utf8');
