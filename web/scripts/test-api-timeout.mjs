@@ -37,7 +37,7 @@ test('a model check can be cancelled before headers arrive', async () => {
   const controller = new AbortController();
   const request = api.models({ provider: 'gemini', model: 'auto' }, controller.signal);
   controller.abort();
-  await assert.rejects(request, { code: 'timeout' });
+  await assert.rejects(request, { code: 'cancelled' });
 });
 
 test('row search keeps column/value out of URLs and sends no provider key', async () => {
@@ -55,7 +55,21 @@ test('row search keeps column/value out of URLs and sends no provider key', asyn
   assert.equal(result.rows_searched, 109);
 });
 
-test('Gemini presets and the requested default render without discovery', () => {
+test('local chat submits a structured choice without provider credentials', async () => {
+  const { api } = client(async (url, init) => {
+    assert.equal(new URL(url).pathname, '/api/sessions/token/chat');
+    assert.equal(init.headers['X-LLM-Provider'], undefined);
+    assert.deepEqual(JSON.parse(init.body), {
+      question: 'Compare the selected entity', allow_ai: false, clarification_id: 'pending', choice: 1,
+    });
+    return { ok: true, json: async () => ({ type: 'answer' }) };
+  });
+  assert.equal((await api.chat('token', 'Compare the selected entity', undefined, {
+    allowAi: false, clarificationId: 'pending', choice: 1,
+  })).type, 'answer');
+});
+
+function renderChat(health, session = { results: [], overview: { kinds: {}, column_info: [] } }) {
   const require = createRequire(import.meta.url);
   const chatSource = readFileSync(new URL('../src/edagent/Chat.tsx', import.meta.url), 'utf8');
   const chatCode = ts.transpileModule(chatSource, {
@@ -69,15 +83,25 @@ test('Gemini presets and the requested default render without discovery', () => 
     return require(name);
   } };
   vm.runInNewContext(chatCode, context);
-  const html = renderToStaticMarkup(React.createElement(context.exports.Chat, {
-    session: { results: [], overview: { kinds: {}, column_info: [] } },
-    health: { ai: { server_configured: true, byok_allowed: false,
+  return renderToStaticMarkup(React.createElement(context.exports.Chat, { session, health, onResultsChange() {} }));
+}
+
+test('Gemini presets and the requested default render without discovery', () => {
+  const html = renderChat({ ai: { server_configured: true, byok_allowed: false,
       providers: [{ id: 'gemini', label: 'Google Gemini', server_configured: true }] } },
-    onResultsChange() {},
-  }));
+  );
   assert.match(html, /value="gemini-3.1-flash-lite" selected=""/);
   assert.match(html, /value="gemini-3.5-flash-lite"/);
   assert.match(html, /value="gemini-3-flash-preview"/);
+});
+
+test('supported local prompts render without a provider and avoid identifiers', () => {
+  const html = renderChat({ ai: { providers: [], server_configured: false, byok_allowed: false } }, {
+    results: [], overview: { rows: 3, kinds: { identifier: ['Record ID'], numeric: ['Revenue'] }, column_info: [] },
+  });
+  assert.match(html, /Show a histogram of Revenue/);
+  assert.match(html, /id="chat-q"[^>]*placeholder="Ask about this dataset"/);
+  assert.doesNotMatch(html, /disabled=""[^>]*>Dataset overview|Provider settings|histogram of Record ID/);
 });
 
 function loadWarmup(apiExports) {

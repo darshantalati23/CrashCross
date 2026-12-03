@@ -10,6 +10,8 @@ removes a session immediately.
 from __future__ import annotations
 
 import secrets
+import asyncio
+import json
 import threading
 import time
 import uuid
@@ -19,6 +21,10 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from .config import settings
+from .util import clean
+
+MAX_SAVED_RESULT_BYTES = 2_000_000
+SESSION_RESULT_BYTES = 8_000_000
 
 
 @dataclass
@@ -34,6 +40,11 @@ class Session:
     last_access: float = field(default_factory=time.time)
     results: list[dict] = field(default_factory=list)
     chat_history: list[dict] = field(default_factory=list)
+    pending_chat: dict | None = None
+    schema_version: int = 1
+    chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    result_sizes: list[int] = field(default_factory=list)
+    frame_bytes: int = 0
 
     def touch(self) -> None:
         self.last_access = time.time()
@@ -43,17 +54,30 @@ class Session:
         return datetime.fromtimestamp(self.last_access + settings.session_ttl_minutes * 60, timezone.utc).isoformat()
 
     def add_result(self, result: dict) -> dict:
-        result = {"id": uuid.uuid4().hex[:12], "created": datetime.now(timezone.utc).isoformat(), **result}
+        result = clean({"id": uuid.uuid4().hex[:12], "created": datetime.now(timezone.utc).isoformat(),
+                        "schema_version": self.schema_version, **result})
+        size = len(json.dumps(result, ensure_ascii=False).encode())
+        if size > MAX_SAVED_RESULT_BYTES:
+            raise MemoryError("The result is too large to save. Use fewer columns, records or categories.")
         self.results.append(result)
-        if len(self.results) > settings.max_results_per_session:
+        self.result_sizes.append(size)
+        while len(self.results) > settings.max_results_per_session or sum(self.result_sizes) > SESSION_RESULT_BYTES:
             self.results.pop(0)
+            self.result_sizes.pop(0)
         return result
+
+    def delete_result(self, rid: str) -> None:
+        for i, result in enumerate(self.results):
+            if result["id"] == rid:
+                self.results.pop(i)
+                self.result_sizes.pop(i)
+                return
 
 
 class SessionStore:
     def __init__(self) -> None:
         self._s: dict[str, Session] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def _expired(self, s: Session) -> bool:
         return time.time() - s.last_access > settings.session_ttl_minutes * 60
@@ -70,7 +94,8 @@ class SessionStore:
         return float(df.memory_usage(deep=True).sum()) / 1e6
 
     def memory_mb(self) -> float:
-        return sum(self._mb(s.df) for s in self._s.values())
+        with self._lock:
+            return sum(s.frame_bytes + sum(s.result_sizes) for s in self._s.values()) / 1e6
 
     def create(self, **kw) -> Session:
         self.cleanup()
@@ -83,11 +108,11 @@ class SessionStore:
                 oldest = min(self._s.values(), key=lambda s: s.last_access)
                 del self._s[oldest.id]
             sid = secrets.token_urlsafe(24)
-            s = Session(id=sid, **kw)
+            s = Session(id=sid, frame_bytes=round(need * 1e6), **kw)
             self._s[sid] = s
             return s
 
-    def get(self, sid: str) -> Session | None:
+    def get(self, sid: str, *, touch: bool = True) -> Session | None:
         with self._lock:
             s = self._s.get(sid)
             if s is None:
@@ -95,8 +120,22 @@ class SessionStore:
             if self._expired(s):
                 del self._s[sid]
                 return None
-            s.touch()
+            if touch:
+                s.touch()
             return s
+
+    def save(self, s: Session, result: dict) -> dict:
+        with self._lock:
+            if self._s.get(s.id) is not s:
+                raise LookupError("The session expired during analysis.")
+            saved = s.add_result(result)
+            while self.memory_mb() > settings.session_memory_budget_mb:
+                others = [item for item in self._s.values() if item is not s]
+                if not others:
+                    s.delete_result(saved["id"])
+                    raise MemoryError("The session memory budget is full. Delete saved results or use a smaller dataset.")
+                del self._s[min(others, key=lambda item: item.last_access).id]
+            return saved
 
     def delete(self, sid: str) -> bool:
         with self._lock:

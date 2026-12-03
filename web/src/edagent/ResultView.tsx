@@ -12,8 +12,15 @@ const fmt = (v: unknown) => {
 
 export function ResultView({ result, compact = false }: { result: ResultBody; compact?: boolean }) {
   const rows = (result.table?.rows ?? []) as Row[];
+  const comparison = result.operation === 'compare_entity';
+  const columns = (result.table?.columns ?? []).map((c) => ({ key: c, label: c.replaceAll('_', ' '), format: (v: Cell) => fmt(v) }));
+  const primary = ['metric', 'target', 'reference_n', 'reference_mean', 'reference_median', 'rank', 'percentile'];
   return (
     <div className="space-y-4">
+      {comparison && <DataTable rows={rows} maxHeight={360} columns={primary.map((key) => ({
+        key, label: { metric: 'Metric', target: 'Target', reference_n: 'Valid reference rows', reference_mean: 'Reference mean',
+          reference_median: 'Reference median', rank: 'Rank', percentile: 'Percentile' }[key] ?? key, format: (v: Cell) => fmt(v),
+      }))} />}
       {result.figure && (
         <Plot
           ariaLabel={`${result.title}. Values are listed in the table below the chart.`}
@@ -27,7 +34,7 @@ export function ResultView({ result, compact = false }: { result: ResultBody; co
           {result.notes.map((n) => <li key={n}>{n}</li>)}
         </ul>
       )}
-      {result.facts && !result.figure && (
+      {result.facts && !result.figure && !comparison && !(compact && result.operation === 'aggregate') && (
         <dl className="grid gap-x-4 gap-y-2 rounded-xl border border-paper-line bg-paper p-4 text-sm sm:grid-cols-[12rem_1fr]">
           {Object.entries(result.facts).map(([k, v]) => (
             <div key={k} className="contents">
@@ -38,12 +45,12 @@ export function ResultView({ result, compact = false }: { result: ResultBody; co
         </dl>
       )}
       {result.table && rows.length > 0 && (
-        result.figure ? (
-          <Disclosure summary={`Values behind this chart (${rows.length} rows)`}>
-            <DataTable rows={rows} maxHeight={320} columns={result.table.columns.map((c) => ({ key: c, label: c, format: (v: Cell) => fmt(v) }))} />
+        result.figure || comparison ? (
+          <Disclosure summary={comparison ? 'Distribution, ties and missing values' : `Values behind this chart (${rows.length} rows)`}>
+            <DataTable rows={rows} maxHeight={320} columns={columns} />
           </Disclosure>
         ) : (
-          <DataTable rows={rows} maxHeight={360} columns={result.table.columns.map((c) => ({ key: c, label: c, format: (v: Cell) => fmt(v) }))} />
+          <DataTable rows={rows} maxHeight={360} columns={columns} />
         )
       )}
       {typeof result.rows_used === 'number' && (

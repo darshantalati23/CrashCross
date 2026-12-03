@@ -8,26 +8,30 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import secrets
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
+import pandas as pd
 
 from . import chat as chat_mod
 from .charts import ChartError, build_chart
 from .config import settings
-from .ingest import SUPPORTED_EXTENSIONS, IngestError, parse_upload
-from .profile import build_overview, preview
-from .operations import OpError, filter_rows
+from .ingest import SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_upload
+from .profile import build_overview, column_kind, preview
+from .operations import OpError, search_entity
 from .report import bundle_zip, html_report, results_json
 from .sessions import store
-from .util import clean, limiter
+from .util import calculate, clean, limiter
 
 log = logging.getLogger("edagent")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 @asynccontextmanager
@@ -61,25 +65,47 @@ app.add_middleware(
 
 
 def _ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")
-    return (fwd.split(",")[0].strip() if fwd else request.client.host if request.client else "unknown")
+    # Only the server's configured proxy middleware can establish the client address.
+    return request.client.host if request.client else "unknown"
 
 
 def _err(status: int, code: str, message: str):
     raise HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
-def _session(sid: str):
-    s = store.get(sid)
+def _session(sid: str, *, touch: bool = True):
+    s = store.get(sid, touch=touch)
     if not s:
         _err(404, "session_not_found", "This analysis session has expired or does not exist. Upload the file again to start a new session.")
     return s
 
 
+async def _while_connected(request: Request, work):
+    task = asyncio.create_task(work)
+    try:
+        while not task.done():
+            if await request.is_disconnected():
+                _err(499, "cancelled", "The client disconnected before the analysis finished.")
+            await asyncio.wait((task,), timeout=.2)
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+
+
 def _session_payload(s) -> dict:
     return clean({"session_id": s.id, "filename": s.filename, "format": s.file_format, "details": s.details, "notes": s.notes,
                   "overview": s.overview, "expires_at": s.expires_at, "ttl_minutes": settings.session_ttl_minutes,
-                  "results": s.results})
+                  "schema_version": s.schema_version, "results": s.results})
+
+
+def _save(s, result: dict) -> dict:
+    try:
+        return store.save(s, result)
+    except MemoryError as exc:
+        _err(413, "result_too_large", str(exc))
+    except LookupError as exc:
+        _err(404, "session_not_found", str(exc))
 
 
 @app.get("/api/health")
@@ -97,8 +123,11 @@ async def create_session(request: Request, file: UploadFile = File(...), sheet: 
     name = re.sub(r"[^\w.\- ()]", "_", (file.filename or "upload"))[:120]
     try:
         async with _parse_lock:
-            parsed = await asyncio.to_thread(parse_upload, name, raw, sheet)
-            overview = await asyncio.to_thread(build_overview, parsed.df)
+            parsed = await calculate(parse_upload, name, raw, sheet)
+            view = await calculate(analysis_view, parsed.df)
+            inspected = await calculate(build_overview, view)
+            parsed.df.attrs["roles"] = {c["name"]: c["kind"] for c in inspected["column_info"]}
+            overview = inspected if view is parsed.df else await calculate(build_overview, parsed.df)
     except IngestError as e:
         _err(422, "invalid_file", str(e))
     del raw
@@ -112,7 +141,34 @@ async def create_session(request: Request, file: UploadFile = File(...), sheet: 
 
 @app.get("/api/sessions/{sid}")
 def get_session(sid: str):
-    return _session_payload(_session(sid))
+    return _session_payload(_session(sid, touch=False))
+
+
+class RolesIn(BaseModel):
+    roles: dict[str, Literal["numeric", "categorical", "datetime", "boolean", "text", "identifier", "entity"]] = Field(max_length=300)
+
+
+@app.post("/api/sessions/{sid}/roles")
+async def set_roles(sid: str, body: RolesIn):
+    s = _session(sid)
+    async with s.chat_lock:
+        if set(body.roles) - set(s.df.columns):
+            _err(422, "invalid_role", "Choose a role for a column in this dataset.")
+        source = analysis_view(s.df)
+        for c, role in body.roles.items():
+            series = source[c]
+            valid = {"numeric": pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series),
+                     "datetime": pd.api.types.is_datetime64_any_dtype(series), "boolean": pd.api.types.is_bool_dtype(series)}
+            if role in valid and not valid[role]:
+                _err(422, "invalid_role", "The chosen role is incompatible with the column's storage type.")
+        roles = {c: column_kind(source[c], len(source)) for c in source}
+        roles.update({col: "categorical" if role == "entity" else role for col, role in body.roles.items()})
+        s.df.attrs.update(roles=roles, role_overrides=body.roles)
+        s.overview = await calculate(build_overview, s.df)
+        s.schema_version += 1
+        s.chat_history.clear()
+        s.pending_chat = None
+    return _session_payload(s)
 
 
 @app.delete("/api/sessions/{sid}")
@@ -137,12 +193,10 @@ class RowSearch(BaseModel):
 def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int = 50):
     s = _session(sid)
     try:
-        if search.match not in ("eq", "contains", "starts_with"):
-            raise OpError("Search mode must be eq, contains or starts_with.")
-        df = filter_rows(s.df, [{"column": search.column, "op": search.match, "value": search.value}])
+        df, resolution = search_entity(s.df, s.overview, search.column, search.value, search.match)
     except OpError as e:
         _err(422, "invalid_query", str(e))
-    return {**preview(df, max(0, offset), limit), "rows_searched": len(s.df), "search_complete": True}
+    return {**preview(df, max(0, offset), limit), "rows_searched": len(s.df), "search_complete": True, "resolution": resolution}
 
 
 class ChartSpec(BaseModel):
@@ -158,28 +212,42 @@ class ChartSpec(BaseModel):
     columns: list[str] | None = None
     method: str | None = None
     include_missing: bool | None = True
+    include_structural: bool = False
     save: bool = True
 
 
 @app.post("/api/sessions/{sid}/charts")
 async def chart(sid: str, spec: ChartSpec):
     s = _session(sid)
-    try:
-        res = await asyncio.to_thread(build_chart, s.df, spec.model_dump(exclude={"save"}))
-    except ChartError as e:
-        _err(422, "invalid_chart", str(e))
-    return s.add_result(res) if spec.save else res
+    async with s.chat_lock:
+        try:
+            view = await calculate(analysis_view, s.df, include_structural=spec.include_structural)
+            res = await calculate(build_chart, view, spec.model_dump(exclude={"save"}))
+            if len(view) < len(s.df):
+                res["notes"].append(f"{len(s.df) - len(view)} structural row(s) excluded from the chart.")
+            res["schema_version"] = s.schema_version
+        except ChartError as e:
+            _err(422, "invalid_chart", str(e))
+        if not spec.save:
+            return res
+        saved = _save(s, res)
+        return {**saved, "retained_result_ids": [result["id"] for result in s.results]}
 
 
 @app.delete("/api/sessions/{sid}/results/{rid}")
-def delete_result(sid: str, rid: str):
+async def delete_result(sid: str, rid: str):
     s = _session(sid)
-    s.results = [r for r in s.results if r["id"] != rid]
+    async with s.chat_lock:
+        s.delete_result(rid)
     return {"deleted": True}
 
 
 class ChatIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
+    allow_ai: bool = True
+    clarification_id: str | None = Field(default=None, max_length=30)
+    choice: int | None = Field(default=None, ge=0, le=3)
+    reset: bool = False
 
 
 @app.post("/api/models")
@@ -201,21 +269,44 @@ async def models(request: Request, x_llm_api_key: str | None = Header(default=No
 async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | None = Header(default=None),
                x_llm_provider: str | None = Header(default=None), x_llm_model: str | None = Header(default=None)):
     s = _session(sid)
-    if not limiter.allow("chat:" + _ip(request), settings.chat_rate_per_min):
+    if not limiter.allow("chat:" + _ip(request), settings.chat_rate_per_min) or not limiter.allow("session:" + sid, settings.chat_rate_per_min):
         _err(429, "rate_limited", "Too many chat requests; wait a minute and try again.")
     key = (x_llm_api_key or "").strip() or None
-    try:
-        out = await chat_mod.answer(body.question.strip(), s.filename, s.df, s.overview, s.chat_history, key,
-                                   (x_llm_provider or "").strip() or None, (x_llm_model or "").strip() or None)
-    except chat_mod.ChatUnavailable as e:
-        _err(503, "ai_unavailable", str(e))
-    except chat_mod.ChatProviderError as e:
-        _err(502, f"ai_{e.kind}", e.message)
-    s.chat_history.append({"question": body.question, "plan": out.get("plan")})
-    record = {"kind": "chat", "question": body.question, **{k: v for k, v in out.items() if k != "plan"}}
-    if out["type"] == "answer":
-        return s.add_result(record)
-    return clean(record)
+    async with s.chat_lock:
+        if body.reset:
+            s.chat_history.clear()
+            s.pending_chat = None
+        chosen = None
+        question = body.question.strip()
+        if body.clarification_id is not None or body.choice is not None:
+            pending = s.pending_chat
+            if not pending or body.clarification_id != pending["id"] or body.choice is None or body.choice >= len(pending["options"]):
+                _err(409, "clarification_expired", "This clarification is no longer active. Ask the question again.")
+            question = pending["question"]
+            selected = pending["options"][body.choice]
+            chosen = {**pending["plan"], "params": {**pending["plan"]["params"], "entity": selected, "match": "eq"}}
+            s.pending_chat = None
+        try:
+            out = await _while_connected(request, chat_mod.answer(question, s.filename, s.df, s.overview, s.chat_history, key,
+                                       (x_llm_provider or "").strip() or None, (x_llm_model or "").strip() or None,
+                                       allow_ai=body.allow_ai, chosen_plan=chosen))
+        except chat_mod.ChatUnavailable as e:
+            _err(503, "ai_unavailable", str(e))
+        except chat_mod.ChatProviderError as e:
+            _err(502, f"ai_{e.kind}", e.message)
+        pending_plan = out.pop("pending_plan", None)
+        if pending_plan:
+            cid = secrets.token_urlsafe(12)
+            s.pending_chat = {"id": cid, "plan": pending_plan, "options": out["options"], "question": question}
+            out["clarification_id"] = cid
+        record = {"kind": "chat", "question": question, **out}
+        if out["type"] == "answer":
+            out["result"]["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
+            saved = _save(s, record)
+            s.pending_chat = None
+            s.chat_history[:] = [{"plan": out["plan"], "result_id": saved["id"], "schema_version": s.schema_version}]
+            return {**saved, "retained_result_ids": [r["id"] for r in s.results]}
+        return clean(record)
 
 
 EXPORTS = {

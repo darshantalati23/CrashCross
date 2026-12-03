@@ -9,11 +9,17 @@ import pandas as pd
 
 from .util import clean
 
-MAX_CORR_COLUMNS = 15
+MAX_CORR_COLUMNS = 40
+MAX_CORR_WORK = 100_000_000
 
 
-_ID_NAME = re.compile(r"(^|[_\s-])(id|uid|uuid|guid|key|crn|zip|zipcode|postcode|phone|ssn|account|serial)$|^(id|uid|uuid)[_\s-]|(_no|_num)$", re.I)
+_ID_NAME = re.compile(
+    r"(^|[_\s-])(id|uid|uuid|guid|key|crn|zip|zipcode|postcode|phone|ssn|account|serial)$"
+    r"|^(id|uid|uuid)[_\s-]|^(sr|s[.]?no[.]?)$|(_no|_num)$"
+    r"|(^|[_\s-])(roll|record|account|invoice|reference|postal)[ _-]+(no|number|code)$", re.I,
+)
 _CODE_NAME = re.compile(r"(^|[_\s-])(code|cd|type|class|category|status|group)$", re.I)
+_ENTITY_NAME = re.compile(r"(^|[_\s-])(name|student|customer|product|organisation|organization|company|city|place|region)$", re.I)
 
 
 def column_kind(s: pd.Series, n_rows: int) -> str:
@@ -31,22 +37,24 @@ def column_kind(s: pd.Series, n_rows: int) -> str:
     nn = s.dropna()
     n = len(nn)
     nunique = int(nn.nunique())
-    name = str(s.name or "")
-    ratio = nunique / n if n else 0
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(s.name or ""))
     is_int = pd.api.types.is_integer_dtype(nn) or (pd.api.types.is_float_dtype(nn) and n and bool((nn == nn.round()).all()))
     if pd.api.types.is_numeric_dtype(s):
-        if n >= 10 and is_int and _ID_NAME.search(name) and ratio >= 0.9:
+        if _ID_NAME.search(name):
             return "identifier"
         if n >= 20 and pd.api.types.is_integer_dtype(nn) and nunique == n and (nn.max() - nn.min() + 1) <= 2 * n:
             return "identifier"  # e.g. 1001..1250 row numbers
         if is_int and _CODE_NAME.search(name) and nunique <= 20:
             return "categorical"
         return "numeric"
-    if n >= 10 and _ID_NAME.search(name) and ratio >= 0.9:
+    if _ID_NAME.search(name):
         return "identifier"
+    if _ENTITY_NAME.search(name):
+        return "categorical"
     if n >= 20 and nunique == n:
         avg_len = nn.astype(str).str.len().mean()
-        return "text" if avg_len > 30 else "identifier"
+        digit_code = nn.astype(str).str.fullmatch(r"[A-Za-z]*[-_]?\d+(?:[-_]\d+)*").all()
+        return "identifier" if digit_code else "text" if avg_len > 30 else "categorical"
     if n:
         avg_len = nn.astype(str).str.len().mean()
         if nunique > 0.5 * n and avg_len > 30:
@@ -60,7 +68,7 @@ def numeric_summary(s: pd.Series) -> dict:
         return {}
     q1, q3 = x.quantile([0.25, 0.75])
     iqr = q3 - q1
-    outliers = int(((x < q1 - 1.5 * iqr) | (x > q3 + 1.5 * iqr)).sum()) if iqr > 0 else 0
+    outliers = int(((x < q1 - 1.5 * iqr) | (x > q3 + 1.5 * iqr)).sum())
     return clean({
         "mean": x.mean(), "std": x.std(), "min": x.min(), "q1": q1, "median": x.median(), "q3": q3, "max": x.max(),
         "skew": x.skew() if len(x) > 2 else None, "zeros": int((x == 0).sum()), "iqr_outliers": outliers,
@@ -74,11 +82,14 @@ def build_overview(df: pd.DataFrame) -> dict:
     dup_rows = int(df.duplicated().sum())
     for c in df.columns:
         s = df[c]
-        kind = column_kind(s, n)
+        kind = df.attrs.get("roles", {}).get(c) or column_kind(s, n)
         missing = int(s.isna().sum())
         nunique = int(s.nunique(dropna=True))
         info = {
             "name": c, "dtype": str(s.dtype), "kind": kind, "missing": missing,
+            "role_source": "user" if c in df.attrs.get("role_overrides", {}) else "inferred",
+            "role": df.attrs.get("role_overrides", {}).get(c) or (
+                "entity" if kind in ("categorical", "text") and _ENTITY_NAME.search(c) else kind),
             "missing_percent": 100 * missing / n if n else 0, "unique": nunique,
         }
         if kind == "numeric":
@@ -106,7 +117,7 @@ def build_overview(df: pd.DataFrame) -> dict:
             warnings.append({"column": c, "kind": "constant", "severity": "info", "message": "Only one distinct value."})
         if kind == "identifier":
             warnings.append({"column": c, "kind": "identifier", "severity": "info",
-                             "message": "Every value is distinct — likely an identifier; excluded from averages and correlations by default."})
+                             "message": "Likely an identifier based on its name or values. Excluded from default averages and correlations."})
         if s.dtype == object:
             nn = s.dropna().astype(str)
             if len(nn):
@@ -122,7 +133,8 @@ def build_overview(df: pd.DataFrame) -> dict:
     return {
         "rows": n,
         "columns": len(df.columns),
-        "memory_mb": round(float(df.memory_usage(deep=True).sum()) / 1e6, 2),
+        "memory_mb": float(df.memory_usage(deep=True).sum()) / 1e6,
+        "memory_bytes": int(df.memory_usage(deep=True).sum()),
         "duplicate_rows": dup_rows,
         "complete_rows": complete_rows,
         "missing_cells": int(df.isna().sum().sum()),
@@ -135,9 +147,12 @@ def build_overview(df: pd.DataFrame) -> dict:
 def correlation(df: pd.DataFrame, cols: list[str], method: str = "pearson") -> dict:
     if method not in ("pearson", "spearman"):
         raise ValueError("Correlation method must be pearson or spearman.")
-    cols = [c for c in cols if c in df.columns][:MAX_CORR_COLUMNS]
-    if len(cols) < 2:
-        raise ValueError("Correlation needs at least two numeric columns.")
+    if not 2 <= len(cols) <= MAX_CORR_COLUMNS or len(set(cols)) != len(cols):
+        raise ValueError(f"Correlation needs 2 to {MAX_CORR_COLUMNS} distinct numeric columns.")
+    if len(df) * len(cols) ** 2 > MAX_CORR_WORK:
+        raise ValueError("This correlation exceeds the row × column² work limit. Filter rows or select fewer columns.")
+    if set(cols) - set(df.columns):
+        raise ValueError("Correlation includes an unknown column.")
     sub = df[cols].apply(pd.to_numeric, errors="coerce")
     mat = sub.corr(method=method, min_periods=3)
     notna = sub.notna().astype(int)
@@ -149,7 +164,8 @@ def preview(df: pd.DataFrame, offset: int, limit: int) -> dict:
     limit = max(1, min(limit, 200))
     part = df.iloc[offset: offset + limit]
     return {"offset": offset, "limit": limit, "total": len(df), "columns": list(df.columns),
-            "rows": [clean(r) for r in part.to_dict(orient="records")]}
+            "rows": [clean(r) for r in part.to_dict(orient="records")],
+            "source_rows": [int(i) + 2 for i in part.index] if df.attrs.get("source_is_table") else []}
 
 
 def strongest_pairs(corr: dict, k: int = 10) -> list[dict]:

@@ -19,10 +19,11 @@ import numpy as np
 import pandas as pd
 
 from .profile import column_kind, correlation
+from .statistics import AGGREGATIONS, aggregate
 from .util import clean
 
 CHART_TYPES = ("histogram", "bar", "line", "scatter", "box", "heatmap")
-AGGS = ("count", "sum", "mean", "median", "min", "max")
+AGGS = ("count", *[method for method in AGGREGATIONS if method != "quantile"])
 INTERVALS = {"day": "D", "week": "W", "month": "MS", "quarter": "QS", "year": "YS"}
 PALETTE = ["#1f5f8b", "#c0692b", "#5a8f5a", "#8172b3", "#c44e52", "#937860", "#da8bc3", "#8c8c8c"]
 MAX_COLOR_LEVELS = 8
@@ -37,7 +38,7 @@ class ChartError(ValueError):
 def _kind(df: pd.DataFrame, col: str) -> str:
     if col not in df.columns:
         raise ChartError(f'Column "{col}" does not exist in this dataset.')
-    return column_kind(df[col], len(df))
+    return df.attrs.get("roles", {}).get(col) or column_kind(df[col], len(df))
 
 
 def _need(df: pd.DataFrame, col: str | None, allowed: set[str], role: str, chart: str) -> str:
@@ -65,10 +66,6 @@ def _color_levels(df: pd.DataFrame, color: str | None) -> list | None:
         return levels
 
 
-def _agg(series: pd.core.groupby.SeriesGroupBy | pd.Series, agg: str):
-    return getattr(series, agg)() if agg != "count" else series.count()
-
-
 def _layout(title: str, xt: str, yt: str, **extra) -> dict:
     lay = {"title": {"text": title}, "xaxis": {"title": {"text": xt}}, "yaxis": {"title": {"text": yt}},
            "margin": {"l": 60, "r": 20, "t": 50, "b": 60}, "legend": {"orientation": "h", "y": -0.2}}
@@ -82,12 +79,16 @@ def build_chart(df: pd.DataFrame, spec: dict[str, Any]) -> dict:
         raise ChartError(f"Unknown chart type. Choose one of: {', '.join(CHART_TYPES)}.")
     x, y, color = spec.get("x") or None, spec.get("y") or None, spec.get("color") or None
     agg = spec.get("agg") or ("count" if not y else "mean")
+    if agg == "count":
+        agg = "count_valid" if y else "count_rows"
     if agg not in AGGS:
         raise ChartError(f"Unknown aggregation. Choose one of: {', '.join(AGGS)}.")
-    if agg != "count" and not y and ct in ("bar", "line"):
+    if agg != "count_rows" and not y and ct in ("bar", "line"):
         raise ChartError(f'Aggregation "{agg}" needs a numeric Y column; use "count" to count rows.')
     if ct in ("bar", "line", "scatter") and x and y and x == y:
         raise ChartError("X and Y must be different columns.")
+    if color and color in (x, y):
+        raise ChartError("Choose a different colour grouping column.")
     notes: list[str] = []
     n_total = len(df)
 
@@ -112,7 +113,7 @@ def build_chart(df: pd.DataFrame, spec: dict[str, Any]) -> dict:
                            "hovertemplate": "[%{customdata[0]:.4g}, %{customdata[1]:.4g}): %{y:,} rows<extra>%{fullData.name}</extra>"})
             for a, b, c in zip(edges[:-1], edges[1:], counts):
                 rows.append({"group": lv, "bin_start": a, "bin_end": b, "count": int(c)})
-        used = len(sub)
+        used = sum(len(v) for _, v in groups)
         fig = {"data": traces, "layout": _layout(f"Distribution of {x}", x, "Rows", barmode="overlay" if levels else "group", bargap=0)}
         table_cols = (["group"] if levels else []) + ["bin_start", "bin_end", "count"]
         if not levels:
@@ -143,45 +144,52 @@ def build_chart(df: pd.DataFrame, spec: dict[str, Any]) -> dict:
             if interval not in INTERVALS:
                 raise ChartError("Interval must be day, week, month, quarter or year.")
             sub = sub.dropna(subset=[x])
-            sub["__x"] = sub[x].dt.to_period({"day": "D", "week": "W", "month": "M", "quarter": "Q", "year": "Y"}[interval]).dt.start_time
-            xkey = "__x"
+            xkey = "__date_bucket"
+            while xkey in sub:
+                xkey += "_"
+            sub[xkey] = sub[x].dt.to_period({"day": "D", "week": "W", "month": "M", "quarter": "Q", "year": "Y"}[interval]).dt.start_time
             notes.append(f"Dates grouped by {interval}.")
-        if ct == "bar" and spec.get("include_missing", True):
-            if sub[x].isna().any():
-                sub[x] = sub[x].astype(object).where(sub[x].notna(), MISSING_LABEL)
-        else:
+        if ct != "bar" or spec.get("include_missing", True) is False:
             sub = sub.dropna(subset=[xkey])
         if levels:
             sub = sub.dropna(subset=[color])
         if y:
             dropped = int(sub[y].isna().sum())
-            if dropped and agg != "count":
+            if dropped and agg not in ("count_rows", "count_missing"):
                 notes.append(f"{dropped:,} rows with missing {y} excluded from the {agg}.")
         keys = [xkey] + ([color] if levels else [])
         target = sub[y] if y else sub[xkey]
         g = target.groupby([sub[k] for k in keys], dropna=False)
-        res = (g.count() if agg == "count" else getattr(g, agg)()).rename("value").reset_index()
-        res.columns = (["x"] + (["group"] if levels else []) + ["value"])
+        res = pd.concat([aggregate(g, agg).rename("value"), g.size().rename("rows"), g.count().rename("valid")], axis=1).reset_index()
+        res.columns = ["x"] + (["group"] if levels else []) + ["value", "rows", "valid"]
+        missing_label = MISSING_LABEL
+        while missing_label in set(sub[xkey].dropna().astype(str)):
+            missing_label += " (null)"
+
+        def display_category(value):
+            return missing_label if pd.isna(value) else str(value)
+
         if ct == "bar":
             top_n = 20 if spec.get("top_n") is None else int(spec["top_n"])
             if not 1 <= top_n <= 100:
                 raise ChartError("Top N must be between 1 and 100.")
-            order = res.groupby("x")["value"].sum().sort_values(ascending=False)
+            # Rank on the observations pooled across colours, including weighted means.
+            order = aggregate(target.groupby(sub[xkey], dropna=False), agg).sort_values(ascending=False, kind="stable")
             if spec.get("sort") == "label":
                 order = order.sort_index(key=lambda s: s.astype(str))
             shown = order.index[:top_n]
             if len(order) > top_n:
                 notes.append(f"Showing the top {top_n} of {len(order):,} categories by {agg if y else 'count'}; the rest are not drawn (not pooled).")
             res = res[res["x"].isin(shown)]
-            cat_order = [str(v) for v in shown]
+            cat_order = [display_category(v) for v in shown]
         else:
             res = res.sort_values("x")
             cat_order = None
         traces = []
         groups = [(None, res)] if not levels else [(lv, res[res["group"] == lv]) for lv in levels]
-        ylab = f"{agg} of {y}" if y else "Rows"
+        ylab = "Rows" if agg == "count_rows" else f"{agg.replace('_', ' ')} of {y}"
         for i, (lv, part) in enumerate(groups):
-            xs = [str(v) for v in part["x"]] if ct == "bar" else clean(part["x"].tolist())
+            xs = [display_category(v) for v in part["x"]] if ct == "bar" else clean(part["x"].tolist())
             t = {"type": "bar" if ct == "bar" else "scatter", "x": xs, "y": clean(part["value"].tolist()),
                  "name": str(lv) if lv is not None else ylab, "marker": {"color": PALETTE[i % 8]},
                  "hovertemplate": f"%{{x}}<br>{ylab}: %{{y:,.4~g}}<extra>%{{fullData.name}}</extra>"}
@@ -197,7 +205,7 @@ def build_chart(df: pd.DataFrame, spec: dict[str, Any]) -> dict:
             fig["layout"]["xaxis"] = extra["xaxis"]
         rows = clean(res.to_dict(orient="records"))
         used = int(len(sub))
-        table_cols = ["x"] + (["group"] if levels else []) + ["value"]
+        table_cols = ["x"] + (["group"] if levels else []) + ["value", "rows", "valid"]
 
     elif ct == "scatter":
         _need(df, x, {"numeric"}, "X", "scatter")
@@ -205,11 +213,13 @@ def build_chart(df: pd.DataFrame, spec: dict[str, Any]) -> dict:
         levels = _color_levels(df, color)
         cols = list(dict.fromkeys([c for c in (x, y, color) if c]))
         sub = df[cols].dropna(subset=[x, y])
+        if levels:
+            sub = sub.dropna(subset=[color])
         used = len(sub)
+        r = sub[[x, y]].corr().iloc[0, 1] if used >= 3 else None
         if used > SCATTER_MAX:
             sub = sub.sample(SCATTER_MAX, random_state=0)
             notes.append(f"Showing a random sample of {SCATTER_MAX:,} of {used:,} points (seed 0); the correlation below uses all {used:,}.")
-        r = df[[x, y]].apply(pd.to_numeric, errors="coerce").dropna().corr().iloc[0, 1] if used >= 3 else None
         if r is not None and not pd.isna(r):
             notes.append(f"Pearson r = {r:.3f} over {used:,} rows with both values.")
         groups = [(None, sub)] if not levels else [(lv, sub[sub[color] == lv]) for lv in levels]
@@ -260,7 +270,10 @@ def build_chart(df: pd.DataFrame, spec: dict[str, Any]) -> dict:
             raise ChartError(f"Correlation heatmaps need numeric columns; not numeric: {', '.join(bad)}.")
         if not 2 <= len(cols) <= 15:
             raise ChartError("Choose between 2 and 15 numeric columns.")
-        corr = correlation(df, cols, spec.get("method") or "pearson")
+        try:
+            corr = correlation(df, cols, spec.get("method") or "pearson")
+        except ValueError as exc:
+            raise ChartError(str(exc)) from None
         fig = {"data": [{"type": "heatmap", "x": cols, "y": cols, "z": corr["matrix"], "zmin": -1, "zmax": 1,
                          "colorscale": "RdBu", "customdata": corr["pairwise_n"],
                          "texttemplate": "%{z:.2f}", "hovertemplate": "%{y} × %{x}<br>r = %{z:.3f}<br>n = %{customdata:,}<extra></extra>"}],

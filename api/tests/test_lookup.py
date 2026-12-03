@@ -171,5 +171,5 @@ def test_explanation_failure_keeps_computed_result_and_bad_plan_fails_cleanly(mo
     assert b["type"] == "answer" and b["explanation_source"] == "template" and b["result"]["facts"]["rows"] == 109
     sid = upload().json()["session_id"]
     monkeypatch.undo()
-    _fake(monkeypatch, ["[]"])
+    _fake(monkeypatch, ["[]", "{}"])
     assert client.post(f"/api/sessions/{sid}/chat", json={"question": "Describe marks"}).json()["type"] == "error"

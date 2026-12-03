@@ -146,7 +146,7 @@ def test_charts_valid_and_invalid():
 
 def test_chat_disabled_without_configuration(monkeypatch):
     sid = upload().json()["session_id"]
-    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "What is the average units?"})
+    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region contributed the most units in July?"})
     assert r.status_code == 503 and r.json()["error"]["code"] == "ai_unavailable"
 
 
@@ -169,7 +169,7 @@ class FakeClient:
 
 def _fake(monkeypatch, replies):
     fake = FakeClient(replies)
-    monkeypatch.setattr(type(chat_mod.settings), "server_key", lambda self, p: "test-server-key")
+    monkeypatch.setattr(type(chat_mod.settings), "server_key", lambda self, p: "test-server-key" if p == "anthropic" else "")
     monkeypatch.setattr(providers, "anthropic_client", lambda key: fake)
     return fake
 
@@ -180,25 +180,26 @@ def test_chat_answer_is_grounded(monkeypatch):
     north = df[df.region == "North"]["units"].sum()
     fake = _fake(monkeypatch, [
         json.dumps({"type": "plan", "operation": "group_aggregate", "params": {"group_by": "region", "target": "units", "agg": "sum"}}),
-        f"North has the highest total units at {int(north)}.",
     ])
     r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region sold the most units?"})
     assert r.status_code == 200, r.text
     b = r.json()
-    assert b["type"] == "answer" and b["explanation_source"] == "ai"
+    assert b["type"] == "answer" and b["explanation_source"] == "template"
+    assert len(fake.messages.calls) == 1
     assert {row["group"]: row["value"] for row in b["result"]["table"]["rows"]}["North"] == pytest.approx(north)
     # Dataset context is sent as data; no code execution in the plan.
     assert "<dataset>" in fake.messages.calls[0]["messages"][0]["content"]
 
 
-def test_chat_ungrounded_numbers_are_withheld(monkeypatch):
+def test_chat_does_not_request_ai_narration(monkeypatch):
     sid = upload().json()["session_id"]
-    _fake(monkeypatch, [
+    fake = _fake(monkeypatch, [
         json.dumps({"type": "plan", "operation": "describe_column", "params": {"column": "price"}}),
-        "The average price is 99999.5, which is very high.",
+        "The maximum price was the dataset minimum.",
     ])
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Describe price"}).json()
-    assert b["explanation_source"] == "template" and "99999.5" in b["withheld_numbers"]
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "What properties does price have?"}).json()
+    assert b["explanation_source"] == "template" and len(fake.messages.calls) == 1
+    assert "max = 20" in b["explanation"]
 
 
 def test_chat_decline_and_clarify_and_bad_column(monkeypatch):

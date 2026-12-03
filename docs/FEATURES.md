@@ -19,13 +19,13 @@ Legend: ✅ implemented and verified · ⚠️ implemented with a stated limitat
 | Feature | Status | Notes |
 | --- | --- | --- |
 | Import CSV, TSV/TXT, JSON, JSON Lines, XLSX with declared limits | ✅ | 10 MB / 200k rows / 300 columns; URL import not supported |
-| Overview and quality checks | ✅ | |
+| Overview and quality checks | ✅ | Structural import audit, stable analytical roles and compatible overrides |
 | Paginated row preview | ✅ | |
-| Full-upload row lookup and search | ✅ | Rows tab search works without AI; chat has validated full-table lookup, filters, sorting, pagination and explicit match/truncation evidence; duplicate names are not merged |
+| Full-upload row lookup and search | ✅ | Exact and token matching across Rows and chat, with explicit spelling suggestions and duplicate records retained |
 | Configurable charts (bar, histogram, line, scatter, box, correlation) with validation | ✅ | Server-side aggregation over all rows |
-| Dataset-grounded AI chat | ⚠️ | Full-table queries tested with a fake planner; lookup/partial-result answers are server-written. Other AI explanations check numbers, not every semantic claim. Live provider behavior remains unverified locally |
-| Chat optional when no AI configuration | ✅ | Clear disabled state |
-| Server-managed key per provider; optional BYOK (off by default) | ✅ | Gemini 3.1 Flash Lite default, Gemini presets available immediately; bounded/cancellable model checks; key field shown only when the server enables BYOK |
+| Computed chat answers and entity-to-cohort comparisons | ✅ | Validated operations, tie-aware ranks, percentiles, missing-data counts and session follow-ups |
+| Local chat when AI is unavailable | ✅ | Adaptive prompts and supported questions work independently of providers |
+| Server-managed or per-request provider keys | ✅ | Opt-in AI planning, cached server model checks and explicit provider selection. Groq verified locally on synthetic data |
 | Exports: HTML report, results JSON, ZIP with CSV tables | ✅ | HTML report loads Plotly from CDN for interactive charts; tables always included |
 | Loading, error, empty, rate-limit, expired-session states | ✅ | |
 | Accounts, saved/durable sessions, database | ⛔ | Not needed by implemented features (see ARCHITECTURE) |

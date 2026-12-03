@@ -119,7 +119,7 @@ def test_grok_explicit_model_validated_and_unavailable(monkeypatch):
         if body["model"] != "grok-4.3":
             return httpx.Response(404, json={"error": "model not found"})
         return httpx.Response(200, json=grok_ok())
-    mock(monkeypatch, handler)
+    calls = mock(monkeypatch, handler)
     b = client.post("/api/models", headers=hdr("grok", XKEY, "grok-4.3")).json()
     assert b["model"] == "grok-4.3" and b["auto"] is False
     r = client.post("/api/models", headers=hdr("grok", XKEY, "grok-9"))
@@ -215,10 +215,11 @@ def test_chat_uses_provider_and_keeps_grounding(monkeypatch, provider, key, mode
 
     def handler(req):
         return httpx.Response(200, json=reply(next(texts)))
-    mock(monkeypatch, handler)
+    calls = mock(monkeypatch, handler)
     r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region sold the most units?"}, headers=hdr(provider, key, model))
     b = r.json()
     assert r.status_code == 200, r.text
     assert b["type"] == "answer" and b["provider"] == provider and b["model"] == model
-    assert b["explanation_source"] == "template" and "987654" in b["withheld_numbers"]  # numerical grounding still enforced
+    assert b["explanation_source"] == "template" and "987654" not in b["explanation"]
+    assert len(calls) == 1
     assert key not in r.text

@@ -11,10 +11,17 @@ import {
   ensureEDAgentWarmup, getCachedSession, getCachedSessionAgeMs,
   getWarmupSnapshot, retryEDAgentWarmup, setCachedSession, subscribeWarmup,
 } from './warmup';
-import { Badge, Callout, DataTable, ErrorNote, Segmented, Spinner } from '../components/ui';
+import { Badge, Callout, DataTable, Disclosure, ErrorNote, Segmented, Spinner } from '../components/ui';
 import type { Cell, Row } from '../lib/data';
 
 const SESSION_KEY = 'edagent.session';
+const DEMO_CSV = `Name,Record ID,Quiz,Project,Total,Section,Date
+Maya Avani Rao,0001,8,19,27,North,2026-01-12
+Noah Kai Park,0002,6,17,23,South,2026-01-12
+Julia Rose Lima,0003,8,19,27,North,2026-02-12
+Sam Ellis Chen,0004,9,23,32,South,2026-02-12
+Isaac Elio Cruz,0005,,16,,North,2026-03-12
+`;
 type Tab = 'overview' | 'quality' | 'rows' | 'charts' | 'chat' | 'export';
 
 function readSid() {
@@ -39,6 +46,11 @@ const fmt = (v: unknown) =>
     : typeof v === 'number'
       ? (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { maximumSignificantDigits: 4 }))
       : String(v);
+
+const memoryLabel = (o: SessionPayload['overview']) => {
+  const bytes = o.memory_bytes ?? o.memory_mb * 1e6;
+  return bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1e6).toFixed(2)} MB`;
+};
 
 function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: SessionPayload) => void }) {
   const [busy, setBusy] = useState(false);
@@ -112,10 +124,12 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
           id="edagent-file"
           onChange={(e) => e.target.files?.[0] && send(e.target.files[0])}
         />
-        <div className="mt-6">
+        <div className="mt-6 flex flex-wrap justify-center gap-2">
           <label htmlFor="edagent-file" className="btn-primary cursor-pointer px-6 py-2.5">
             {busy ? 'Uploading and profiling…' : 'Choose file'}
           </label>
+          <button type="button" className="btn-secondary" disabled={busy}
+            onClick={() => send(new File([DEMO_CSV], 'assessment-demo.csv', { type: 'text/csv' }))}>Try sample dataset</button>
         </div>
         {busy && <div className="mt-4 flex justify-center"><Spinner label="Parsing, profiling and checking quality…" /></div>}
       </div>
@@ -125,14 +139,34 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
       <Callout kind="note" title="Privacy and retention">
         Your parsed data is held only in the EDAgent server’s memory for this session — it is not saved to a database or permanent storage
         (the upload is buffered transiently while it is received), and it is not combined with the crash research data. A session is deleted after {L.session_ttl_minutes} minutes without activity, when you choose “Delete session”, or
-        when the server restarts. If AI chat is used, the dataset’s column names, kinds and a few example values, plus small computed result
-        tables, are sent to the AI provider; raw rows are not sent.
+        on memory-pressure eviction or when the server restarts. When you enable AI planning, questions that need AI and the dataset’s
+        column names and roles are shared with the selected provider.
       </Callout>
     </div>
   );
 }
 
-function OverviewTab({ s }: { s: SessionPayload }) {
+function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: SessionPayload) => void }) {
+  const [roleColumn, setRoleColumn] = useState(s.overview.column_info[0]?.name ?? '');
+  const [role, setRole] = useState('');
+  const [roleError, setRoleError] = useState('');
+  const [savingRole, setSavingRole] = useState(false);
+  const saveRole = async () => {
+    const overrides: Record<string, string> = Object.fromEntries(
+      s.overview.column_info.filter((c) => c.role_source === 'user').map((c) => [c.name, c.role ?? c.kind]),
+    );
+    if (role) overrides[roleColumn] = role;
+    else delete overrides[roleColumn];
+    setSavingRole(true);
+    setRoleError('');
+    try {
+      onUpdate(await api.roles(s.session_id, overrides));
+    } catch (error) {
+      setRoleError((error as ApiError).message);
+    } finally {
+      setSavingRole(false);
+    }
+  };
   const o = s.overview;
   const tiles: [string, string][] = [
     ['Rows', o.rows.toLocaleString()],
@@ -140,7 +174,7 @@ function OverviewTab({ s }: { s: SessionPayload }) {
     ['Duplicate rows', o.duplicate_rows.toLocaleString()],
     ['Complete rows', `${o.complete_rows.toLocaleString()} (${o.rows ? ((100 * o.complete_rows) / o.rows).toFixed(1) : '0.0'}%)`],
     ['Missing cells', o.missing_cells.toLocaleString()],
-    ['In memory', `${o.memory_mb} MB`],
+    ['In memory', memoryLabel(o)],
   ];
   return (
     <div className="space-y-5">
@@ -163,7 +197,7 @@ function OverviewTab({ s }: { s: SessionPayload }) {
         maxHeight={520}
         columns={[
           { key: 'name', label: 'Column', format: (v) => <span className="font-semibold text-ink">{String(v)}</span> },
-          { key: 'kind', label: 'Kind', format: (v) => <Badge tone="accent">{String(v)}</Badge> },
+          { key: 'role', label: 'Role', format: (v) => <Badge tone="accent">{String(v ?? '–')}</Badge> },
           { key: 'dtype', label: 'Storage', format: (v) => <code className="font-mono text-xs text-ink-soft">{String(v)}</code> },
           { key: 'missing_percent', label: 'Missing %', align: 'right', format: (v) => Number(v).toFixed(1) },
           { key: 'unique', label: 'Distinct', align: 'right', format: (v) => fmt(v) },
@@ -187,6 +221,31 @@ function OverviewTab({ s }: { s: SessionPayload }) {
         ]}
         footnote="Kinds are inferred automatically (numeric, categorical, datetime, boolean, free text, identifier) and decide which charts and statistics are offered."
       />
+      <Disclosure summary="Review import audit and column roles">
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(s.details, null, 2)}</pre>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          <label className="text-sm">Column
+            <select aria-label="Column to edit" className="input mt-1 block max-w-full" value={roleColumn}
+              onChange={(e) => {
+                setRoleColumn(e.target.value);
+                const info = o.column_info.find((c) => c.name === e.target.value);
+                setRole(info?.role_source === 'user' ? info.role ?? info.kind : '');
+              }}>
+              {o.column_info.map((c) => <option key={c.name}>{c.name}</option>)}
+            </select>
+          </label>
+          <label className="text-sm">Analytical role
+            <select aria-label="Analytical role" className="input mt-1 block" value={role} onChange={(e) => setRole(e.target.value)}>
+              <option value="">Infer from upload</option>
+              {['numeric', 'categorical', 'entity', 'identifier', 'text', 'datetime', 'boolean'].map((value) => <option key={value}>{value}</option>)}
+            </select>
+          </label>
+          <button type="button" className="btn-secondary" disabled={savingRole || !roleColumn} onClick={saveRole}>
+            {savingRole ? 'Saving…' : 'Apply role'}
+          </button>
+        </div>
+        {roleError && <ErrorNote>{roleError}</ErrorNote>}
+      </Disclosure>
     </div>
   );
 }
@@ -267,11 +326,11 @@ function QualityTab({ s }: { s: SessionPayload }) {
 
 function RowsTab({ s }: { s: SessionPayload }) {
   const [offset, setOffset] = useState(0);
-  const [data, setData] = useState<{ total: number; rows_searched: number; columns: string[]; rows: Record<string, unknown>[] } | null>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.rows>> | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [column, setColumn] = useState(s.overview.column_info[0]?.name ?? '');
   const [value, setValue] = useState('');
-  const [match, setMatch] = useState('eq');
+  const [match, setMatch] = useState('smart');
   const [search, setSearch] = useState<{ column: string; value: string; match: string } | undefined>();
   const limit = 50;
 
@@ -290,7 +349,7 @@ function RowsTab({ s }: { s: SessionPayload }) {
       <div className="plate p-5">
         <p className="mb-3 flex items-center gap-2 text-sm text-ink-soft">
           <Search aria-hidden className="h-4 w-4 text-signal" />
-          Search every uploaded row without an AI call. Text matching ignores case and repeated spaces. Try contains for a partial name.
+          Search every uploaded row. Smart matching handles abbreviated names and suggests possible spelling corrections.
         </p>
         <form
           className="flex flex-wrap items-end gap-2.5"
@@ -305,6 +364,7 @@ function RowsTab({ s }: { s: SessionPayload }) {
           <label className="text-sm font-semibold text-ink">
             Match
             <select aria-label="Search matching" className="input mt-1 block" value={match} onChange={(e) => setMatch(e.target.value)}>
+              <option value="smart">Smart match</option>
               <option value="eq">Equals</option>
               <option value="contains">Contains</option>
               <option value="starts_with">Starts with</option>
@@ -326,7 +386,7 @@ function RowsTab({ s }: { s: SessionPayload }) {
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-obsidian px-4 py-2.5 text-sm text-white/85">
             <p role="status">
               Searched all <strong className="font-mono text-white">{data.rows_searched.toLocaleString()}</strong> rows;{' '}
-              <strong className="font-mono text-teal-300">{data.total.toLocaleString()}</strong> matching records. Duplicate matches are kept separate.
+              <strong className="font-mono text-teal-300">{data.total.toLocaleString()}</strong> matching records.
             </p>
             <div className="flex items-center gap-2">
               <button className="btn-dark py-1 text-xs" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
@@ -336,6 +396,11 @@ function RowsTab({ s }: { s: SessionPayload }) {
               <button className="btn-dark py-1 text-xs" disabled={offset + limit >= data.total} onClick={() => setOffset(offset + limit)}>Next</button>
             </div>
           </div>
+          {data.resolution?.status === 'ambiguous' && <ErrorNote>Several labels match. Choose an exact label to narrow the search.</ErrorNote>}
+          {data.resolution?.status === 'suggestions' && <div className="flex flex-wrap gap-2">
+            {data.resolution.candidates.map((candidate) => <button key={candidate} type="button" className="btn-secondary"
+              onClick={() => { setValue(candidate); setMatch('eq'); setOffset(0); setSearch({ column, value: candidate, match: 'eq' }); }}>{candidate}</button>)}
+          </div>}
           <DataTable
             rows={data.rows as Row[]}
             maxHeight={560}
@@ -416,6 +481,8 @@ export function EDAgentPage() {
   const healthErr = warmup.status === 'error' ? (warmup.error ?? 'The EDAgent server could not be reached.') : null;
   const [session, setSession] = useState<SessionPayload | null>(() => getCachedSession(readSid()));
   const [restoring, setRestoring] = useState(false);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const [sessionError, setSessionError] = useState('');
   const [expired, setExpired] = useState(false);
   const [tab, setTab] = useState<Tab>('overview');
 
@@ -430,6 +497,7 @@ export function EDAgentPage() {
     if (!sidToRestore) return;
     let active = true;
     setRestoring(true);
+    setSessionError('');
     api.session(sidToRestore)
       .then((s) => {
         if (!active) return;
@@ -438,15 +506,17 @@ export function EDAgentPage() {
       })
       .catch((e: ApiError) => {
         if (!active) return;
-        if (e.status === 404) setExpired(true);
-        writeSid(null);
-        setCachedSession(null);
+        if (e.status === 404 && e.code === 'session_not_found') {
+          setExpired(true);
+          writeSid(null);
+          setCachedSession(null);
+        } else setSessionError(e.message);
       })
       .finally(() => {
         if (active) setRestoring(false);
       });
     return () => { active = false; };
-  }, [sidToRestore]);
+  }, [sidToRestore, restoreAttempt]);
 
   // If returning to EDAgent with a memory-cached session after a pause, silently verify it is still live.
   useEffect(() => {
@@ -470,6 +540,7 @@ export function EDAgentPage() {
     writeSid(s.session_id);
     setCachedSession(s);
     setExpired(false);
+    setSessionError('');
     setSession(s);
     setTab('overview');
   };
@@ -480,20 +551,31 @@ export function EDAgentPage() {
     setSession(next);
   };
   const close = async (remove: boolean) => {
-    if (session && remove) await api.remove(session.session_id).catch(() => undefined);
+    if (session && remove) {
+      try {
+        await api.remove(session.session_id);
+      } catch (err) {
+        setSessionError((err as ApiError).message);
+        return;
+      }
+    }
+    setSessionError('');
     writeSid(null);
     setCachedSession(null);
     setSession(null);
   };
 
-  // Any API call returning session_not_found while working → expired state.
+  // Passive polling reconciles retained results without extending inactivity.
   useEffect(() => {
     if (!session) return;
     const t = setInterval(() => {
       api.session(session.session_id)
-        .then((s) => setCachedSession(s))
+        .then((s) => {
+          setCachedSession(s);
+          setSession((previous) => previous?.session_id === s.session_id ? s : previous);
+        })
         .catch((e: ApiError) => {
-          if (e.status === 404) {
+          if (e.status === 404 && e.code === 'session_not_found') {
             writeSid(null);
             setCachedSession(null);
             setSession(null);
@@ -502,7 +584,7 @@ export function EDAgentPage() {
         });
     }, 5 * 60 * 1000);
     return () => clearInterval(t);
-  }, [session]);
+  }, [session?.session_id]);
 
   return (
     <div>
@@ -517,10 +599,14 @@ export function EDAgentPage() {
           />
         ) : !health ? (
           <EDAgentLoadingPanel />
-        ) : restoring || pendingRestore ? (
+        ) : (restoring || pendingRestore) && !sessionError ? (
           <EDAgentLoadingPanel statusLabel="Restoring your session" />
         ) : !session ? (
           <div className="space-y-4">
+            {sessionError && <div className="space-y-2">
+              <ErrorNote>{sessionError}</ErrorNote>
+              <button type="button" className="btn-secondary" onClick={() => setRestoreAttempt((n) => n + 1)}>Retry restoring session</button>
+            </div>}
             {expired && (
               <Callout kind="caution" title="Your previous session has expired">
                 Sessions are kept for {health.limits.session_ttl_minutes} minutes without activity and are cleared when the server restarts. Upload the
@@ -531,6 +617,7 @@ export function EDAgentPage() {
           </div>
         ) : (
           <div className="space-y-6">
+            {sessionError && <ErrorNote>{sessionError}</ErrorNote>}
             {/* Active session telemetry bar */}
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-obsidian-border bg-obsidian p-5 text-white shadow-elevated">
               <div className="flex items-start gap-3.5">
@@ -574,18 +661,18 @@ export function EDAgentPage() {
                 ]}
               />
               <div className="hidden items-center gap-4 font-mono text-xs text-ink-faint md:flex">
-                <span className="flex items-center gap-1"><Database aria-hidden className="h-3.5 w-3.5 text-accent" /> {session.overview.memory_mb} MB RAM</span>
+                <span className="flex items-center gap-1"><Database aria-hidden className="h-3.5 w-3.5 text-accent" /> {memoryLabel(session.overview)} RAM</span>
                 <span className="flex items-center gap-1"><Layers aria-hidden className="h-3.5 w-3.5 text-signal" /> {session.results.length} saved result{session.results.length === 1 ? '' : 's'}</span>
                 <span className="flex items-center gap-1"><BarChart3 aria-hidden className="h-3.5 w-3.5" /> Server-aggregated</span>
                 <span className="flex items-center gap-1"><MessageSquareText aria-hidden className="h-3.5 w-3.5" /> Grounded</span>
               </div>
             </div>
 
-            {tab === 'overview' && <OverviewTab s={session} />}
+            {tab === 'overview' && <OverviewTab s={session} onUpdate={(next) => { setCachedSession(next); setSession(next); }} />}
             {tab === 'quality' && <QualityTab s={session} />}
             {tab === 'rows' && <RowsTab s={session} />}
             {tab === 'charts' && <ChartBuilder session={session} onResultsChange={onResults} />}
-            {tab === 'chat' && <Chat session={session} health={health} onResultsChange={onResults} />}
+            {tab === 'chat' && <Chat key={`${session.session_id}:${session.schema_version}`} session={session} health={health} onResultsChange={onResults} />}
             {tab === 'export' && <ExportTab s={session} onDelete={() => close(true)} />}
           </div>
         )}

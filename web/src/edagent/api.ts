@@ -31,6 +31,7 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
     return await res.json() as T;
   } catch (e) {
     if (e instanceof ApiError) throw e;
+    if (init?.signal?.aborted) throw new ApiError(0, 'cancelled', 'The request was cancelled.');
     throw new ApiError(0, (e as Error).name === 'AbortError' ? 'timeout' : 'network',
       (e as Error).name === 'AbortError' ? 'The EDAgent server took too long to respond.' : 'The EDAgent server could not be reached.');
   } finally {
@@ -43,6 +44,7 @@ export interface Health {
   status: string;
   ai: {
     server_configured: boolean; byok_allowed: boolean; server_providers: string[];
+    verified_providers?: string[];
     providers: { id: string; label: string; key_hint: string; server_configured: boolean }[];
   };
   limits: { max_upload_mb: number; max_rows: number; max_columns: number; session_ttl_minutes: number; supported_extensions: string[] };
@@ -52,6 +54,8 @@ export interface ColumnInfo {
   name: string;
   dtype: string;
   kind: 'numeric' | 'categorical' | 'datetime' | 'boolean' | 'text' | 'identifier';
+  role?: ColumnInfo['kind'] | 'entity';
+  role_source?: 'inferred' | 'user';
   missing: number;
   missing_percent: number;
   unique: number;
@@ -64,6 +68,7 @@ export interface Overview {
   rows: number;
   columns: number;
   memory_mb: number;
+  memory_bytes?: number;
   duplicate_rows: number;
   complete_rows: number;
   missing_cells: number;
@@ -89,11 +94,21 @@ export interface ResultBody {
   operation?: string;
   params?: Record<string, unknown>;
   spec?: Record<string, unknown>;
+  evidence?: Record<string, unknown>;
+  resolution?: Resolution;
+}
+
+export interface Resolution {
+  status: 'matched' | 'ambiguous' | 'suggestions' | 'unmatched';
+  method: string;
+  candidates: string[];
+  matched_rows: number;
 }
 
 export interface ChartResult extends ResultBody {
   id: string;
   created: string;
+  retained_result_ids?: string[];
 }
 
 export interface ChatRecord {
@@ -103,12 +118,15 @@ export interface ChatRecord {
   question: string;
   message?: string;
   options?: string[];
+  clarification_id?: string;
+  retained_result_ids?: string[];
+  schema_version?: number;
   result?: ResultBody;
   explanation?: string;
   explanation_source?: 'ai' | 'template';
   withheld_numbers?: string[];
   provider?: string;
-  model?: string;
+  model?: string | null;
 }
 
 export interface ModelCheck { provider: string; model: string; auto: boolean; models: string[]; failures: { model: string; reason: string }[] }
@@ -132,6 +150,7 @@ export interface SessionPayload {
   overview: Overview;
   expires_at: string;
   ttl_minutes: number;
+  schema_version?: number;
   results: SessionResult[];
 }
 
@@ -145,9 +164,12 @@ export const api = {
     return request<SessionPayload>('/api/sessions', { method: 'POST', body: fd, timeoutMs: 120_000 });
   },
   session: (sid: string) => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}`),
+  roles: (sid: string, roles: Record<string, string>) => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}/roles`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roles }),
+  }),
   remove: (sid: string) => request<{ deleted: boolean }>(`/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }),
   rows: (sid: string, offset: number, limit: number, search?: { column: string; value: string; match: string }) =>
-    request<{ total: number; rows_searched: number; columns: string[]; rows: Record<string, unknown>[]; offset: number }>(
+    request<{ total: number; rows_searched: number; columns: string[]; rows: Record<string, unknown>[]; offset: number; resolution?: Resolution; source_rows?: number[] }>(
       `/api/sessions/${encodeURIComponent(sid)}/rows${search ? '/search' : ''}?offset=${offset}&limit=${limit}`,
       search ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(search) } : undefined,
     ),
@@ -159,11 +181,14 @@ export const api = {
     request<{ deleted: boolean }>(`/api/sessions/${encodeURIComponent(sid)}/results/${rid}`, { method: 'DELETE' }),
   models: (c: LlmChoice, signal?: AbortSignal) =>
     request<ModelCheck>('/api/models', { method: 'POST', headers: llmHeaders(c), timeoutMs: 25_000, signal }),
-  chat: (sid: string, question: string, llm?: LlmChoice) =>
+  chat: (sid: string, question: string, llm?: LlmChoice, options?: {
+    signal?: AbortSignal; allowAi?: boolean; clarificationId?: string; choice?: number; reset?: boolean;
+  }) =>
     request<ChatRecord & { id?: string }>(`/api/sessions/${encodeURIComponent(sid)}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...llmHeaders(llm) },
-      body: JSON.stringify({ question }),
+      signal: options?.signal,
+      body: JSON.stringify({ question, allow_ai: options?.allowAi, clarification_id: options?.clarificationId, choice: options?.choice, reset: options?.reset }),
       timeoutMs: 120_000,
     }),
   exportUrl: (sid: string, kind: 'report.html' | 'results.json' | 'bundle.zip') =>

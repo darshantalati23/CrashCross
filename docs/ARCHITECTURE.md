@@ -25,10 +25,10 @@
 | Report viewer | pdf.js canvas + text layer; custom CSS 3D page-turn | Selectable text, page navigation, zoom, fullscreen; no extra page-flip dependency; graceful fallbacks |
 | Backend | FastAPI, only for EDAgent | Uploads, aggregation, AI calls and exports need server code; research does not |
 | Storage | **None** (no DB, no accounts, no durable uploads) | Not required by any implemented feature; avoids personal-data retention and free-tier DB expiry |
-| Sessions | In-memory, token per upload, 60-min idle TTL, LRU cap, cleared on restart | Simple and honest for a single small instance (Render free has 512 MB RAM and an ephemeral disk) |
-| AI | Anthropic (official SDK), Gemini and Grok (REST via httpx) behind `api/app/providers.py`; server keys per provider; BYOK optional (off) | Key never reaches the browser; grounding enforced server-side |
-| Query execution | Validated filters scan the full uploaded DataFrame before calculation, sorting or pagination; exact lookups use server-written answers | Prevents top-N summaries from being mistaken for whole-dataset searches; no generated code or sandbox |
-| No-AI lookup | Existing Rows endpoint and tab accept literal column/value search, independent of AI keys | Search remains usable if provider quota is exhausted; no added database or retrieval bill |
+| Sessions | In-memory upload and result budgets, 60-minute idle TTL and LRU eviction | Passive status reads preserve the idle timer. Restarts clear all sessions |
+| AI | Anthropic SDK, Gemini, Groq and xAI behind `api/app/providers.py` | Optional planning with the user's consent. Server keys stay in the API process |
+| Query execution | Stable analytical roles, bounded operations and full-table entity resolution | Descriptive findings come directly from typed evidence, including missingness, ties and reference denominators |
+| Local analyses | Rows and the supported chat questions use the same deterministic functions | Entity lookups, summaries, charts and other recognized prompts remain usable without a provider |
 
 ## Frontend structure
 
@@ -42,10 +42,10 @@
 ## Backend structure (`api/app`)
 
 `main.py` routes and error shape (`{"error": {"code", "message"}}`) · `ingest.py` parsing + limits ·
-`profile.py` overview/quality · `charts.py` chart validation + server-side aggregation → Plotly figure
-+ table · `operations.py` approved operations and full-table filters/lookups · `chat.py` planner → validated
-filter/execute (worker thread) → exact server summary for lookups/partial tables, otherwise optional AI explanation
-and numeric consistency check · `report.py` HTML/JSON/ZIP exports · `sessions.py` store/TTL ·
+`profile.py` analytical roles and quality checks · `entities.py` local search · `statistics.py` shared
+aggregation conventions · `charts.py` chart evidence · `operations.py` validated calculations and cohort filters ·
+`intent.py` local plans and follow-ups · `chat.py` optional provider planning and computed findings ·
+`report.py` HTML/JSON/ZIP exports · `sessions.py` retention and analytical state ·
 `config.py` env settings · `util.py` JSON cleaning, rate limiter.
 
 ## Data flow for a research figure

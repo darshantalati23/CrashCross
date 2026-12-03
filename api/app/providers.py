@@ -55,6 +55,8 @@ def _http_error(status: int, body: Any, key: str) -> ChatProviderError:
     err = body.get("error") if isinstance(body, dict) else None
     msg = _scrub(str((err.get("message") if isinstance(err, dict) else err) or ""), key)[:160]
     low = msg.lower()
+    if any(word in low for word in ("location is not supported", "unsupported country", "region is not supported")):
+        return ChatProviderError("region", "This AI provider is unavailable from the API server's region.")
     if status in (401, 403) or "api key not valid" in low or "api_key_invalid" in low or "incorrect api key" in low:
         return ChatProviderError("auth", "The AI provider rejected the API key.")
     if status == 404:
