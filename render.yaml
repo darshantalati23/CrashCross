@@ -9,7 +9,7 @@ services:
     rootDir: api
     buildCommand: pip install --no-cache-dir -r requirements.txt
     # Exactly one worker: sessions live in this process's memory.
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips="*"
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips="*" --no-access-log
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:

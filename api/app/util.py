@@ -4,12 +4,23 @@ from __future__ import annotations
 
 import math
 import time
+import asyncio
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
+from functools import partial
 from typing import Any
 
 import numpy as np
 import pandas as pd
+
+_analysis_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="edagent-analysis")
+
+
+async def calculate(function, /, *args, **kwargs):
+    """Limit concurrent pandas work even when a disconnected request stops waiting."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_analysis_workers, partial(function, *args, **kwargs))
 
 
 def clean(v: Any) -> Any:
