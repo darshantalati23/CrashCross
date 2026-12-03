@@ -30,7 +30,9 @@ def _esc(v) -> str:
     return html.escape("" if v is None else str(v))
 
 
-def _fmt(v) -> str:
+def _fmt(v, *, identifier: bool = False) -> str:
+    if identifier:
+        return _esc(int(v) if isinstance(v, float) and v.is_integer() else v)
     if isinstance(v, float):
         return f"{v:,.4g}" if abs(v) < 1e6 else f"{v:,.0f}"
     if isinstance(v, int) and not isinstance(v, bool):
@@ -38,9 +40,10 @@ def _fmt(v) -> str:
     return _esc(v)
 
 
-def _table(columns: list[str], rows: list[dict], limit: int = 50) -> str:
+def _table(columns: list[str], rows: list[dict], limit: int = 50, *, identifiers: set[str] | None = None) -> str:
     head = "".join(f"<th>{_esc(c)}</th>" for c in columns)
-    body = "".join("<tr>" + "".join(f"<td>{_fmt(r.get(c))}</td>" for c in columns) + "</tr>" for r in rows[:limit])
+    identifiers = identifiers or set()
+    body = "".join("<tr>" + "".join(f"<td>{_fmt(r.get(c), identifier=c in identifiers)}</td>" for c in columns) + "</tr>" for r in rows[:limit])
     more = f"<p class='muted'>Showing {limit} of {len(rows)} rows; the full table is in the CSV bundle.</p>" if len(rows) > limit else ""
     return f"<div class='tw'><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>{more}"
 
@@ -86,7 +89,9 @@ def html_report(s: Session) -> str:
         if res.get("facts"):
             parts.append(_table(["measure", "value"], [{"measure": k, "value": v} for k, v in res["facts"].items()]))
         if res.get("table"):
-            parts.append(_table(res["table"]["columns"], res["table"]["rows"]))
+            roles = res.get("column_roles", {c["name"]: c["kind"] for c in ov["column_info"]})
+            ids = {name for name, role in roles.items() if role == "identifier"} if res.get("operation") in ("lookup_rows", "rank") else set()
+            parts.append(_table(res["table"]["columns"], res["table"]["rows"], identifiers=ids))
         evidence = {k: res[k] for k in ("operation", "params", "spec", "evidence", "resolution") if k in res}
         if evidence:
             evidence["schema_version"] = r.get("schema_version")
