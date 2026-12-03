@@ -15,11 +15,17 @@ import zipfile
 from dataclasses import dataclass, field
 
 import pandas as pd
+import numpy as np
+from openpyxl import load_workbook
+from openpyxl.utils.cell import column_index_from_string
 
 from .config import settings
 
 SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".txt", ".json", ".jsonl", ".ndjson", ".xlsx"}
 MAX_XLSX_UNCOMPRESSED = 150 * 1024 * 1024
+_CROSS_ROW = re.compile(r"\b(?:AVERAGE|SUM|COUNT|COUNTA|MEDIAN|MIN|MAX|STDEV\.?S?)\s*\(\$?[A-Z]+\$?(\d+):\$?[A-Z]+\$?(\d+)\)", re.I)
+_ROW_SUM = re.compile(r"=\s*\$?([A-Z]+)\$?(\d+)\s*\+\s*\$?([A-Z]+)\$?(\d+)\s*", re.I)
+MAX_SAFE_INTEGER = 2**53 - 1
 
 
 class IngestError(ValueError):
@@ -63,30 +69,54 @@ def _parse_delimited(raw: bytes, ext: str) -> Parsed:
             sep = ","
     try:
         # Read every cell as text; _tidy() converts columns only when it is lossless (keeps leading zeros).
-        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=True, nrows=settings.max_rows + 1)
+        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1)
     except (pd.errors.ParserError, ValueError) as e:
         raise IngestError(f"Could not parse the file as delimited text: {str(e)[:200]}") from None
     names = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
     return Parsed(df, "TSV" if sep == "\t" else "CSV", {"delimiter": names.get(sep, sep), "encoding": enc})
 
 
+def _cell(value):
+    # Keep integers exact before pandas' nullable-column inference can turn them into floats.
+    if type(value) is int and abs(value) > MAX_SAFE_INTEGER:
+        return str(value)
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return value
+
+
+def _frame_records(records: list[dict]) -> pd.DataFrame:
+    if not all(isinstance(record, dict) for record in records):
+        raise IngestError("A JSON array must contain objects (one object per row).")
+    if len(records) > settings.max_rows:
+        raise IngestError(f"The file has more than {settings.max_rows:,} rows, the limit for this service.")
+    flattened = []
+    for record in records:
+        fields = {}
+        for name, value in record.items():
+            pairs = {f"{name}.{key}": _cell(item) for key, item in value.items()} if isinstance(value, dict) else {name: _cell(value)}
+            if fields.keys() & pairs.keys():
+                raise IngestError("JSON properties produce duplicate column names after flattening.")
+            fields.update(pairs)
+        flattened.append(fields)
+    return pd.DataFrame(flattened, dtype=object)
+
+
 def _records_from_json(obj) -> tuple[pd.DataFrame, str]:
     if isinstance(obj, list):
         if not obj:
             raise IngestError("The JSON array is empty.")
-        if not all(isinstance(r, dict) for r in obj[:1000]):
-            raise IngestError("A JSON array must contain objects (one object per row).")
-        return pd.json_normalize(obj, max_level=1), "array of records"
+        return _frame_records(obj), "array of records"
     if isinstance(obj, dict):
         lists = {k: v for k, v in obj.items() if isinstance(v, list)}
         if len(lists) == 1:
             key, arr = next(iter(lists.items()))
             if arr and all(isinstance(r, dict) for r in arr[:1000]):
-                return pd.json_normalize(arr, max_level=1), f'records under key "{key}"'
+                return _frame_records(arr), f'records under key "{key}"'
         if obj and all(isinstance(v, list) for v in obj.values()):
             lens = {len(v) for v in obj.values()}
             if len(lens) == 1:
-                return pd.DataFrame(obj), "object of column arrays"
+                return pd.DataFrame({k: [_cell(x) for x in v] for k, v in obj.items()}, dtype=object), "object of column arrays"
     raise IngestError(
         "Unsupported JSON layout. Use an array of objects, an object containing exactly one such array, "
         "or an object whose values are equal-length column arrays."
@@ -120,7 +150,7 @@ def _parse_jsonl(raw: bytes) -> Parsed:
             break
     if not rows:
         raise IngestError("The file contains no JSON objects.")
-    return Parsed(pd.json_normalize(rows, max_level=1), "JSON Lines")
+    return Parsed(_frame_records(rows), "JSON Lines")
 
 
 def _parse_xlsx(raw: bytes, sheet: str | None) -> Parsed:
@@ -131,42 +161,100 @@ def _parse_xlsx(raw: bytes, sheet: str | None) -> Parsed:
     except zipfile.BadZipFile:
         raise IngestError("The file is not a valid .xlsx workbook.") from None
     try:
-        xl = pd.ExcelFile(io.BytesIO(raw), engine="openpyxl")
+        with pd.ExcelFile(io.BytesIO(raw), engine="openpyxl") as xl:
+            sheets = xl.sheet_names
+            if sheet is not None and sheet not in sheets:
+                raise IngestError(f'Excel sheet "{sheet}" does not exist.')
+            chosen = sheet if sheet is not None else sheets[0]
+            df = xl.parse(chosen, dtype=object, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1)
+        audit = _audit_excel(raw, chosen, df)
+    except IngestError:
+        raise
     except Exception as e:  # openpyxl raises a variety of errors on malformed files
         raise IngestError(f"Could not open the workbook: {str(e)[:200]}") from None
-    sheets = xl.sheet_names
-    chosen = sheet if sheet in sheets else sheets[0]
-    df = xl.parse(chosen, nrows=settings.max_rows + 1)
     notes = [f'Loaded sheet "{chosen}" ({len(sheets)} sheet(s) in workbook).'] if len(sheets) > 1 else []
-    return Parsed(df, "Excel (.xlsx)", {"sheet": chosen, "sheets": sheets}, notes)
+    return Parsed(df, "Excel (.xlsx)", {"sheet": chosen, "sheets": sheets, "structure": audit}, notes)
+
+
+def _audit_excel(raw: bytes, sheet: str, df: pd.DataFrame) -> dict:
+    """Inspect formula text only. openpyxl does not evaluate formulas."""
+    workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+    summaries, review, derived_missing, relationships, formula_without_cache = [], [], [], {}, 0
+    try:
+        for i, row in enumerate(workbook[sheet].iter_rows(min_row=2, max_row=min(len(df) + 1, settings.max_rows + 2),
+                                                          max_col=min(len(df.columns), settings.max_columns)), 2):
+            populated = [cell for cell in row if cell.value is not None]
+            if len(populated) <= 2:
+                labels = [cell.value.strip() for cell in populated if cell.data_type != "f" and isinstance(cell.value, str)]
+                summary_label = len(labels) == 1 and bool(re.fullmatch(r"(?i)(?:grand |class |overall )?(?:total|average|mean|subtotal|summary)", labels[0]))
+                for cell in populated:
+                    if cell.data_type != "f" or not isinstance(cell.value, str):
+                        continue
+                    ranges = _CROSS_ROW.findall(cell.value)
+                    if any(int(start) < int(end) < i for start, end in ranges):
+                        item = {"row": i, "reason": "Sparse row contains a formula aggregating earlier rows."}
+                        (summaries if len(populated) == 1 or summary_label else review).append(item)
+                        break
+                if i >= len(df) - 10 and any(re.match(r"(?i)^(?:notes?|source|updated|prepared by)\b", label) for label in labels):
+                    review.append({"row": i, "reason": "Sparse text near the end resembles a note or footer."})
+            for cell in row:
+                if cell.data_type != "f" or not isinstance(cell.value, str):
+                    continue
+                if pd.isna(df.iat[i - 2, cell.column - 1]):
+                    formula_without_cache += 1
+                match = _ROW_SUM.fullmatch(cell.value)
+                if not match or match[2] != str(i) or match[4] != str(i):
+                    continue
+                inputs = [column_index_from_string(letter) - 1 for letter in (match[1], match[3])]
+                if max(inputs) >= len(df.columns) or cell.column - 1 in inputs:
+                    continue
+                key = (cell.column - 1, *inputs)
+                relationships[key] = relationships.get(key, 0) + 1
+                if any(pd.isna(df.iat[i - 2, c]) for c in inputs):
+                    derived_missing.append((i - 2, cell.column - 1))
+    finally:
+        workbook.close()
+    return {"excluded_rows": summaries, "rows_to_review": review, "derived_missing_cells": derived_missing,
+            "formula_without_cached_value": formula_without_cache,
+            "row_sum_formulas": [{"column": str(df.columns[c]), "inputs": [str(df.columns[a]), str(df.columns[b])],
+                                  "formula_rows": count} for (c, a, b), count in relationships.items()]}
 
 
 def _tidy(p: Parsed) -> Parsed:
     df = p.df
     # Column names: strings, stripped, unique, never empty.
-    seen: dict[str, int] = {}
+    seen: set[str] = set()
     cols = []
     for i, c in enumerate(df.columns):
         name = str(c).strip() if c is not None and str(c).strip() and not str(c).startswith("Unnamed:") else f"column_{i + 1}"
-        if name in seen:
-            seen[name] += 1
-            name = f"{name}_{seen[name]}"
-        else:
-            seen[name] = 0
+        base, suffix = name, 1
+        while name in seen:
+            name = f"{base}_{suffix}"
+            suffix += 1
+        seen.add(name)
         cols.append(name)
     renamed = [f"{orig} → {new}" for orig, new in zip(map(str, df.columns), cols) if str(orig).strip() != new]
     df.columns = cols
     if renamed:
         p.notes.append("Column names adjusted to be unique and non-empty: " + "; ".join(renamed[:10]) + ("…" if len(renamed) > 10 else "") + ".")
-    df = df.dropna(how="all")
+    raw_count = len(df)
+    if len(cols) > 1:
+        repeated = df.astype("string").apply(lambda col: col.str.strip().eq(str(col.name)).fillna(False)).all(axis=1)
+    else:
+        repeated = pd.Series(False, index=df.index)
+    structure = p.details.setdefault("structure", {"excluded_rows": [], "derived_missing_cells": []})
+    structure["excluded_rows"].extend({"row": int(i) + 2, "reason": "Repeated column headers suggest a new table block."} for i in df.index[repeated.fillna(False)])
+    keep = df.notna().any(axis=1)
+    df = df.loc[keep].copy()
     if df.empty or len(df.columns) == 0:
         raise IngestError("No data rows were found in the file.")
     if len(df) > settings.max_rows:
         raise IngestError(f"The file has more than {settings.max_rows:,} rows, the limit for this service.")
     if len(df.columns) > settings.max_columns:
         raise IngestError(f"The file has {len(df.columns)} columns; the limit is {settings.max_columns}.")
-    conversions, preserved = [], []
-    textual = p.file_format in ("CSV", "TSV")  # every cell arrived as text
+    conversions, preserved, large_integers, ambiguous_dates = [], [], [], []
+    repeated_values = df.loc[repeated[repeated].index].copy()
+    df = df.drop(index=repeated_values.index)
     for c in df.columns:
         s = df[c]
         if s.dtype != object:
@@ -175,22 +263,32 @@ def _tidy(p: Parsed) -> Parsed:
         if non_null.empty:
             continue
         as_str = non_null.astype(str).str.strip()
+        oversized = as_str.str.fullmatch(r"[+-]?\d{16,}").fillna(False)
+        if oversized.any() and any(abs(int(item)) > MAX_SAFE_INTEGER for item in as_str[oversized] if len(item) <= 400):
+            df[c] = s.where(s.isna(), s.astype(str))
+            large_integers.append(c)
+            continue
         # Codes such as ZIP codes or phone numbers: keep as text when any value has a leading zero.
-        if as_str.str.match(r"^[+-]?0\d").any():
-            if pd.to_numeric(as_str, errors="coerce").notna().all():
-                preserved.append(c)
+        if as_str.str.fullmatch(r"[+-]?0\d+(?:\.\d+)?").any() and pd.to_numeric(as_str, errors="coerce").notna().all():
+            preserved.append(c)
             continue
         # Numbers stored as text: convert only when EVERY value parses (no silent loss).
         thousands = as_str.str.match(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$")
         cleaned = as_str.where(~thousands, as_str.str.replace(",", "", regex=False))
         num = pd.to_numeric(cleaned, errors="coerce")
-        if num.notna().all():
+        if num.notna().all() and np.isfinite(num).all():
+            # Reindexing an integer series with gaps otherwise coerces it to float, losing large IDs.
+            if pd.api.types.is_integer_dtype(num) and len(num) != len(s):
+                num = num.astype("UInt64" if pd.api.types.is_unsigned_integer_dtype(num) else "Int64")
             df[c] = num.reindex(s.index)
-            if not textual or thousands.any():
-                conversions.append(f"{c}: text → number" + (" (thousands separators removed)" if thousands.any() else ""))
+            conversions.append(f"{c}: text → number" + (" (thousands separators removed)" if thousands.any() else ""))
             continue
         # Dates stored as text: every value must parse.
         if as_str.str.match(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}").all():
+            md = as_str.str.extract(r"^(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}").astype(float)
+            if (md[0].between(1, 12) & md[1].between(1, 12) & md[0].ne(md[1])).any():
+                ambiguous_dates.append(c)
+                continue
             dt = pd.to_datetime(as_str, errors="coerce", format="mixed")
             if dt.notna().all():
                 df[c] = dt.reindex(s.index)
@@ -201,12 +299,47 @@ def _tidy(p: Parsed) -> Parsed:
         if low and low <= {"true", "false"}:
             df[c] = s.map(lambda v: None if pd.isna(v) else str(v).strip().lower() == "true").astype("boolean")
             conversions.append(f"{c}: text → boolean")
-    p.df = df.reset_index(drop=True)
+    analysis_types = df.dtypes.to_dict()
+    if not repeated_values.empty:
+        df = pd.concat([df, repeated_values]).sort_index()
+        df.attrs["analysis_types"] = analysis_types
+    df.attrs["source_is_table"] = True
+    df.attrs["excluded_rows"] = [item["row"] - 2 for item in structure["excluded_rows"]]
+    df.attrs["derived_missing_cells"] = structure.pop("derived_missing_cells")
+    structure["derived_values_omitted"] = len(df.attrs["derived_missing_cells"])
+    p.df = df
+    p.details["import_audit"] = {"parsed_rows": raw_count, "imported_rows": len(df), "empty_rows_omitted": raw_count - len(df),
+                                 "renamed_columns": renamed, "type_conversions": conversions, "leading_zero_columns": preserved,
+                                 "large_integer_columns": large_integers,
+                                 "ambiguous_date_columns": ambiguous_dates, "missing_policy": "Empty cells and explicit JSON null. Literal NA is text."}
     if conversions:
         p.notes.append("Automatic type conversions: " + "; ".join(conversions) + ".")
     if preserved:
         p.notes.append("Kept as text to preserve leading zeros: " + ", ".join(preserved) + ".")
+    if ambiguous_dates:
+        p.notes.append("Kept ambiguous dates as text in " + ", ".join(ambiguous_dates) + ".")
+    if structure["excluded_rows"]:
+        p.notes.append(f"{len(structure['excluded_rows'])} structural row(s) excluded from analysis. The original values remain in Rows.")
+    if structure["derived_values_omitted"]:
+        p.notes.append(f"{structure['derived_values_omitted']} cached sum value(s) treated as unavailable in analysis because an input is missing.")
+    if structure.get("rows_to_review"):
+        p.notes.append(f"{len(structure['rows_to_review'])} possible summary or footer row(s) flagged for review and retained in analysis.")
     return p
+
+
+def analysis_view(df: pd.DataFrame, *, include_structural: bool = False) -> pd.DataFrame:
+    excluded = [] if include_structural else df.attrs.get("excluded_rows", [])
+    masked = df.attrs.get("derived_missing_cells", [])
+    if not excluded and not masked:
+        return df
+    view = df.drop(index=excluded, errors="ignore")
+    if excluded and not include_structural and "analysis_types" in df.attrs:
+        view = view.astype(df.attrs["analysis_types"])
+    for i, col in masked:
+        if i in view.index:
+            view.at[i, view.columns[col]] = pd.NA
+    view.attrs["structure_applied"] = True
+    return view
 
 
 def parse_upload(filename: str, raw: bytes, sheet: str | None = None) -> Parsed:
