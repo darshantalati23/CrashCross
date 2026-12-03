@@ -71,7 +71,8 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
   const [x, setX] = useState('');
   const [y, setY] = useState('');
   const [color, setColor] = useState('');
-  const [agg, setAgg] = useState('count');
+  const [agg, setAgg] = useState('count_rows');
+  const [includeStructural, setIncludeStructural] = useState(false);
   const [bins, setBins] = useState(30);
   const [topN, setTopN] = useState(20);
   const [interval, setIntervalV] = useState('auto');
@@ -89,7 +90,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
     setX(rule.x?.required ? first(rule.x.kinds, rule.x.maxUnique, rule.x.numericMaxUnique) : '');
     setY(rule.y?.required ? first(rule.y.kinds) : '');
     setColor('');
-    setAgg('count');
+    setAgg('count_rows');
     if (type === 'scatter' && rule.y) {
       const nums = cols.filter((c) => c.kind === 'numeric');
       setX(nums[0]?.name ?? '');
@@ -101,8 +102,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
   }, [type, session.session_id]);
 
   useEffect(() => {
-    if (!y && agg !== 'count') setAgg('count');
-    if (y && agg === 'count') setAgg('mean');
+    setAgg(y ? 'mean' : 'count_rows');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [y]);
 
@@ -123,7 +123,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
   const create = async () => {
     setBusy(true);
     setError(null);
-    const spec: Record<string, unknown> = { chart_type: type };
+    const spec: Record<string, unknown> = { chart_type: type, include_structural: includeStructural };
     if (type === 'heatmap') Object.assign(spec, { columns, method });
     else {
       Object.assign(spec, { x: x || null, y: y || null, color: color || null });
@@ -134,7 +134,8 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
     }
     try {
       const res = await api.chart(session.session_id, spec);
-      onResultsChange([...session.results, res]);
+      const retained = new Set(res.retained_result_ids ?? session.results.map((r) => r.id));
+      onResultsChange([...session.results.filter((r) => retained.has(r.id)), res]);
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
@@ -145,8 +146,9 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
   const remove = async (id: string) => {
     try {
       await api.deleteResult(session.session_id, id);
-    } catch {
-      /* removal failure leaves it on the server; local list still updates */
+    } catch (err) {
+      setError((err as ApiError).message);
+      return;
     }
     onResultsChange(session.results.filter((r) => r.id !== id));
   };
@@ -223,8 +225,9 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
                 <label className="flex flex-col gap-1 text-sm">
                   <span className="font-semibold text-ink">Aggregation</span>
                   <select className="input" value={agg} onChange={(e) => setAgg(e.target.value)}>
-                    <option value="count">Count of rows</option>
-                    {['sum', 'mean', 'median', 'min', 'max'].map((a) => <option key={a} value={a} disabled={!y}>{a}{!y ? ' (needs Y)' : ''}</option>)}
+                    <option value="count_rows">Count of rows</option>
+                    {['count_valid', 'count_missing', 'count_distinct', 'sum', 'mean', 'median', 'min', 'max', 'std'].map((a) =>
+                      <option key={a} value={a} disabled={!y}>{a.replaceAll('_', ' ')}{!y ? ' (needs Y)' : ''}</option>)}
                   </select>
                 </label>
               )}
@@ -263,11 +266,17 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
         </div>
         {problems.length > 0 && <p className="mt-3 text-sm font-medium text-signal-dark">{problems.join(' ')}</p>}
         {error && <div className="mt-3"><ErrorNote>{error}</ErrorNote></div>}
+        {Boolean((session.details.structure as { excluded_rows?: unknown[] } | undefined)?.excluded_rows?.length) && (
+          <label className="mt-3 flex gap-2 text-sm">
+            <input type="checkbox" checked={includeStructural} onChange={(e) => setIncludeStructural(e.target.checked)} />
+            Include flagged structural rows
+          </label>
+        )}
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <button type="button" className="btn-primary" disabled={busy || problems.length > 0} onClick={create}>
             {busy ? 'Computing…' : 'Create chart'}
           </button>
-          <span className="text-xs text-ink-faint">Aggregation happens on the server over all rows; the chart and its table are saved to this session.</span>
+          <span className="text-xs text-ink-faint">The chart and its computed table are saved to this session.</span>
         </div>
       </section>
 

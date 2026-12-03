@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { Send, KeyRound, ShieldCheck, Bot } from 'lucide-react';
+import { Send, KeyRound, Bot } from 'lucide-react';
 import { api, ApiError, ChatRecord, Health, ModelCheck, SessionPayload } from './api';
 import { ResultView } from './ResultView';
 import { Badge, Callout, Disclosure, ErrorNote } from '../components/ui';
@@ -13,6 +13,19 @@ const GEMINI_PRESETS = [
 ];
 const defaultModel = (provider: string) => (provider === 'gemini' ? GEMINI_PRESETS[0].id : 'auto');
 
+function Explanation({ text }: { text: string }) {
+  // Render a small Markdown subset as React text. Labels and provider strings never become HTML.
+  return <div className="space-y-2 leading-relaxed text-ink">
+    {text.split(/\n\s*\n/).map((paragraph, p) => <p key={p}>
+      {paragraph.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((part, i) => part.startsWith('**') && part.endsWith('**') && part.length > 4
+        ? <strong key={i}>{part.slice(2, -2)}</strong>
+        : part.startsWith('`') && part.endsWith('`') && part.length > 2
+          ? <code key={i}>{part.slice(1, -1)}</code>
+          : part)}
+    </p>)}
+  </div>;
+}
+
 export function Chat({ session, health, onResultsChange }: {
   session: SessionPayload; health: Health; onResultsChange: (r: SessionPayload['results']) => void;
 }) {
@@ -22,9 +35,11 @@ export function Chat({ session, health, onResultsChange }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [byok, setByok] = useState(''); // held in memory only; never persisted
+  const [allowAi, setAllowAi] = useState(false);
+  const [reset, setReset] = useState(false);
   const providers = health.ai.providers;
   const usable = providers.filter((p) => p.server_configured || health.ai.byok_allowed);
-  const [provider, setProvider] = useState((usable.find((p) => p.id === 'gemini' && p.server_configured) ?? usable.find((p) => p.server_configured) ?? usable[0])?.id ?? 'anthropic');
+  const [provider, setProvider] = useState((usable.find((p) => health.ai.verified_providers?.includes(p.id)) ?? usable.find((p) => p.server_configured) ?? usable[0])?.id ?? 'anthropic');
   const [model, setModel] = useState(() => defaultModel(provider));
   const [discovered, setDiscovered] = useState<string[]>([]);
   const [check, setCheck] = useState<ModelCheck | null>(null); // last successful discovery/validation
@@ -32,7 +47,8 @@ export function Chat({ session, health, onResultsChange }: {
   const [checkError, setCheckError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const checkRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => checkRequest.current?.abort(), []);
+  const chatRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => { checkRequest.current?.abort(); chatRequest.current?.abort(); }, []);
   const cancelCheck = () => {
     checkRequest.current?.abort();
     checkRequest.current = null;
@@ -41,7 +57,7 @@ export function Chat({ session, health, onResultsChange }: {
   const cur = providers.find((p) => p.id === provider);
   // A key is only sent for the provider the user selected; a server-managed key needs none.
   const useKey = health.ai.byok_allowed && byok.trim().length > 0;
-  const aiOn = !!cur && (useKey || cur.server_configured) && !checking;
+  const aiOn = allowAi && !!cur && (useKey || cur.server_configured) && !checking;
   const llm = () => ({ provider, key: useKey ? byok.trim() : undefined, model: check && check.provider === provider ? check.model : model });
 
   const verify = async (m: string) => {
@@ -72,12 +88,14 @@ export function Chat({ session, health, onResultsChange }: {
   const suggestions = useMemo(() => {
     const num = ov.kinds.numeric ?? [];
     const cat = (ov.column_info.filter((c) => c.kind === 'categorical' && c.unique <= 30)).map((c) => c.name);
-    const s = ['Which columns have the most missing values?'];
-    if (num[0]) s.push(`Summarise ${num[0]}`);
+    const date = ov.kinds.datetime?.[0];
+    const s = ['Dataset overview', 'Which columns have the most missing values?'];
+    if (num[0]) s.push(`Show a histogram of ${num[0]}`);
     if (num[0] && cat[0]) s.push(`Average ${num[0]} by ${cat[0]}`);
-    if (num.length >= 2) s.push('Which numeric columns are most strongly correlated?');
+    if (num.length >= 2 && num.length <= 40 && ov.rows * num.length ** 2 <= 100_000_000) s.push('Which numeric columns are most strongly correlated?');
+    if (date && num[0]) s.push(`Show monthly trend of ${num[0]} by ${date}`);
     if (cat[0]) s.push(`Show a bar chart of ${cat[0]}`);
-    return s.slice(0, 4);
+    return s.slice(0, 6);
   }, [ov]);
 
   const thread = useMemo(() => {
@@ -85,20 +103,32 @@ export function Chat({ session, health, onResultsChange }: {
     return all.sort((a, b) => String(a.t).localeCompare(String(b.t)));
   }, [saved, transient]);
 
-  const ask = async (question: string) => {
-    if (!question.trim() || busy) return;
+  const ask = async (question: string, options?: { local?: boolean; clarificationId?: string; choice?: number }) => {
+    if (!question.trim() || chatRequest.current) return;
+    const controller = new AbortController();
+    chatRequest.current = controller;
+    setQ(question);
     setBusy(true);
     setError(null);
     try {
-      const res = await api.chat(session.session_id, question.trim(), llm());
-      if (res.type === 'answer' && res.id) onResultsChange([...session.results, res as ChatRecord & { id: string; created: string }]);
+      const sendAi = aiOn && !options?.local && !options?.clarificationId;
+      const res = await api.chat(session.session_id, question.trim(), sendAi ? llm() : undefined, {
+        signal: controller.signal, allowAi: sendAi, clarificationId: options?.clarificationId,
+        choice: options?.choice, reset: !options?.clarificationId && reset,
+      });
+      if (res.type === 'answer' && res.id) {
+        const retained = new Set(res.retained_result_ids ?? session.results.map((r) => r.id));
+        onResultsChange([...session.results.filter((r) => retained.has(r.id)), res as ChatRecord & { id: string; created: string }]);
+      }
       else setTransient((t) => [...t, { ...res, _t: new Date().toISOString() } as ChatRecord]);
-      setQ('');
+      if (res.type === 'answer' || res.type === 'clarify') setQ('');
+      setReset(false);
       setTimeout(() => endRef.current?.scrollIntoView({ block: 'end' }), 50);
     } catch (e) {
       const err = e as ApiError;
       setError(err.code === 'ai_auth' && useKey ? 'The API key you entered was rejected by the provider.' : err.message);
     } finally {
+      chatRequest.current = null;
       setBusy(false);
     }
   };
@@ -108,31 +138,22 @@ export function Chat({ session, health, onResultsChange }: {
     ask(q);
   };
 
-  if (!health.ai.server_configured && !health.ai.byok_allowed) {
-    return (
-      <Callout kind="note" title="Chat is optional and not configured on this server">
-        <p>
-          The EDAgent server has no AI provider key, so dataset chat is turned off. Everything else — overview, quality checks, charts and
-          exports — works without it. Operators can enable chat by setting a provider key (<code>ANTHROPIC_API_KEY</code>,{' '}
-          <code>GEMINI_API_KEY</code>, <code>XAI_API_KEY</code> or <code>GROQ_API_KEY</code>) on the backend (see the
-          deployment guide).
-        </p>
-      </Callout>
-    );
-  }
-
   return (
     <div className="space-y-5">
       <Callout kind="note" title="How chat answers are produced">
         <p>
-          The AI only chooses one approved analysis (such as a summary, a grouped aggregate, a correlation or a chart) on <strong>your uploaded
-          dataset</strong>. Lookups search all uploaded rows and return a server-written answer. Other results may have an AI explanation whose
-          numbers are checked against computed values; this check does not verify every written claim. Partial results are labelled.
-          Use the Rows tab to search without an AI call. Unsupported or ambiguous questions need clarification; no generated code is run.
+          Suggested analyses run on <strong>your uploaded dataset</strong> using the EDAgent server. The server computes and explains each
+          result. Optional AI planning helps interpret questions the server cannot route locally.
         </p>
       </Callout>
 
-      <div className="plate space-y-4 p-5">
+      {usable.length > 0 && <Disclosure summary={checkError ? 'Provider settings · check failed' : 'Provider settings'} className="plate p-5">
+      <div className="space-y-4">
+        <label className="flex items-start gap-2 text-sm text-ink">
+          <input type="checkbox" className="mt-1" checked={allowAi} onChange={(e) => setAllowAi(e.target.checked)} />
+          <span>Allow AI planning. Questions that need AI and the column names and roles are shared with the selected provider.
+            Remove private details from questions you want the provider to handle.</span>
+        </label>
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label htmlFor="llm-provider" className="block text-sm font-semibold text-ink">Provider</label>
@@ -174,7 +195,7 @@ export function Chat({ session, health, onResultsChange }: {
           </p>
         )}
         {checkError && <ErrorNote>{checkError}</ErrorNote>}
-      </div>
+      </div></Disclosure>}
 
       <div className="space-y-4" aria-live="polite">
         {thread.length === 0 && (
@@ -188,24 +209,22 @@ export function Chat({ session, health, onResultsChange }: {
             <div className="plate max-w-full p-5">
               <p className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">
                 <Bot aria-hidden className="h-4 w-4 text-accent" />
-                {m.type === 'answer' && (m.explanation_source === 'ai'
-                  ? <Badge tone="ok"><ShieldCheck aria-hidden className="mr-1 h-3 w-3" />AI explanation · numbers checked</Badge>
-                  : <Badge tone="neutral">Summary from computed values</Badge>)}
+                {m.type === 'answer' && <Badge tone="neutral">{m.explanation_source === 'ai' ? 'Earlier AI explanation' : 'Computed findings'}</Badge>}
                 {m.type === 'clarify' && <Badge tone="accent">Needs clarification</Badge>}
                 {m.type === 'decline' && <Badge tone="warn">Not answered</Badge>}
                 {m.type === 'error' && <Badge tone="warn">Could not interpret</Badge>}
               </p>
               {m.type === 'answer' ? (
                 <>
-                  <p className="leading-relaxed text-ink">{m.explanation}</p>
-                  {m.withheld_numbers && m.withheld_numbers.length > 0 && (
-                    <p className="mt-1.5 text-xs text-ink-faint">An AI-written explanation was withheld because it contained numbers not present in the result ({m.withheld_numbers.join(', ')}).</p>
-                  )}
+                  {m.explanation && <Explanation text={m.explanation} />}
                   {m.result && (
                     <div className="mt-3.5">
                       <ResultView result={m.result} compact />
-                      <Disclosure summary="What was computed" className="mt-2.5">
-                        <code className="break-all font-mono text-xs">{m.result.operation}({JSON.stringify(m.result.params)})</code>
+                      <Disclosure summary="Computation details" className="mt-2.5">
+                        <pre className="whitespace-pre-wrap break-all font-mono text-xs">{JSON.stringify({
+                          operation: m.result.operation, parameters: m.result.params, evidence: m.result.evidence,
+                          resolution: m.result.resolution, schema: m.schema_version, provider: m.provider, model: m.model,
+                        }, null, 2)}</pre>
                       </Disclosure>
                     </div>
                   )}
@@ -213,10 +232,15 @@ export function Chat({ session, health, onResultsChange }: {
               ) : (
                 <>
                   <p className="text-ink">{m.message}</p>
-                  {m.options && m.options.length > 0 && (
+                  {m.clarification_id && m.options && m.options.length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {m.options.map((o) => <button key={o} type="button" className="btn-secondary" disabled={busy || !aiOn} onClick={() => ask(`${m.question} — ${o}`)}>{o}</button>)}
+                      {m.options.map((o, index) => <button key={o} type="button" className="btn-secondary"
+                        disabled={busy}
+                        onClick={() => ask(m.question, { clarificationId: m.clarification_id, choice: index })}>{o}</button>)}
                     </div>
+                  )}
+                  {!m.clarification_id && Boolean(m.options?.length) && (
+                    <ul className="mt-2 list-disc pl-5 text-sm">{m.options?.map((option) => <li key={option}>{option}</li>)}</ul>
                   )}
                 </>
               )}
@@ -228,15 +252,18 @@ export function Chat({ session, health, onResultsChange }: {
 
       {error && <ErrorNote>{error}</ErrorNote>}
       <div className="flex flex-wrap gap-2">
-        {suggestions.map((s) => <button key={s} type="button" className="btn-secondary text-xs" disabled={busy || !aiOn} onClick={() => ask(s)}>{s}</button>)}
+        {suggestions.map((s) => <button key={s} type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => ask(s, { local: true })}>{s}</button>)}
+        {saved.length > 0 && <button type="button" className="btn-secondary text-xs" disabled={busy || reset}
+          onClick={() => { setReset(true); setQ(''); setTransient([]); }}>{reset ? 'Next question starts a new analysis' : 'Start a new analysis'}</button>}
       </div>
       <form onSubmit={submit} className="plate flex flex-wrap gap-2.5 p-3.5">
         <label htmlFor="chat-q" className="sr-only">Question about your dataset</label>
-        <input id="chat-q" className="input min-w-[14rem] flex-1" maxLength={1000} placeholder={aiOn ? 'Ask about this dataset…' : 'Choose a provider and add a key above to enable chat'}
-          value={q} onChange={(e) => setQ(e.target.value)} disabled={!aiOn || busy} />
-        <button type="submit" className="btn-primary" disabled={!aiOn || busy || !q.trim()}>
-          <Send aria-hidden className="h-4 w-4" /> {busy ? 'Thinking…' : 'Ask'}
+        <input id="chat-q" className="input min-w-0 flex-1 basis-48" maxLength={1000} placeholder="Ask about this dataset"
+          value={q} onChange={(e) => setQ(e.target.value)} disabled={busy} />
+        <button type="submit" className="btn-primary" disabled={busy || !q.trim()}>
+          <Send aria-hidden className="h-4 w-4" /> {busy ? 'Analysing…' : 'Ask'}
         </button>
+        {busy && <button type="button" className="btn-secondary" onClick={() => chatRequest.current?.abort()}>Cancel</button>}
       </form>
     </div>
   );

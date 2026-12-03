@@ -26,7 +26,7 @@ export function EDAgentHeader({ health }: { health?: Health | null }) {
               API connected
             </span>
             <span className="font-mono text-[0.7rem] text-white/65">
-              AI chat: {health.ai.server_configured ? 'Server key ready' : health.ai.byok_allowed ? 'BYOK enabled' : 'Unconfigured (optional)'}
+              AI planning: {health.ai.verified_providers?.length ? 'Model verified' : health.ai.server_configured ? 'Key configured' : health.ai.byok_allowed ? 'BYOK enabled' : 'Optional'}
             </span>
           </div>
         )}
