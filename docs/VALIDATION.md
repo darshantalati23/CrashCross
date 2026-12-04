@@ -73,11 +73,16 @@ fix and does not estimate accuracy. It remains the default.
 
 | File | Upload and profile | Global filter | Detailed report | Peak memory |
 | --- | --- | --- | --- | --- |
-| 200,000 × 7 (6.8 MiB) | 1.9–3.6 s (12.5 s before the import fix) | 0.9–1.7 s | 0.8–1.2 s | 238–246 MB |
-| 20,000 × 121 (6.7 MiB) | 5.1–5.4 s (22.9 s before) | 0.6–1.4 s | 1.1–1.9 s | 257 MB |
+| 200,000 × 7 (6.8 MiB) | 1.9–3.6 s | 0.9–1.7 s | 0.8–1.2 s | 238–246 MB |
+| 20,000 × 121 (6.7 MiB) | 5.1–5.4 s | 0.6–1.4 s | 1.1–1.9 s | 257 MB |
 
 Charts, chat questions and ZIP export took under 0.2 s; automatic analysis 0.3–0.8 s. Render’s free Linux instance,
 its slower CPU and concurrent users were not measured. A 248,810 × 191 file exceeds the limits and is not supported.
+
+Upload compared with `main` (`c4a1b44`) on the same files in one process, two uploads each: 200,000 × 7 took 3.9–4.0 s
+on `main` and 1.4–1.5 s here; 20,000 × 121 took 9.5–12.4 s and 2.1 s. These come from a different run than the table,
+so compare them only with each other. An intermediate version of this branch was slower than `main` (12.5 s and 22.9 s)
+until import checks were changed to run on distinct values.
 
 ### Browser
 
