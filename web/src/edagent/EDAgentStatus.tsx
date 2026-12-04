@@ -27,6 +27,7 @@ export function EDAgentHeader({ health }: { health?: Health | null }) {
             </span>
             <span className="font-mono text-[0.7rem] text-white/65">
               AI planning: {health.ai.verified_providers?.length ? 'Model verified' : health.ai.server_configured ? 'Key configured' : health.ai.byok_allowed ? 'BYOK enabled' : 'Optional'}
+              {health.ai.providers.some((p) => p.id === health.ai.default_provider && p.server_configured) ? ` · ${health.ai.default_provider === 'groq' ? 'Groq' : health.ai.default_provider} default` : ''}
             </span>
           </div>
         )}

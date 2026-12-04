@@ -21,6 +21,12 @@ services:
         sync: false          # your Vercel production URL, e.g. https://crashcross.vercel.app
       - key: ALLOW_BYOK
         value: "false"
+      - key: DEFAULT_PROVIDER
+        value: groq
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: GROQ_API_KEY
+        sync: false          # secret: set in the Render dashboard; omit to run without AI planning
       - key: MAX_UPLOAD_MB
         value: "10"
       - key: MAX_SESSIONS

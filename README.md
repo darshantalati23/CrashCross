@@ -8,8 +8,8 @@ University): **police-reported crashes in Allegheny County, Pennsylvania, 2004�
   68-page final PDF in a page-turning reader, and Resources. Charts use the verified saved run
   `v7-20261130T171533Z` and tables preserve the final report’s display values; nothing re-runs the notebook or the models.
 - **EDAgent** — a separate, general-purpose EDA tool for a user's own CSV/TSV/JSON/JSONL/XLSX file:
-  import audits, configurable charts, local analytical chat with optional AI planning, entity comparisons,
-  and HTML/JSON/ZIP export.
+  import audits, automatic analysis, shared filters, charts, local analytical chat with optional AI planning,
+  entity comparisons, offline EDA reports and session export.
 
 ## Repository layout
 
@@ -59,7 +59,8 @@ saved output contains individual records. See [the handoff](docs/HANDOFF.md).
 ## Tests
 
 ```powershell
-api/.venv/Scripts/python -m pytest api/tests -q    # API and full-table lookup regressions
+api/.venv/Scripts/python -m pytest api/tests -q    # API, analysis and chat regressions
+api/.venv/Scripts/python api/tests/benchmark.py -v   # EDAgent question benchmark (AI disabled)
 cd web; npm run build                                # typecheck + production build
 node --test scripts/test-api-timeout.mjs             # frontend request/preset/search regressions (from web/)
 ```
@@ -69,7 +70,7 @@ node --test scripts/test-api-timeout.mjs             # frontend request/preset/s
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — design and why
 - [docs/DATA_MAPPING.md](docs/DATA_MAPPING.md) — every report item → component → exported files
 - [docs/FEATURES.md](docs/FEATURES.md) — feature checklist and known limitations
-- [docs/EDAGENT.md](docs/EDAGENT.md) — API, chat grounding, API-key approach, session retention
+- [docs/EDAGENT.md](docs/EDAGENT.md) — EDAgent analyses, chat, providers, reports, privacy, limits and API
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Vercel + Render instructions and free-tier constraints
 - [docs/VALIDATION.md](docs/VALIDATION.md) — what was verified and how
 - [docs/HANDOFF.md](docs/HANDOFF.md) — current state, blockers, next steps

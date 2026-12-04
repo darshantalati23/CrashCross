@@ -2,6 +2,17 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-04 — EDAgent intelligence, analysis and reliability upgrade
+
+- Branch `feature/edagent-intelligence-and-analysis-upgrade`; not merged or deployed.
+- Groq is the default planner. Unified name and column resolution, bounded conversation memory, answerable
+  clarifications and multi-step plans.
+- Analytical roles and date formats, automatic analysis, more chart types with explicit bins, shared global filters,
+  offline EDA reports, state across tabs, optional saved copies and server work limits.
+- The local planner no longer drops part of a question; it declines instead.
+- 439 API tests, 10 frontend tests and the build pass. Independent question sets scored 73.3% and 71.9% on their
+  first runs, below the targets for unseen wording. See VALIDATION.
+
 ## 2026-12-03 — EDAgent identifier display and spelling correction
 
 - Display roll numbers and other identifiers verbatim in lookups, Rows, and HTML exports.

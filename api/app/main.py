@@ -8,8 +8,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import secrets
 from contextlib import asynccontextmanager
+from time import monotonic
 from typing import Literal
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
@@ -22,12 +22,18 @@ import pandas as pd
 from . import chat as chat_mod
 from .charts import ChartError, build_chart
 from .config import settings
-from .ingest import SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_upload
+from .eda import suggestions
+from .eda_report import build_report
+from .ingest import DATE_FORMATS, SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_dates, parse_upload, with_dates
+from .intent import steps_of
+from .memory import Memory
+from .plans import check_steps
 from .profile import build_overview, column_kind, preview
 from .operations import OpError, search_entity
 from .report import bundle_zip, html_report, results_json
+from .scope import build as build_scope, describe, narrow, public as public_scope, scoped, stamp
 from .sessions import store
-from .util import calculate, clean, limiter
+from .util import Busy, calculate, clean, limiter
 
 log = logging.getLogger("edagent")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -52,7 +58,23 @@ async def lifespan(app: FastAPI):
 # free instance has 512 MB. Concurrent uploads wait instead of exhausting memory.
 _parse_lock = asyncio.Semaphore(1)
 
+class BodyLimit:
+    """Refuse a body larger than any upload before it is received and spooled."""
+
+    def __init__(self, app, limit: int):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            declared = dict(scope["headers"]).get(b"content-length", b"")
+            if declared.isdigit() and int(declared) > self.limit:
+                too_large = {"code": "too_large", "message": f"Uploads are limited to {settings.max_upload_mb} MB."}
+                return await JSONResponse({"error": too_large}, status_code=413)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(title="EDAgent API", version="1.0.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+app.add_middleware(BodyLimit, limit=2 * settings.max_upload_bytes)  # added first, so CORS headers still apply
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -96,7 +118,9 @@ async def _while_connected(request: Request, work):
 def _session_payload(s) -> dict:
     return clean({"session_id": s.id, "filename": s.filename, "format": s.file_format, "details": s.details, "notes": s.notes,
                   "overview": s.overview, "expires_at": s.expires_at, "ttl_minutes": settings.session_ttl_minutes,
-                  "schema_version": s.schema_version, "results": s.results})
+                  "schema_version": s.schema_version, "date_formats": s.df.attrs.get("date_formats", {}),
+                  "scope": public_scope(s.scope),
+                  "suggestions": suggestions(s.overview), "results": s.results})
 
 
 def _save(s, result: dict) -> dict:
@@ -119,10 +143,10 @@ def health():
 async def create_session(request: Request, file: UploadFile = File(...), sheet: str | None = Form(None)):
     if not limiter.allow("up:" + _ip(request), settings.upload_rate_per_min):
         _err(429, "rate_limited", "Too many uploads; wait a minute and try again.")
-    raw = await file.read(settings.max_upload_bytes + 1)
     name = re.sub(r"[^\w.\- ()]", "_", (file.filename or "upload"))[:120]
     try:
         async with _parse_lock:
+            raw = await file.read(settings.max_upload_bytes + 1)  # inside the lock: waiting uploads stay on disk
             parsed = await calculate(parse_upload, name, raw, sheet)
             view = await calculate(analysis_view, parsed.df)
             inspected = await calculate(build_overview, view)
@@ -146,29 +170,126 @@ def get_session(sid: str):
 
 class RolesIn(BaseModel):
     roles: dict[str, Literal["numeric", "categorical", "datetime", "boolean", "text", "identifier", "entity"]] = Field(max_length=300)
+    date_formats: dict[str, Literal["dmy", "mdy", "ymd"]] | None = Field(default=None, max_length=50)  # None keeps them
+
+
+async def _apply_roles(s, roles: dict, date_formats: dict | None) -> str | None:
+    """Retype columns as the user chose. Nothing changes unless the whole request can be applied."""
+    if (set(roles) | set(date_formats or {})) - set(s.df.columns):
+        _err(422, "invalid_role", "Choose a role for a column in this dataset.")
+    before = {c["name"]: (c["kind"], c.get("role")) for c in s.overview["column_info"]}
+    formats = date_formats if date_formats is not None else s.df.attrs.get("date_formats", {})
+    for column, order in formats.items():
+        values = s.df[column].drop(index=s.df.attrs.get("excluded_rows", []), errors="ignore")
+        unread = int((parse_dates(values, order).isna() & values.notna()).sum())
+        if unread:
+            _err(422, "invalid_date_format", f"{unread:,} value(s) in {column} are not valid {DATE_FORMATS[order]} dates.")
+    table = s.df.copy(deep=False)
+    table.attrs = {**s.df.attrs, "date_formats": formats}
+    source = analysis_view(table)
+    for column, role in roles.items():
+        series = source[column]
+        valid = {"numeric": pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series),
+                 "datetime": pd.api.types.is_datetime64_any_dtype(series), "boolean": pd.api.types.is_bool_dtype(series)}
+        if role in valid and not valid[role]:
+            _err(422, "invalid_role", "The chosen role is incompatible with the column's storage type.")
+    kinds = {c: column_kind(source[c], len(source), first=i == 0) for i, c in enumerate(source)}
+    kinds.update({c: "categorical" if role == "entity" else role for c, role in roles.items()})
+    table.attrs.update(roles=kinds, role_overrides=roles)
+    overview = await calculate(build_overview, with_dates(table))
+    scope, warning = s.scope, None
+    if scope:
+        try:
+            scope = await calculate(build_scope, table, overview, scope["filters"], scope["mode"])
+        except OpError as e:
+            scope, warning = None, f"The global filters were cleared: {e}"
+    s.df.attrs, s.overview, s.scope = table.attrs, overview, scope
+    s.schema_version += 1
+    # Only context that relied on a changed column is stale.
+    s.memory.forget_columns({c["name"] for c in s.overview["column_info"] if before.get(c["name"]) != (c["kind"], c.get("role"))}
+                            | set(date_formats or {}))
+    return warning
 
 
 @app.post("/api/sessions/{sid}/roles")
 async def set_roles(sid: str, body: RolesIn):
     s = _session(sid)
     async with s.chat_lock:
-        if set(body.roles) - set(s.df.columns):
-            _err(422, "invalid_role", "Choose a role for a column in this dataset.")
-        source = analysis_view(s.df)
-        for c, role in body.roles.items():
-            series = source[c]
-            valid = {"numeric": pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series),
-                     "datetime": pd.api.types.is_datetime64_any_dtype(series), "boolean": pd.api.types.is_bool_dtype(series)}
-            if role in valid and not valid[role]:
-                _err(422, "invalid_role", "The chosen role is incompatible with the column's storage type.")
-        roles = {c: column_kind(source[c], len(source)) for c in source}
-        roles.update({col: "categorical" if role == "entity" else role for col, role in body.roles.items()})
-        s.df.attrs.update(roles=roles, role_overrides=body.roles)
-        s.overview = await calculate(build_overview, s.df)
-        s.schema_version += 1
-        s.chat_history.clear()
-        s.pending_chat = None
+        warning = await _apply_roles(s, body.roles, body.date_formats)
+    return {**_session_payload(s), "warning": warning}
+
+
+class FiltersIn(BaseModel):
+    filters: list[dict] = Field(max_length=10)  # empty clears them
+    mode: Literal["all", "any"] = "all"
+
+
+async def _apply_filters(s, filters: list[dict], mode: str) -> None:
+    try:
+        s.scope = await calculate(build_scope, s.df, s.overview, filters, mode)
+    except OpError as e:
+        _err(422, "invalid_filters", str(e))
+
+
+@app.post("/api/sessions/{sid}/filters")
+async def set_filters(sid: str, body: FiltersIn):
+    """Choose the rows that Rows, Visualise, Chat and reports work on."""
+    s = _session(sid)
+    async with s.chat_lock:
+        await _apply_filters(s, body.filters, body.mode)
     return _session_payload(s)
+
+
+async def _draw(s, spec: dict, use_global: bool) -> dict:
+    """A chart of the session's table under the global filters and the chart's own."""
+    scope = s.scope if use_global else None
+    df, overview = scoped(s.df, s.overview, scope)
+    view = await calculate(analysis_view, df, include_structural=spec.get("include_structural", False))
+    structural = len(df) - len(view)
+    mode = spec.get("filter_mode", "all")
+    view, applied, notes = await calculate(narrow, view, overview, spec.get("filters"), mode)
+    if applied:
+        spec = {**spec, "filters": applied}
+    result = await calculate(build_chart, view, spec)
+    result["notes"][:0] = notes
+    if applied:
+        result["notes"].append(f"Chart filters: {describe(applied, mode)} ({len(view):,} rows).")
+    if structural:
+        result["notes"].append(f"{structural} structural row(s) excluded from the chart.")
+    stamp(result, scope)
+    return {**result, "global_filters": use_global, "schema_version": s.schema_version}
+
+
+async def _run_saved(s, plan: dict) -> dict:
+    """Run the steps of a saved answer on the rows now in view. No AI is involved."""
+    steps = check_steps(steps_of(plan))
+    results, executed, notes, needs = await chat_mod.run_steps(steps, *scoped(s.df, s.overview, s.scope))
+    if needs or not results:
+        raise ValueError((needs or {}).get("message", "This result can no longer be computed."))
+    results[0]["notes"][:0] = notes
+    _annotate(s, results)
+    return chat_mod.computed(steps, executed, results)
+
+
+@app.post("/api/sessions/{sid}/results/{rid}/recompute")
+async def recompute(sid: str, rid: str):
+    """Run a saved result again under the current column roles and date formats."""
+    s = _session(sid)
+    async with s.chat_lock:
+        record = next((r for r in s.results if r["id"] == rid), None)
+        if not record:
+            _err(404, "result_not_found", "That result is no longer saved in this session.")
+        try:
+            if record.get("kind") == "chat":
+                changes = {"more_results": [], **await _run_saved(s, record.get("template") or record["plan"]), "interpretation": None}
+            else:
+                changes = await _draw(s, record["spec"], record.get("global_filters", True))
+        except ValueError as e:  # chart, query and step errors
+            _err(422, "cannot_recompute", str(e))
+        try:
+            return s.replace_result(rid, changes)
+        except MemoryError as exc:
+            _err(413, "result_too_large", str(exc))
 
 
 @app.delete("/api/sessions/{sid}")
@@ -180,7 +301,8 @@ def delete_session(sid: str):
 @app.get("/api/sessions/{sid}/rows")
 def rows(sid: str, offset: int = 0, limit: int = 50):
     s = _session(sid)
-    return {**preview(s.df, max(0, offset), limit), "rows_searched": len(s.df), "search_complete": True}
+    df, _ = scoped(s.df, s.overview, s.scope)
+    return {**preview(df, max(0, offset), limit), "rows_searched": len(df), "search_complete": True, "scope": public_scope(s.scope)}
 
 
 class RowSearch(BaseModel):
@@ -190,29 +312,46 @@ class RowSearch(BaseModel):
 
 
 @app.post("/api/sessions/{sid}/rows/search")
-def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int = 50):
+async def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int = 50):
     s = _session(sid)
+    table, overview = scoped(s.df, s.overview, s.scope)
     try:
-        df, resolution = search_entity(s.df, s.overview, search.column, search.value, search.match)
+        df, resolution = await calculate(search_entity, table, overview, search.column, search.value, search.match)
     except OpError as e:
         _err(422, "invalid_query", str(e))
-    return {**preview(df, max(0, offset), limit), "rows_searched": len(s.df), "search_complete": True, "resolution": resolution}
+    return {**preview(df, max(0, offset), limit), "rows_searched": len(table), "search_complete": True, "resolution": resolution,
+            "scope": public_scope(s.scope)}
 
 
 class ChartSpec(BaseModel):
-    chart_type: str
+    chart_type: str = Field(max_length=20)
     x: str | None = None
     y: str | None = None
     color: str | None = None
     agg: str | None = None
     bins: int | None = None
+    bin_width: float | None = None
+    bin_edges: list[float] | None = Field(default=None, max_length=101)
+    bin_start: float | None = None
+    bin_end: float | None = None
+    closed: Literal["left", "right"] | None = None
+    bin_labels: list[str] | None = Field(default=None, max_length=100)
     top_n: int | None = None
     interval: str | None = None
     sort: str | None = None
-    columns: list[str] | None = None
+    columns: list[str] | None = Field(default=None, max_length=60)
     method: str | None = None
+    barmode: Literal["group", "stack", "percent"] | None = None
+    trendline: bool | None = None
+    colour: str | None = Field(default=None, max_length=20)
+    title: str | None = Field(default=None, max_length=120)
+    x_label: str | None = Field(default=None, max_length=120)
+    y_label: str | None = Field(default=None, max_length=120)
     include_missing: bool | None = True
     include_structural: bool = False
+    filters: list[dict] | None = Field(default=None, max_length=10)
+    filter_mode: Literal["all", "any"] | None = None
+    use_global_filters: bool = True
     save: bool = True
 
 
@@ -220,18 +359,76 @@ class ChartSpec(BaseModel):
 async def chart(sid: str, spec: ChartSpec):
     s = _session(sid)
     async with s.chat_lock:
+        request = spec.model_dump(exclude={"save", "use_global_filters"}, exclude_none=True)
         try:
-            view = await calculate(analysis_view, s.df, include_structural=spec.include_structural)
-            res = await calculate(build_chart, view, spec.model_dump(exclude={"save"}))
-            if len(view) < len(s.df):
-                res["notes"].append(f"{len(s.df) - len(view)} structural row(s) excluded from the chart.")
-            res["schema_version"] = s.schema_version
-        except ChartError as e:
+            res = await _draw(s, request, spec.use_global_filters)
+        except (ChartError, OpError) as e:
             _err(422, "invalid_chart", str(e))
         if not spec.save:
             return res
         saved = _save(s, res)
         return {**saved, "retained_result_ids": [result["id"] for result in s.results]}
+
+
+MAX_RESTORED, RESTORE_SECONDS = 30, 45
+
+
+class SavedResult(BaseModel):
+    kind: Literal["chart", "chat"]
+    spec: ChartSpec | None = None
+    global_filters: bool = True
+    question: str | None = Field(default=None, max_length=1000)
+    plan: dict | None = None
+
+
+class RestoreIn(BaseModel):
+    """A saved workspace: settings and the descriptions of results, never the results or any key."""
+    roles: dict[str, Literal["numeric", "categorical", "datetime", "boolean", "text", "identifier", "entity"]] = Field(default_factory=dict, max_length=300)
+    date_formats: dict[str, Literal["dmy", "mdy", "ymd"]] = Field(default_factory=dict, max_length=50)
+    filters: list[dict] = Field(default_factory=list, max_length=10)
+    filter_mode: Literal["all", "any"] = "all"
+    results: list[SavedResult] = Field(default_factory=list, max_length=MAX_RESTORED)
+
+
+async def _rebuild(s, item: SavedResult) -> dict:
+    if item.kind == "chart":
+        if not item.spec:
+            raise ValueError("The saved chart has no specification.")
+        return await _draw(s, item.spec.model_dump(exclude={"save", "use_global_filters"}, exclude_none=True), item.global_filters)
+    parts = await _run_saved(s, item.plan or {})
+    return {"kind": "chat", "type": "answer", "question": item.question or parts["result"].get("title", "Saved result"),
+            **parts, "provider": "local", "model": None}
+
+
+@app.post("/api/sessions/{sid}/restore")
+async def restore(sid: str, body: RestoreIn, request: Request):
+    """Rebuild a saved workspace on a fresh upload of its file. Every number is computed again."""
+    if not limiter.allow("up:" + _ip(request), settings.upload_rate_per_min):
+        _err(429, "rate_limited", "Too many uploads; wait a minute and try again.")
+    s = _session(sid)
+    skipped, started = [], monotonic()
+    async with s.chat_lock:
+        try:
+            if body.roles or body.date_formats:
+                await _apply_roles(s, body.roles, body.date_formats)
+        except HTTPException as e:
+            skipped.append(f"Column settings: {e.detail['message']}")
+        try:
+            if body.filters:
+                await _apply_filters(s, body.filters, body.filter_mode)
+        except HTTPException as e:
+            skipped.append(f"Global filters: {e.detail['message']}")
+        for number, item in enumerate(body.results, 1):
+            if monotonic() - started > RESTORE_SECONDS:
+                skipped.append(f"Results {number} to {len(body.results)} were not rebuilt: the time budget was reached.")
+                break
+            try:
+                _save(s, await _rebuild(s, item))
+            except ValueError as e:
+                skipped.append(f"Result {number} could not be rebuilt: {e}")
+            except (KeyError, TypeError, AttributeError):
+                skipped.append(f"Result {number} could not be rebuilt: its saved description is not valid.")
+    return {**_session_payload(s), "skipped": skipped}
 
 
 @app.delete("/api/sessions/{sid}/results/{rid}")
@@ -245,9 +442,17 @@ async def delete_result(sid: str, rid: str):
 class ChatIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     allow_ai: bool = True
+    interpret: bool = False  # separate consent: summary statistics go to the provider for a written reading
     clarification_id: str | None = Field(default=None, max_length=30)
     choice: int | None = Field(default=None, ge=0, le=3)
     reset: bool = False
+
+
+def _annotate(s, results: list[dict]) -> None:
+    """Record on each chat result the column roles and global filters it was computed under."""
+    for result in results:
+        result["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
+        stamp(result, s.scope)
 
 
 @app.post("/api/models")
@@ -273,40 +478,60 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
         _err(429, "rate_limited", "Too many chat requests; wait a minute and try again.")
     key = (x_llm_api_key or "").strip() or None
     async with s.chat_lock:
-        if body.reset:
-            s.chat_history.clear()
-            s.pending_chat = None
-        chosen = None
-        question = body.question.strip()
+        # Work on a copy: a failed or cancelled request must not change what the session remembers.
+        memory = Memory() if body.reset else s.memory.copy()
+        question, chosen = body.question.strip(), None
         if body.clarification_id is not None or body.choice is not None:
-            pending = s.pending_chat
+            pending = memory.pending
             if not pending or body.clarification_id != pending["id"] or body.choice is None or body.choice >= len(pending["options"]):
                 _err(409, "clarification_expired", "This clarification is no longer active. Ask the question again.")
-            question = pending["question"]
-            selected = pending["options"][body.choice]
-            chosen = {**pending["plan"], "params": {**pending["plan"]["params"], "entity": selected, "match": "eq"}}
-            s.pending_chat = None
+            chosen = pending["plans"][body.choice]
+            question = pending["question"] if chosen else pending["options"][body.choice]  # "No thanks" has no plan
+        df, overview = scoped(s.df, s.overview, s.scope)
         try:
-            out = await _while_connected(request, chat_mod.answer(question, s.filename, s.df, s.overview, s.chat_history, key,
+            out = await _while_connected(request, chat_mod.answer(question, s.filename, df, overview, memory, key,
                                        (x_llm_provider or "").strip() or None, (x_llm_model or "").strip() or None,
-                                       allow_ai=body.allow_ai, chosen_plan=chosen))
+                                       allow_ai=body.allow_ai, interpret=body.interpret, chosen_plan=chosen))
         except chat_mod.ChatUnavailable as e:
             _err(503, "ai_unavailable", str(e))
         except chat_mod.ChatProviderError as e:
-            _err(502, f"ai_{e.kind}", e.message)
-        pending_plan = out.pop("pending_plan", None)
-        if pending_plan:
-            cid = secrets.token_urlsafe(12)
-            s.pending_chat = {"id": cid, "plan": pending_plan, "options": out["options"], "question": question}
-            out["clarification_id"] = cid
-        record = {"kind": "chat", "question": question, **out}
-        if out["type"] == "answer":
-            out["result"]["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
-            saved = _save(s, record)
-            s.pending_chat = None
-            s.chat_history[:] = [{"plan": out["plan"], "result_id": saved["id"], "schema_version": s.schema_version}]
-            return {**saved, "retained_result_ids": [r["id"] for r in s.results]}
-        return clean(record)
+            _err(502, f"ai_{e.kind}", e.message + " Local analyses, charts and reports keep working without AI.")
+        record = {"kind": "chat", **out}
+        if out["type"] != "answer":
+            s.memory = memory
+            return clean(record)
+        _annotate(s, [out["result"], *out.get("more_results", [])])
+        saved = _save(s, record)
+        s.memory = memory
+        return {**saved, "retained_result_ids": [r["id"] for r in s.results]}
+
+
+class ReportIn(BaseModel):
+    depth: Literal["quick", "detailed"] = "quick"
+    objective: str | None = Field(default=None, max_length=300)
+
+
+def _download(s, content: str | bytes, media: str, suffix: str) -> Response:
+    base = re.sub(r"\.[^.]+$", "", s.filename) or "dataset"
+    return Response(content, media_type=media, headers={"Content-Disposition": f'attachment; filename="edagent_{base}_{suffix}"'})
+
+
+@app.post("/api/sessions/{sid}/report")
+async def eda_report(sid: str, body: ReportIn):
+    """Analyse the rows in view automatically and return a self-contained report. No AI is involved."""
+    s = _session(sid)
+    objective = (body.objective or "").strip() or None
+    async with s.chat_lock:
+        key = (body.depth, objective, s.schema_version, s.scope["description"] if s.scope else None)
+        if not s.report or s.report[0] != key:
+            if not limiter.allow("report:" + sid, settings.report_rate_per_min):
+                _err(429, "rate_limited", "Too many reports requested; wait a minute and try again.")
+            df, overview = scoped(s.df, s.overview, s.scope)
+            document = await calculate(build_report, df, overview, filename=s.filename, file_format=s.file_format,
+                                       depth=body.depth, objective=objective, scope=s.scope, notes=s.notes)
+            s.report = (key, document)
+        document = s.report[1]
+    return _download(s, document, "text/html; charset=utf-8", f"eda_{body.depth}.html")
 
 
 EXPORTS = {
@@ -317,19 +542,24 @@ EXPORTS = {
 
 
 @app.get("/api/sessions/{sid}/export/{kind}")
-def export(sid: str, kind: str):
+async def export(sid: str, kind: str):
     s = _session(sid)
     if kind not in EXPORTS:
         _err(404, "unknown_export", "Unknown export type.")
     media, fn = EXPORTS[kind]
-    base = re.sub(r"\.[^.]+$", "", s.filename) or "dataset"
-    return Response(fn(s), media_type=media, headers={"Content-Disposition": f'attachment; filename="edagent_{base}_{kind}"'})
+    async with s.chat_lock:
+        return _download(s, await calculate(fn, s), media, kind)
 
 
 @app.exception_handler(HTTPException)
 async def http_error(_: Request, exc: HTTPException):
     detail = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
     return JSONResponse(status_code=exc.status_code, content={"error": detail})
+
+
+@app.exception_handler(Busy)
+async def busy_error(_: Request, exc: Busy):
+    return JSONResponse(status_code=429, content={"error": {"code": "server_busy", "message": str(exc)}}, headers={"Retry-After": "5"})
 
 
 @app.exception_handler(RequestValidationError)

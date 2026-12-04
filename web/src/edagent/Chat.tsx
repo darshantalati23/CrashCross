@@ -1,7 +1,8 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Send, KeyRound, Bot } from 'lucide-react';
-import { api, ApiError, ChatRecord, Health, ModelCheck, SessionPayload } from './api';
-import { ResultView } from './ResultView';
+import { api, ApiError, ChatRecord, Health, ModelCheck, ProviderStatus, ResultsChange, SessionPayload } from './api';
+import { Outdated, ResultView } from './ResultView';
+import { sessionRef, useSessionState } from './sessionState';
 import { Badge, Callout, Disclosure, ErrorNote } from '../components/ui';
 
 // Text models with a published free tier; project access and quotas still apply.
@@ -12,6 +13,14 @@ const GEMINI_PRESETS = [
   { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (preview)' },
 ];
 const defaultModel = (provider: string) => (provider === 'gemini' ? GEMINI_PRESETS[0].id : 'auto');
+
+// What the server last observed for its own key. "Configured" means present but not yet proven to work.
+const STATUS: Record<ProviderStatus, [string, 'ok' | 'neutral' | 'warn']> = {
+  working: ['Verified working', 'ok'], configured: ['Key configured, not yet verified', 'neutral'],
+  not_configured: ['No server key', 'neutral'], rate_limited: ['Rate limit reached', 'warn'],
+  invalid_model: ['Model not available', 'warn'], auth_failed: ['Key rejected', 'warn'],
+  timeout: ['Timed out', 'warn'], unavailable: ['Provider unavailable', 'warn'],
+};
 
 function Explanation({ text }: { text: string }) {
   // Render a small Markdown subset as React text. Labels and provider strings never become HTML.
@@ -27,28 +36,35 @@ function Explanation({ text }: { text: string }) {
 }
 
 export function Chat({ session, health, onResultsChange }: {
-  session: SessionPayload; health: Health; onResultsChange: (r: SessionPayload['results']) => void;
+  session: SessionPayload; health: Health; onResultsChange: ResultsChange;
 }) {
   const saved = session.results.filter((r) => r.kind === 'chat') as (ChatRecord & { id: string; created: string })[];
-  const [transient, setTransient] = useState<ChatRecord[]>([]);
-  const [q, setQ] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [byok, setByok] = useState(''); // held in memory only; never persisted
-  const [allowAi, setAllowAi] = useState(false);
-  const [reset, setReset] = useState(false);
-  const providers = health.ai.providers;
-  const usable = providers.filter((p) => p.server_configured || health.ai.byok_allowed);
-  const [provider, setProvider] = useState((usable.find((p) => health.ai.verified_providers?.includes(p.id)) ?? usable.find((p) => p.server_configured) ?? usable[0])?.id ?? 'anthropic');
-  const [model, setModel] = useState(() => defaultModel(provider));
-  const [discovered, setDiscovered] = useState<string[]>([]);
-  const [check, setCheck] = useState<ModelCheck | null>(null); // last successful discovery/validation
+  // The conversation and its settings stay with the session while other tabs are open.
+  const sid = session.session_id;
+  const [transient, setTransient] = useSessionState<ChatRecord[]>(sid, 'chat.unsaved', []);
+  const [q, setQ] = useSessionState(sid, 'chat.draft', '');
+  const [busy, setBusy] = useSessionState(sid, 'chat.busy', false);
+  const [error, setError] = useSessionState<string | null>(sid, 'chat.error', null);
+  const [byok, setByok] = useSessionState(sid, 'chat.key', ''); // page memory only; never written to storage
+  const [allowAi, setAllowAi] = useSessionState(sid, 'chat.allowAi', false);
+  const [interpret, setInterpret] = useSessionState(sid, 'chat.interpret', false); // separate consent: summary statistics leave the server
+  const [reset, setReset] = useSessionState(sid, 'chat.reset', false);
+  const [ai, setAi] = useState(health.ai); // refreshed after a provider failure so its status stays current
+  const providers = ai.providers;
+  const usable = providers.filter((p) => p.server_configured || ai.byok_allowed);
+  // The server's default (Groq) comes first; otherwise a provider the server already holds a key for.
+  const preferred = usable.find((p) => p.id === ai.default_provider);
+  const [provider, setProvider] = useSessionState(sid, 'chat.provider',
+    (preferred?.server_configured ? preferred : usable.find((p) => p.server_configured) ?? preferred ?? usable[0])?.id ?? 'groq');
+  const [model, setModel] = useSessionState(sid, 'chat.model', defaultModel(provider));
+  const [discovered, setDiscovered] = useSessionState<string[]>(sid, 'chat.models', []);
+  const [check, setCheck] = useSessionState<ModelCheck | null>(sid, 'chat.check', null); // last successful discovery/validation
   const [checking, setChecking] = useState(false);
-  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checkError, setCheckError] = useSessionState<string | null>(sid, 'chat.checkError', null);
   const endRef = useRef<HTMLDivElement>(null);
   const checkRequest = useRef<AbortController | null>(null);
-  const chatRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => { checkRequest.current?.abort(); chatRequest.current?.abort(); }, []);
+  const chatRequest = sessionRef<AbortController>(sid, 'chat.request'); // a question keeps running across tabs
+  useEffect(() => () => checkRequest.current?.abort(), []);
   const cancelCheck = () => {
     checkRequest.current?.abort();
     checkRequest.current = null;
@@ -84,19 +100,6 @@ export function Chat({ session, health, onResultsChange }: {
   };
   const presets = provider === 'gemini' ? GEMINI_PRESETS : [];
 
-  const ov = session.overview;
-  const suggestions = useMemo(() => {
-    const num = ov.kinds.numeric ?? [];
-    const cat = (ov.column_info.filter((c) => c.kind === 'categorical' && c.unique <= 30)).map((c) => c.name);
-    const date = ov.kinds.datetime?.[0];
-    const s = ['Dataset overview', 'Which columns have the most missing values?'];
-    if (num[0]) s.push(`Show a histogram of ${num[0]}`);
-    if (num[0] && cat[0]) s.push(`Average ${num[0]} by ${cat[0]}`);
-    if (num.length >= 2 && num.length <= 40 && ov.rows * num.length ** 2 <= 100_000_000) s.push('Which numeric columns are most strongly correlated?');
-    if (date && num[0]) s.push(`Show monthly trend of ${num[0]} by ${date}`);
-    if (cat[0]) s.push(`Show a bar chart of ${cat[0]}`);
-    return s.slice(0, 6);
-  }, [ov]);
 
   const thread = useMemo(() => {
     const all = [...saved.map((r) => ({ ...r, t: r.created })), ...transient.map((r, i) => ({ ...r, t: (r as { _t?: string })._t ?? String(i) }))];
@@ -113,20 +116,23 @@ export function Chat({ session, health, onResultsChange }: {
     try {
       const sendAi = aiOn && !options?.local && !options?.clarificationId;
       const res = await api.chat(session.session_id, question.trim(), sendAi ? llm() : undefined, {
-        signal: controller.signal, allowAi: sendAi, clarificationId: options?.clarificationId,
+        signal: controller.signal, allowAi: sendAi, interpret: sendAi && interpret, clarificationId: options?.clarificationId,
         choice: options?.choice, reset: !options?.clarificationId && reset,
       });
       if (res.type === 'answer' && res.id) {
-        const retained = new Set(res.retained_result_ids ?? session.results.map((r) => r.id));
-        onResultsChange([...session.results.filter((r) => retained.has(r.id)), res as ChatRecord & { id: string; created: string }]);
+        onResultsChange((current) => {
+          const retained = new Set(res.retained_result_ids ?? current.map((r) => r.id));
+          return [...current.filter((r) => retained.has(r.id) && r.id !== res.id), res as ChatRecord & { id: string; created: string }];
+        });
       }
       else setTransient((t) => [...t, { ...res, _t: new Date().toISOString() } as ChatRecord]);
-      if (res.type === 'answer' || res.type === 'clarify') setQ('');
+      if (res.type === 'answer' || res.type === 'clarify' || res.type === 'note') setQ('');
       setReset(false);
       setTimeout(() => endRef.current?.scrollIntoView({ block: 'end' }), 50);
     } catch (e) {
       const err = e as ApiError;
       setError(err.code === 'ai_auth' && useKey ? 'The API key you entered was rejected by the provider.' : err.message);
+      if (err.code?.startsWith('ai_')) api.health().then((h) => setAi(h.ai)).catch(() => { /* keep the last status */ });
     } finally {
       chatRequest.current = null;
       setBusy(false);
@@ -152,7 +158,12 @@ export function Chat({ session, health, onResultsChange }: {
         <label className="flex items-start gap-2 text-sm text-ink">
           <input type="checkbox" className="mt-1" checked={allowAi} onChange={(e) => setAllowAi(e.target.checked)} />
           <span>Allow AI planning. Questions that need AI and the column names and roles are shared with the selected provider.
-            Remove private details from questions you want the provider to handle.</span>
+            Names and identifiers found in your file are replaced by placeholders first; remove other private details yourself.</span>
+        </label>
+        <label className="flex items-start gap-2 text-sm text-ink">
+          <input type="checkbox" className="mt-1" checked={interpret} disabled={!allowAi} onChange={(e) => setInterpret(e.target.checked)} />
+          <span>Also ask for an AI interpretation. This shares computed summary statistics (never row listings), with record names replaced.
+            It is shown only if every number it quotes matches the computed results.</span>
         </label>
         <div className="flex flex-wrap items-end gap-3">
           <div>
@@ -175,8 +186,14 @@ export function Chat({ session, health, onResultsChange }: {
           </button>
           {checking && <button type="button" className="btn-secondary" onClick={cancelCheck}>Cancel check</button>}
         </div>
+        {cur?.server_configured && !useKey && cur.status && (
+          <p className="text-xs text-ink-soft" role="status">
+            <Badge tone={STATUS[cur.status][1]}>{STATUS[cur.status][0]}</Badge>{' '}
+            {cur.detail}{cur.retry_after_seconds ? ` Retry in about ${cur.retry_after_seconds} seconds.` : ''}
+          </p>
+        )}
         {provider === 'gemini' && <p className="text-xs text-ink-soft">Presets have a published free tier; project quotas and billing settings apply. You can chat without checking first. Checks stop within 25 seconds.</p>}
-        {provider === 'groq' && <p className="text-xs text-ink-soft">Use Check key &amp; model to load Groq chat models. Auto selects a model for the active key.</p>}
+        {provider === 'groq' && <p className="text-xs text-ink-soft">Auto uses {ai.default_models?.groq ?? 'the server’s Groq model'} and moves to another Groq model only if that one is rate limited or withdrawn.</p>}
         {health.ai.byok_allowed && (
           <div className="border-t border-paper-line pt-3">
             <label htmlFor="byok" className="flex items-center gap-2 text-sm font-semibold text-ink"><KeyRound aria-hidden className="h-4 w-4 text-accent" /> API key{cur?.server_configured ? ' (optional — this server has one)' : ''}</label>
@@ -213,34 +230,42 @@ export function Chat({ session, health, onResultsChange }: {
                 {m.type === 'clarify' && <Badge tone="accent">Needs clarification</Badge>}
                 {m.type === 'decline' && <Badge tone="warn">Not answered</Badge>}
                 {m.type === 'error' && <Badge tone="warn">Could not interpret</Badge>}
+                {m.type === 'note' && <Badge tone="neutral">Conversation</Badge>}
               </p>
               {m.type === 'answer' ? (
                 <>
+                  <Outdated session={session} record={m} scope={m.result?.scope} onResultsChange={onResultsChange} />
                   {m.explanation && <Explanation text={m.explanation} />}
-                  {m.result && (
-                    <div className="mt-3.5">
-                      <ResultView result={m.result} compact />
+                  {m.interpretation && (
+                    <div className="mt-3 rounded-xl border border-paper-line bg-paper px-4 py-3">
+                      <p className="mb-1 text-xs font-semibold text-ink-faint">AI interpretation{m.interpreter ? ` · ${m.interpreter.model}` : ''}</p>
+                      <Explanation text={m.interpretation} />
+                    </div>
+                  )}
+                  {m.provider_notes?.map((note) => <p key={note} className="mt-2 text-xs text-ink-soft">{note}</p>)}
+                  {[m.result, ...(m.more_results ?? [])].map((result, step) => result && (
+                    <div className="mt-3.5" key={step}>
+                      {step > 0 && <p className="mb-2 font-semibold text-ink">{result.title}</p>}
+                      <ResultView result={result} compact />
                       <Disclosure summary="Computation details" className="mt-2.5">
                         <pre className="whitespace-pre-wrap break-all font-mono text-xs">{JSON.stringify({
-                          operation: m.result.operation, parameters: m.result.params, evidence: m.result.evidence,
-                          resolution: m.result.resolution, schema: m.schema_version, provider: m.provider, model: m.model,
+                          operation: result.operation, parameters: result.params, evidence: result.evidence,
+                          resolution: result.resolution, schema: m.schema_version, provider: m.provider, model: m.model,
                         }, null, 2)}</pre>
                       </Disclosure>
                     </div>
-                  )}
+                  ))}
                 </>
               ) : (
                 <>
                   <p className="text-ink">{m.message}</p>
-                  {m.clarification_id && m.options && m.options.length > 0 && (
+                  {m.options && m.options.length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
+                      {/* Prepared choices run directly; choices suggested by the AI are sent back as a typed answer. */}
                       {m.options.map((o, index) => <button key={o} type="button" className="btn-secondary"
                         disabled={busy}
-                        onClick={() => ask(m.question, { clarificationId: m.clarification_id, choice: index })}>{o}</button>)}
+                        onClick={() => (m.clarification_id ? ask(m.question, { clarificationId: m.clarification_id, choice: index }) : ask(o))}>{o}</button>)}
                     </div>
-                  )}
-                  {!m.clarification_id && Boolean(m.options?.length) && (
-                    <ul className="mt-2 list-disc pl-5 text-sm">{m.options?.map((option) => <li key={option}>{option}</li>)}</ul>
                   )}
                 </>
               )}
@@ -252,7 +277,7 @@ export function Chat({ session, health, onResultsChange }: {
 
       {error && <ErrorNote>{error}</ErrorNote>}
       <div className="flex flex-wrap gap-2">
-        {suggestions.map((s) => <button key={s} type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => ask(s, { local: true })}>{s}</button>)}
+        {(session.suggestions ?? []).map((s) => <button key={s} type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => ask(s, { local: true })}>{s}</button>)}
         {saved.length > 0 && <button type="button" className="btn-secondary text-xs" disabled={busy || reset}
           onClick={() => { setReset(true); setQ(''); setTransient([]); }}>{reset ? 'Next question starts a new analysis' : 'Start a new analysis'}</button>}
       </div>

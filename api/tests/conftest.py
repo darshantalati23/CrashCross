@@ -6,6 +6,7 @@ from pathlib import Path
 os.environ["UPLOAD_RATE_PER_MIN"] = "100000"
 os.environ["CHAT_RATE_PER_MIN"] = "100000"
 os.environ["PROVIDER_RATE_PER_MIN"] = "100000"
+os.environ["REPORT_RATE_PER_MIN"] = "100000"
 os.environ["ANTHROPIC_API_KEY"] = ""
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["XAI_API_KEY"] = ""

@@ -1,0 +1,188 @@
+"""Conversation memory and clarification replies, through the HTTP API with AI disabled.
+
+The student table is synthetic (see datasets.py). Expected numbers come from pandas, not the app.
+"""
+
+import json
+
+import pytest
+
+from app.memory import MAX_TURNS, Memory, interpret_reply
+from app.sessions import store
+from datasets import csv_bytes, students
+from test_api import _fake, client, upload
+
+S = students()
+VISHESH = "VISHESH KUMAR SHAH"
+
+
+def session(name="students"):
+    response = upload(f"{name}.csv", csv_bytes(name))
+    assert response.status_code == 200, response.text
+    return response.json()["session_id"]
+
+
+def say(sid, question, **body):
+    response = client.post(f"/api/sessions/{sid}/chat", json={"question": question, "allow_ai": False, **body})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def compared(reply, entity, columns=None):
+    assert reply["type"] == "answer" and reply["result"]["operation"] == "compare_entity", reply
+    assert reply["result"]["facts"]["entity"] == entity
+    if columns:
+        assert [row["metric"] for row in reply["result"]["table"]["rows"]] == columns
+
+
+def test_the_person_survives_unrelated_questions():
+    sid = session()
+    compared(say(sid, "Compare Vishesh Shah with classmates"), VISHESH)
+    assert say(sid, "Dataset overview")["result"]["operation"] == "overview"
+    assert say(sid, "Which columns have the most missing values?")["result"]["operation"] == "missingness"
+    reply = say(sid, "How did he perform in the project?")
+    compared(reply, VISHESH, ["Project"])
+    expected = float(S.loc[S["Student Name"] == VISHESH, "Project"].iloc[0])
+    assert reply["result"]["table"]["rows"][0]["target"] == expected
+    compared(say(sid, "and in quiz?"), VISHESH, ["Quiz"])
+
+
+def test_a_fragment_follows_the_latest_calculation_not_an_older_person():
+    sid = session()
+    compared(say(sid, "Compare Vishesh Shah with classmates"), VISHESH)
+    assert say(sid, "Average Total for Section North")["result"]["operation"] == "aggregate"
+    reply = say(sid, "and for Section South?")
+    assert reply["result"]["operation"] == "aggregate"
+    assert reply["result"]["table"]["rows"][0]["value"] == pytest.approx(S.loc[S.Section == "South", "Total"].mean())
+
+
+def test_a_value_the_column_lacks_is_questioned_not_ignored():
+    sid = session()
+    asked = say(sid, "Average Total for Section A")
+    assert asked["type"] == "clarify" and "has no value" in asked["message"]
+    reply = say(sid, asked["options"][0])
+    expected = S.loc[S.Section == asked["options"][0], "Total"].mean()
+    assert reply["result"]["table"]["rows"][0]["value"] == pytest.approx(expected)
+
+
+def test_reset_and_new_sessions_carry_nothing_over():
+    first, second = session(), session()
+    compared(say(first, "Compare Vishesh Shah with classmates"), VISHESH)
+    for sid, question in ((second, "How did he do in the project?"), (first, "reset")):
+        reply = say(sid, question)
+        assert reply["type"] in ("clarify", "note") and VISHESH not in json.dumps(reply)
+    assert say(first, "How did he do in the project?")["type"] == "clarify"
+
+
+def test_a_missing_person_is_asked_for_once_and_then_filled():
+    sid = session()
+    asked = say(sid, "How did he perform in the project?")
+    assert asked["type"] == "clarify" and "Who" in asked["message"]
+    compared(say(sid, "Priya Nair"), "Priya Nair", ["Project"])
+
+
+@pytest.mark.parametrize("reply", ["the second one", "use the second option", "2"])
+def test_options_can_be_chosen_in_words(reply):
+    sid = session()
+    asked = say(sid, "Compare V. Shah with classmates")
+    assert asked["options"] == [VISHESH, "Vishwa Shah"]
+    compared(say(sid, reply), "Vishwa Shah")
+
+
+@pytest.mark.parametrize("reply", ["Yes", "yes, use that instead"])
+def test_a_single_clear_suggestion_is_accepted_with_yes(reply):
+    sid = session()
+    asked = say(sid, "Compare Kiran Patil with classmates")
+    assert asked["type"] == "clarify" and "Did you mean “Kiran Patel”" in asked["message"]
+    compared(say(sid, reply), "Kiran Patel")
+
+
+def test_shared_names_are_told_apart_by_identifier():
+    sid = session()
+    asked = say(sid, "Compare Aarav Mehta with classmates")
+    assert [option.split(" (")[0] for option in asked["options"]] == ["Roll No 21CS003", "Roll No 21CS004"]
+    assert all("Section " in option for option in asked["options"])
+    reply = say(sid, "21CS004")
+    compared(reply, "Aarav Mehta")
+    assert reply["result"]["table"]["rows"][0]["target"] == float(S.loc[S["Roll No"] == "21CS004", "Quiz"].iloc[0])
+    # The follow-up keeps meaning the same record, not the shared name.
+    follow = say(sid, "What about his midsem?")
+    assert follow["result"]["table"]["rows"][0]["target"] == float(S.loc[S["Roll No"] == "21CS004", "Midsem"].iloc[0])
+
+
+def test_an_unanswered_question_is_not_repeated_forever():
+    sid = session()
+    first = say(sid, "Compare V. Shah with classmates")
+    assert say(sid, "yes")["options"] == first["options"]
+    reply = say(sid, "yes")
+    compared(reply, VISHESH)
+    assert "was assumed" in reply["result"]["notes"][0]
+
+
+def test_a_new_question_replaces_an_open_one():
+    sid = session()
+    say(sid, "Compare V. Shah with classmates")
+    assert say(sid, "Dataset overview")["result"]["operation"] == "overview"
+    assert say(sid, "the second one")["type"] != "answer"
+
+
+def test_unsupported_requests_offer_the_alternative_and_can_be_refused():
+    sid = session("sales")
+    offered = say(sid, "Predict next year's Revenue")
+    assert offered["type"] == "clarify" and offered["options"][-1] == "No thanks"
+    refused = say(sid, offered["question"], clarification_id=offered["clarification_id"], choice=1)
+    assert refused["type"] == "decline" and "nothing was run" in refused["message"]
+    again = say(sid, "Predict next year's Revenue")
+    accepted = say(sid, "yes")
+    assert accepted["result"]["figure"] and accepted["result"]["operation"] == "chart"
+    assert again["clarification_id"] != offered["clarification_id"]
+
+
+def test_changing_a_role_forgets_only_what_used_it():
+    sid = session()
+    compared(say(sid, "Compare Vishesh Shah with classmates on Quiz"), VISHESH, ["Quiz"])
+    assert client.post(f"/api/sessions/{sid}/roles", json={"roles": {"Attendance": "categorical"}}).status_code == 200
+    compared(say(sid, "How did he perform in the project?"), VISHESH, ["Project"])
+    client.post(f"/api/sessions/{sid}/roles", json={"roles": {"Student Name": "text", "Attendance": "categorical"}})
+    assert say(sid, "How did he perform in the project?")["type"] == "clarify"
+
+
+def test_a_failed_ai_request_leaves_memory_untouched():
+    sid = session()
+    compared(say(sid, "Compare Vishesh Shah with classmates"), VISHESH)
+    before = store.get(sid).memory
+    # No server key is configured in tests, so AI planning cannot start.
+    failed = client.post(f"/api/sessions/{sid}/chat", json={"question": "Who deserves a scholarship?", "allow_ai": True})
+    assert failed.status_code == 503
+    assert store.get(sid).memory is before
+    compared(say(sid, "and in quiz?"), VISHESH, ["Quiz"])
+
+
+def test_ai_planning_never_receives_names_or_filter_values(monkeypatch):
+    sid = session()
+    compared(say(sid, "Compare Vishesh Shah with classmates on Quiz"), VISHESH)
+    fake = _fake(monkeypatch, [json.dumps({"type": "clarify", "message": "Which measure?", "options": ["Quiz", "Total"]}),
+                               json.dumps({"type": "plan", "operation": "describe_column", "params": {"column": "Total"}})])
+    asked = client.post(f"/api/sessions/{sid}/chat", json={"question": "Who deserves a scholarship?"}).json()
+    assert asked["options"] == ["Quiz", "Total"] and "clarification_id" not in asked
+    reply = client.post(f"/api/sessions/{sid}/chat", json={"question": "Total"}).json()
+    assert reply["result"]["operation"] == "describe_column"
+    sent = [call["messages"][0]["content"] for call in fake.messages.calls]
+    assert all("VISHESH" not in text.upper() for text in sent)
+    assert "Who deserves a scholarship? Clarification: Total" in sent[1]  # the original question is kept
+
+
+def test_memory_is_bounded():
+    memory = Memory()
+    for i in range(MAX_TURNS * 3):
+        memory.record(f"question {i}", [{"operation": "overview", "params": {}}], "x" * 1000)
+    assert len(memory.turns) == MAX_TURNS and len(memory.turns[-1]["summary"]) == 300
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("yes", ("unclear", None)), ("no thanks", ("cancel", None)), ("the last one", ("choose", 1)),
+    ("karan", ("choose", 1)), ("Dataset overview", ("other", None)),
+])
+def test_reply_reading(text, expected):
+    pending = {"options": ["Kiran Patel", "Karan Patel"], "plans": [{"type": "plan"}, {"type": "plan"}], "kind": "choice"}
+    assert interpret_reply(pending, text) == expected

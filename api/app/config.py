@@ -46,14 +46,19 @@ class Settings:
     upload_rate_per_min: int = _int("UPLOAD_RATE_PER_MIN", 10)
     chat_rate_per_min: int = _int("CHAT_RATE_PER_MIN", 12)
     provider_rate_per_min: int = _int("PROVIDER_RATE_PER_MIN", 30)
+    report_rate_per_min: int = _int("REPORT_RATE_PER_MIN", 6)  # per session; repeats of the same report are cached
     # AI chat (optional). Server-managed key stays on the backend and is never returned.
     anthropic_api_key: str = os.environ.get("ANTHROPIC_API_KEY", "")
     gemini_api_key: str = os.environ.get("GEMINI_API_KEY", "")
     xai_api_key: str = os.environ.get("XAI_API_KEY", "")
     groq_api_key: str = os.environ.get("GROQ_API_KEY", "")
+    # Provider used when a request names none, and preselected by the website. Groq has a free tier.
+    default_provider: str = os.environ.get("DEFAULT_PROVIDER", "groq").strip().lower() or "groq"
+    # Preferred Groq model. If it is withdrawn or rate limited, one other supported Groq model is tried.
+    groq_model: str = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
     llm_model: str = os.environ.get("LLM_MODEL", "claude-opus-5-5")
     llm_effort: str = os.environ.get("LLM_EFFORT", "low")
-    llm_timeout_seconds: int = _int("LLM_TIMEOUT_SECONDS", 60)
+    llm_timeout_seconds: int = _int("LLM_TIMEOUT_SECONDS", 30)
     llm_fallbacks: bool = _bool("LLM_FALLBACKS", True)
     # The SDK would otherwise honour an inherited ANTHROPIC_BASE_URL; pin it explicitly.
     llm_base_url: str = os.environ.get("LLM_BASE_URL", "https://api.anthropic.com")

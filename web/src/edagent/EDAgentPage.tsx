@@ -1,12 +1,16 @@
 import { DragEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Upload, FileWarning, Download, Trash2, AlertTriangle, Info, Clock,
+  Upload, FileWarning, Trash2, AlertTriangle, Info, Clock,
   Database, Search, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
 } from 'lucide-react';
-import { api, ApiError, Health, SessionPayload } from './api';
+import { api, ApiError, Health, ResultsChange, SessionPayload } from './api';
 import { ChartBuilder } from './ChartBuilder';
 import { Chat } from './Chat';
-import { formatResultValue } from './ResultView';
+import { FilterBar } from './Filters';
+import { ReportsTab } from './Reports';
+import { forgetSessionState, remember, useSessionState } from './sessionState';
+import { SavedWorkspaces } from './Workspaces';
+import { formatBytes, formatResultValue } from './ResultView';
 import { EDAgentErrorPanel, EDAgentHeader, EDAgentLoadingPanel } from './EDAgentStatus';
 import {
   ensureEDAgentWarmup, getCachedSession, getCachedSessionAgeMs,
@@ -23,7 +27,7 @@ Julia Rose Lima,0003,8,19,27,North,2026-02-12
 Sam Ellis Chen,0004,9,23,32,South,2026-02-12
 Isaac Elio Cruz,0005,,16,,North,2026-03-12
 `;
-type Tab = 'overview' | 'quality' | 'rows' | 'charts' | 'chat' | 'export';
+type Tab = 'overview' | 'quality' | 'rows' | 'charts' | 'chat' | 'reports';
 
 function readSid() {
   try {
@@ -48,12 +52,9 @@ const fmt = (v: unknown) =>
       ? (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { maximumSignificantDigits: 4 }))
       : String(v);
 
-const memoryLabel = (o: SessionPayload['overview']) => {
-  const bytes = o.memory_bytes ?? o.memory_mb * 1e6;
-  return bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1e6).toFixed(2)} MB`;
-};
+const memoryLabel = (o: SessionPayload['overview']) => formatBytes(o.memory_bytes ?? o.memory_mb * 1e6);
 
-function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: SessionPayload) => void }) {
+function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: SessionPayload, file: File) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
@@ -72,7 +73,7 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
     }
     setBusy(true);
     try {
-      onLoaded(await api.upload(file));
+      onLoaded(await api.upload(file), file);
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
@@ -137,10 +138,12 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
 
       {error && <ErrorNote><FileWarning aria-hidden className="mr-1.5 inline h-4 w-4" />{error}</ErrorNote>}
 
+      <SavedWorkspaces onResumed={onLoaded} />
+
       <Callout kind="note" title="Privacy and retention">
         Your parsed data is held only in the EDAgent server’s memory for this session — it is not saved to a database or permanent storage
         (the upload is buffered transiently while it is received), and it is not combined with the crash research data. A session is deleted after {L.session_ttl_minutes} minutes without activity, when you choose “Delete session”, or
-        on memory-pressure eviction or when the server restarts. When you enable AI planning, questions that need AI and the dataset’s
+        on memory-pressure eviction or when the server restarts. Nothing is kept in your browser unless you choose “Save a copy” under Reports. When you enable AI planning, questions that need AI and the dataset’s
         column names and roles are shared with the selected provider.
       </Callout>
     </div>
@@ -152,21 +155,38 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
   const [role, setRole] = useState('');
   const [roleError, setRoleError] = useState('');
   const [savingRole, setSavingRole] = useState(false);
-  const saveRole = async () => {
-    const overrides: Record<string, string> = Object.fromEntries(
-      s.overview.column_info.filter((c) => c.role_source === 'user').map((c) => [c.name, c.role ?? c.kind]),
-    );
-    if (role) overrides[roleColumn] = role;
-    else delete overrides[roleColumn];
+  // Roles chosen earlier are sent again with every change, so one edit never undoes another.
+  const chosenRoles = (): Record<string, string> => Object.fromEntries(
+    s.overview.column_info.filter((c) => c.role_source === 'user').map((c) => [c.name, c.role ?? c.kind]),
+  );
+  const apply = async (roles: Record<string, string>, dateFormats?: Record<string, string>) => {
     setSavingRole(true);
     setRoleError('');
     try {
-      onUpdate(await api.roles(s.session_id, overrides));
+      onUpdate(await api.roles(s.session_id, roles, dateFormats));
     } catch (error) {
       setRoleError((error as ApiError).message);
     } finally {
       setSavingRole(false);
     }
+  };
+  const saveRole = () => {
+    const roles = chosenRoles();
+    if (role) roles[roleColumn] = role;
+    else delete roles[roleColumn];
+    return apply(roles);
+  };
+  const dateColumns = [...new Set([
+    ...(((s.details.import_audit as { ambiguous_date_columns?: string[] } | undefined)?.ambiguous_date_columns) ?? []),
+    ...Object.keys(s.date_formats ?? {}),
+  ])];
+  const setDateFormat = (column: string, order: string) => {
+    const formats = { ...(s.date_formats ?? {}) };
+    if (order) formats[column] = order;
+    else delete formats[column];
+    const roles = chosenRoles();
+    if (!order && roles[column] === 'datetime') delete roles[column];
+    return apply(roles, formats);
   };
   const o = s.overview;
   const tiles: [string, string][] = [
@@ -193,12 +213,46 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
           <ul className="list-disc space-y-0.5 pl-5">{s.notes.map((n) => <li key={n}>{n}</li>)}</ul>
         </div>
       )}
+      {dateColumns.length > 0 && (
+        <div className="card space-y-2.5 p-4 text-sm">
+          <p className="font-semibold text-ink">Dates that could be read two ways</p>
+          <p className="text-ink-soft">These were kept as text. Choose the order to analyse them as dates; the uploaded values are not changed.</p>
+          <div className="flex flex-wrap gap-3">
+            {dateColumns.map((column) => (
+              <label key={column}>{column}
+                <select className="input mt-1 block" value={s.date_formats?.[column] ?? ''} disabled={savingRole}
+                  onChange={(e) => setDateFormat(column, e.target.value)}>
+                  <option value="">Keep as text</option>
+                  <option value="dmy">Day-Month-Year</option>
+                  <option value="mdy">Month-Day-Year</option>
+                  <option value="ymd">Year-Month-Day</option>
+                </select>
+              </label>
+            ))}
+          </div>
+          {roleError && <ErrorNote>{roleError}</ErrorNote>}
+        </div>
+      )}
       <DataTable
         rows={o.column_info as unknown as Row[]}
         maxHeight={520}
         columns={[
           { key: 'name', label: 'Column', format: (v) => <span className="font-semibold text-ink">{String(v)}</span> },
-          { key: 'role', label: 'Role', format: (v) => <Badge tone="accent">{String(v ?? '–')}</Badge> },
+          {
+            key: 'role',
+            label: 'Role and why',
+            format: (v: Cell, r: Row) => {
+              const c = r as unknown as SessionPayload['overview']['column_info'][number];
+              return (
+                <span className="block min-w-40">
+                  <Badge tone="accent">{String(v ?? '–')}</Badge>
+                  <span className="mt-0.5 block text-xs text-ink-faint">
+                    {c.role_reason}{c.derived_from && ` · ${c.derived_from.operation} of ${c.derived_from.parts.join(', ')}`}
+                  </span>
+                </span>
+              );
+            },
+          },
           { key: 'dtype', label: 'Storage', format: (v) => <code className="font-mono text-xs text-ink-soft">{String(v)}</code> },
           { key: 'missing_percent', label: 'Missing %', align: 'right', format: (v) => Number(v).toFixed(1) },
           { key: 'unique', label: 'Distinct', align: 'right', format: (v) => fmt(v) },
@@ -336,6 +390,8 @@ function RowsTab({ s }: { s: SessionPayload }) {
   const identifiers = new Set(s.overview.kinds.identifier);
   const limit = 50;
 
+  const filtered = s.scope?.description ?? '';
+  useEffect(() => setOffset(0), [filtered]);
   useEffect(() => {
     let active = true;
     setErr(null);
@@ -344,14 +400,14 @@ function RowsTab({ s }: { s: SessionPayload }) {
       .then((d) => { if (active) setData(d); })
       .catch((e: ApiError) => { if (active) setErr(e.message); });
     return () => { active = false; };
-  }, [s.session_id, offset, search]);
+  }, [s.session_id, offset, search, filtered]);
 
   return (
     <div className="space-y-4">
       <div className="plate p-5">
         <p className="mb-3 flex items-center gap-2 text-sm text-ink-soft">
           <Search aria-hidden className="h-4 w-4 text-signal" />
-          Search every uploaded row. Smart matching handles abbreviated names and suggests possible spelling corrections.
+          Search {s.scope ? 'the rows left by the global filters' : 'every uploaded row'}. Smart matching handles abbreviated names and suggests possible spelling corrections.
         </p>
         <form
           className="flex flex-wrap items-end gap-2.5"
@@ -419,69 +475,6 @@ function RowsTab({ s }: { s: SessionPayload }) {
   );
 }
 
-function ExportTab({ s, onDelete }: { s: SessionPayload; onDelete: () => void }) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const download = async (kind: 'report.html' | 'results.json' | 'bundle.zip') => {
-    setBusy(kind);
-    setErr(null);
-    try {
-      const res = await fetch(api.exportUrl(s.session_id, kind));
-      if (!res.ok) {
-        const b = await res.json().catch(() => null);
-        throw new Error(b?.error?.message ?? `Export failed (HTTP ${res.status}).`);
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `edagent_${s.filename.replace(/\.[^.]+$/, '')}_${kind}`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-  const charts = s.results.filter((r) => r.kind === 'chart').length;
-  const chats = s.results.filter((r) => r.kind === 'chat').length;
-  return (
-    <div className="space-y-5">
-      <div className="rounded-xl border border-ink/15 bg-paper-well px-4 py-3.5 text-sm text-ink-soft">
-        Exports are generated from this session’s actual results: the dataset overview and quality checks,{' '}
-        <strong className="text-ink">{charts} chart(s)</strong> and <strong className="text-ink">{chats} chat answer(s)</strong>.
-        AI-written text is labelled separately from computed values.
-      </div>
-      <div className="grid gap-5 md:grid-cols-3">
-        {([
-          ['report.html', 'HTML report', 'Readable report with overview, quality checks, every chart (interactive when online) and its table.'],
-          ['bundle.zip', 'ZIP bundle', 'The HTML report, results JSON, the column profile and every result table as CSV.'],
-          ['results.json', 'Results JSON', 'Machine-readable overview, chart specifications, tables and chat answers.'],
-        ] as const).map(([k, title, d]) => (
-          <div key={k} className="plate flex flex-col p-5">
-            <div className="flex items-center justify-between gap-2 border-b border-paper-line pb-3">
-              <p className="font-serif text-xl font-semibold text-ink">{title}</p>
-              <span className="rounded-full bg-obsidian px-2.5 py-0.5 font-mono text-xs text-white">.{k.split('.').pop()}</span>
-            </div>
-            <p className="mt-3 flex-1 text-sm leading-relaxed text-ink-soft">{d}</p>
-            <button type="button" className="btn-primary mt-5 self-start" disabled={!!busy} onClick={() => download(k)}>
-              <Download aria-hidden className="h-4 w-4" /> {busy === k ? 'Preparing…' : `Download ${k.split('.').pop()?.toUpperCase()}`}
-            </button>
-          </div>
-        ))}
-      </div>
-      {err && <ErrorNote>{err}</ErrorNote>}
-      <div className="rounded-xl border border-signal/35 bg-signal-soft/75 p-4">
-        <button type="button" className="btn-secondary text-signal-dark" onClick={onDelete}>
-          <Trash2 aria-hidden className="h-4 w-4" /> Delete session now
-        </button>
-        <p className="mt-1.5 text-xs text-ink-soft">Removes the uploaded data and all results from the server immediately.</p>
-      </div>
-    </div>
-  );
-}
-
 export function EDAgentPage() {
   const warmup = useSyncExternalStore(subscribeWarmup, getWarmupSnapshot, getWarmupSnapshot);
   const health = warmup.health;
@@ -491,7 +484,7 @@ export function EDAgentPage() {
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [sessionError, setSessionError] = useState('');
   const [expired, setExpired] = useState(false);
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useSessionState<Tab>(session?.session_id ?? '', 'tab', 'overview');
 
   useEffect(() => {
     void ensureEDAgentWarmup();
@@ -543,19 +536,22 @@ export function EDAgentPage() {
     return () => { active = false; };
   }, [health, session]);
 
-  const loaded = (s: SessionPayload) => {
+  const loaded = (s: SessionPayload, file: File) => {
+    remember(s.session_id, 'upload', file); // kept in memory in case the user asks to save a copy
     writeSid(s.session_id);
     setCachedSession(s);
     setExpired(false);
     setSessionError('');
     setSession(s);
-    setTab('overview');
   };
-  const onResults = (results: SessionPayload['results']) => {
-    if (!session) return;
-    const next = { ...session, results };
+  const update = (next: SessionPayload) => { setCachedSession(next); setSession(next); };
+  const onResults: ResultsChange = (change) => {
+    const sid = session?.session_id;
+    const latest = getCachedSession(sid ?? null); // newer than this render if a slow request is finishing
+    if (!latest) return;
+    const next = { ...latest, results: change(latest.results) };
     setCachedSession(next);
-    setSession(next);
+    setSession((current) => (current?.session_id === sid ? next : current));
   };
   const close = async (remove: boolean) => {
     if (session && remove) {
@@ -567,6 +563,7 @@ export function EDAgentPage() {
       }
     }
     setSessionError('');
+    if (session) forgetSessionState(session.session_id);
     writeSid(null);
     setCachedSession(null);
     setSession(null);
@@ -617,7 +614,7 @@ export function EDAgentPage() {
             {expired && (
               <Callout kind="caution" title="Your previous session has expired">
                 Sessions are kept for {health.limits.session_ttl_minutes} minutes without activity and are cleared when the server restarts. Upload the
-                file again to continue; earlier charts and answers are no longer available unless you exported them.
+                file again to continue, or resume a copy you saved on this device. Other charts and answers are no longer available unless you exported them.
               </Callout>
             )}
             <UploadPanel health={health} onLoaded={loaded} />
@@ -625,6 +622,7 @@ export function EDAgentPage() {
         ) : (
           <div className="space-y-6">
             {sessionError && <ErrorNote>{sessionError}</ErrorNote>}
+            {session.warning && <Callout kind="caution" title="Please check">{session.warning}</Callout>}
             {/* Active session telemetry bar */}
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-obsidian-border bg-obsidian p-5 text-white shadow-elevated">
               <div className="flex items-start gap-3.5">
@@ -664,7 +662,7 @@ export function EDAgentPage() {
                   { value: 'rows', label: 'Rows' },
                   { value: 'charts', label: 'Visualise' },
                   { value: 'chat', label: 'Chat' },
-                  { value: 'export', label: 'Export' },
+                  { value: 'reports', label: 'Reports' },
                 ]}
               />
               <div className="hidden items-center gap-4 font-mono text-xs text-ink-faint md:flex">
@@ -675,12 +673,13 @@ export function EDAgentPage() {
               </div>
             </div>
 
-            {tab === 'overview' && <OverviewTab s={session} onUpdate={(next) => { setCachedSession(next); setSession(next); }} />}
+            {tab !== 'overview' && tab !== 'quality' && <FilterBar session={session} onUpdate={update} />}
+            {tab === 'overview' && <OverviewTab s={session} onUpdate={update} />}
             {tab === 'quality' && <QualityTab s={session} />}
             {tab === 'rows' && <RowsTab s={session} />}
             {tab === 'charts' && <ChartBuilder session={session} onResultsChange={onResults} />}
-            {tab === 'chat' && <Chat key={`${session.session_id}:${session.schema_version}`} session={session} health={health} onResultsChange={onResults} />}
-            {tab === 'export' && <ExportTab s={session} onDelete={() => close(true)} />}
+            {tab === 'chat' && <Chat key={session.session_id} session={session} health={health} onResultsChange={onResults} />}
+            {tab === 'reports' && <ReportsTab s={session} onDelete={() => close(true)} />}
           </div>
         )}
       </div>

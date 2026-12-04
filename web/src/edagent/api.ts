@@ -8,7 +8,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
+async function request<T>(path: string, init?: RequestInit & { timeoutMs?: number; as?: 'blob' }): Promise<T> {
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
   init?.signal?.addEventListener('abort', abort, { once: true });
@@ -28,7 +28,7 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
       }
       throw new ApiError(res.status, code, message);
     }
-    return await res.json() as T;
+    return await (init?.as === 'blob' ? res.blob() : res.json()) as T;
   } catch (e) {
     if (e instanceof ApiError) throw e;
     if (init?.signal?.aborted) throw new ApiError(0, 'cancelled', 'The request was cancelled.');
@@ -40,12 +40,21 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
   }
 }
 
+export type ProviderStatus = 'not_configured' | 'configured' | 'working' | 'rate_limited' | 'invalid_model'
+  | 'auth_failed' | 'timeout' | 'unavailable';
+
+export interface ProviderInfo {
+  id: string; label: string; key_hint: string; server_configured: boolean;
+  status?: ProviderStatus; model?: string | null; detail?: string | null; retry_after_seconds?: number;
+}
+
 export interface Health {
   status: string;
   ai: {
     server_configured: boolean; byok_allowed: boolean; server_providers: string[];
     verified_providers?: string[];
-    providers: { id: string; label: string; key_hint: string; server_configured: boolean }[];
+    default_provider?: string; default_models?: Record<string, string>;
+    providers: ProviderInfo[];
   };
   limits: { max_upload_mb: number; max_rows: number; max_columns: number; session_ttl_minutes: number; supported_extensions: string[] };
 }
@@ -56,6 +65,8 @@ export interface ColumnInfo {
   kind: 'numeric' | 'categorical' | 'datetime' | 'boolean' | 'text' | 'identifier';
   role?: ColumnInfo['kind'] | 'entity';
   role_source?: 'inferred' | 'user';
+  role_reason?: string;
+  derived_from?: { operation: string; parts: string[] }; // calculated from other columns
   missing: number;
   missing_percent: number;
   unique: number;
@@ -82,7 +93,15 @@ export interface Figure {
   layout: Partial<Plotly.Layout>;
 }
 
+export interface Filter { column: string; op: string; value?: unknown }
+
+/** The global filters in force, and the rows they leave. */
+export interface Scope { description: string; rows: number; total_rows: number }
+export interface ActiveScope extends Scope { filters: Filter[]; mode: 'all' | 'any'; notes: string[] }
+
 export interface ResultBody {
+  table_role?: 'plotted' | 'summary';
+  scope?: Scope; // global filters it was computed under
   kind: 'chart' | 'analysis';
   title: string;
   figure?: Figure;
@@ -109,13 +128,15 @@ export interface Resolution {
 export interface ChartResult extends ResultBody {
   id: string;
   created: string;
+  schema_version?: number; // column roles it was computed under
+  global_filters?: boolean;
   retained_result_ids?: string[];
 }
 
 export interface ChatRecord {
   id?: string;
   kind: 'chat';
-  type: 'answer' | 'clarify' | 'decline' | 'error';
+  type: 'answer' | 'clarify' | 'decline' | 'error' | 'note';
   question: string;
   message?: string;
   options?: string[];
@@ -123,11 +144,17 @@ export interface ChatRecord {
   retained_result_ids?: string[];
   schema_version?: number;
   result?: ResultBody;
+  more_results?: ResultBody[]; // further steps of a multi-step answer
+  interpretation?: string; // optional AI reading, shown beside the computed findings
+  interpreter?: { provider: string; model: string };
   explanation?: string;
   explanation_source?: 'ai' | 'template';
+  plan?: Record<string, unknown>;
+  template?: Record<string, unknown>; // the plan as written, when later steps depend on earlier ones
   withheld_numbers?: string[];
   provider?: string;
   model?: string | null;
+  provider_notes?: string[];
 }
 
 export interface ModelCheck { provider: string; model: string; auto: boolean; models: string[]; failures: { model: string; reason: string }[] }
@@ -142,6 +169,9 @@ const llmHeaders = (c?: LlmChoice): Record<string, string> => c ? {
 
 export type SessionResult = ChartResult | (ChatRecord & { id: string; created: string });
 
+/** Results are changed from their latest state: a slow request must not overwrite a newer list. */
+export type ResultsChange = (change: (current: SessionResult[]) => SessionResult[]) => void;
+
 export interface SessionPayload {
   session_id: string;
   filename: string;
@@ -152,8 +182,15 @@ export interface SessionPayload {
   expires_at: string;
   ttl_minutes: number;
   schema_version?: number;
+  date_formats?: Record<string, string>;
+  suggestions?: string[];
+  scope?: ActiveScope | null;
+  warning?: string | null;
   results: SessionResult[];
 }
+
+export type ReportDepth = 'quick' | 'detailed';
+export type ExportKind = 'report.html' | 'results.json' | 'bundle.zip';
 
 export const api = {
   health: (options?: { timeoutMs?: number; signal?: AbortSignal }) =>
@@ -165,8 +202,17 @@ export const api = {
     return request<SessionPayload>('/api/sessions', { method: 'POST', body: fd, timeoutMs: 120_000 });
   },
   session: (sid: string) => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}`),
-  roles: (sid: string, roles: Record<string, string>) => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}/roles`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roles }),
+  roles: (sid: string, roles: Record<string, string>, dateFormats?: Record<string, string>) =>
+    request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}/roles`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roles, date_formats: dateFormats }),
+    }),
+  recompute: (sid: string, rid: string) => request<SessionResult>(
+    `/api/sessions/${encodeURIComponent(sid)}/results/${encodeURIComponent(rid)}/recompute`, { method: 'POST', timeoutMs: 120_000 }),
+  filters: (sid: string, filters: Filter[], mode: 'all' | 'any') => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}/filters`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filters, mode }),
+  }),
+  restore: (sid: string, recipe: object) => request<SessionPayload & { skipped: string[] }>(`/api/sessions/${encodeURIComponent(sid)}/restore`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(recipe), timeoutMs: 120_000,
   }),
   remove: (sid: string) => request<{ deleted: boolean }>(`/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }),
   rows: (sid: string, offset: number, limit: number, search?: { column: string; value: string; match: string }) =>
@@ -183,15 +229,21 @@ export const api = {
   models: (c: LlmChoice, signal?: AbortSignal) =>
     request<ModelCheck>('/api/models', { method: 'POST', headers: llmHeaders(c), timeoutMs: 25_000, signal }),
   chat: (sid: string, question: string, llm?: LlmChoice, options?: {
-    signal?: AbortSignal; allowAi?: boolean; clarificationId?: string; choice?: number; reset?: boolean;
+    signal?: AbortSignal; allowAi?: boolean; interpret?: boolean; clarificationId?: string; choice?: number; reset?: boolean;
   }) =>
     request<ChatRecord & { id?: string }>(`/api/sessions/${encodeURIComponent(sid)}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...llmHeaders(llm) },
       signal: options?.signal,
-      body: JSON.stringify({ question, allow_ai: options?.allowAi, clarification_id: options?.clarificationId, choice: options?.choice, reset: options?.reset }),
+      body: JSON.stringify({
+        question, allow_ai: options?.allowAi, interpret: options?.interpret,
+        clarification_id: options?.clarificationId, choice: options?.choice, reset: options?.reset,
+      }),
       timeoutMs: 120_000,
     }),
-  exportUrl: (sid: string, kind: 'report.html' | 'results.json' | 'bundle.zip') =>
-    `${API_BASE}/api/sessions/${encodeURIComponent(sid)}/export/${kind}`,
+  exportFile: (sid: string, kind: ExportKind) =>
+    request<Blob>(`/api/sessions/${encodeURIComponent(sid)}/export/${kind}`, { as: 'blob', timeoutMs: 120_000 }),
+  report: (sid: string, depth: ReportDepth, objective?: string) => request<Blob>(`/api/sessions/${encodeURIComponent(sid)}/report`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ depth, objective }), as: 'blob', timeoutMs: 120_000,
+  }),
 };

@@ -137,7 +137,8 @@ def test_charts_valid_and_invalid():
         ({"chart_type": "bar", "x": "units"}, "histogram"),
         ({"chart_type": "bar", "x": "region", "agg": "mean"}, "needs a numeric Y"),
         ({"chart_type": "bar", "x": "nope"}, "does not exist"),
-        ({"chart_type": "pie", "x": "region"}, "Unknown chart type"),
+        ({"chart_type": "radar", "x": "region"}, "Unknown chart type"),
+            ({"chart_type": "pie", "x": "region", "agg": "mean", "y": "units"}, "parts of a whole"),
         ({"chart_type": "bar", "x": "region", "color": "units"}, "categorical"),
     ]:
         r = client.post(f"/api/sessions/{sid}/charts", json=spec)
@@ -181,7 +182,7 @@ def test_chat_answer_is_grounded(monkeypatch):
     fake = _fake(monkeypatch, [
         json.dumps({"type": "plan", "operation": "group_aggregate", "params": {"group_by": "region", "target": "units", "agg": "sum"}}),
     ])
-    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region sold the most units?"})
+    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region would you invest in next, judging by units?"})
     assert r.status_code == 200, r.text
     b = r.json()
     assert b["type"] == "answer" and b["explanation_source"] == "template"
@@ -290,7 +291,8 @@ def test_html_report_escapes_chart_json_and_zip_copy():
         assert "<script>alert(1)" not in doc and "<img src=x" not in doc
         # Exactly the expected script elements: Plotly CDN, one per figure, the renderer.
         assert doc.count("<script") == 3
-        assert r"\u003cscript\u003ealert(1)" in doc  # escaped JSON text, decoded by the JS parser
+        # Labels reach Plotly as plain text: escaped in the JSON, and "<" is never left for Plotly's markup.
+        assert r"\u0026lt;script\u003ealert(1)" in doc
 
 
 def test_leading_zeros_preserved_and_noted():

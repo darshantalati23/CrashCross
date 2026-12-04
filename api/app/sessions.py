@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from .config import settings
+from .memory import Memory
 from .util import clean
 
 MAX_SAVED_RESULT_BYTES = 2_000_000
@@ -39,9 +40,10 @@ class Session:
     created: float = field(default_factory=time.time)
     last_access: float = field(default_factory=time.time)
     results: list[dict] = field(default_factory=list)
-    chat_history: list[dict] = field(default_factory=list)
-    pending_chat: dict | None = None
+    memory: Memory = field(default_factory=Memory)  # conversation context; see memory.py
+    scope: dict | None = None                       # global filters; see scope.py
     schema_version: int = 1
+    report: tuple[tuple, str] | None = None         # the last EDA report and what it was computed from
     chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     result_sizes: list[int] = field(default_factory=list)
     frame_bytes: int = 0
@@ -65,6 +67,16 @@ class Session:
             self.results.pop(0)
             self.result_sizes.pop(0)
         return result
+
+    def replace_result(self, rid: str, changes: dict) -> dict:
+        """Store a recomputed version of a saved result under the same id."""
+        i = next(i for i, result in enumerate(self.results) if result["id"] == rid)
+        updated = clean({**self.results[i], **changes, "id": rid, "schema_version": self.schema_version})
+        size = len(json.dumps(updated, ensure_ascii=False).encode())
+        if size > MAX_SAVED_RESULT_BYTES or sum(self.result_sizes) - self.result_sizes[i] + size > SESSION_RESULT_BYTES:
+            raise MemoryError("The recomputed result is too large to keep.")
+        self.results[i], self.result_sizes[i] = updated, size
+        return updated
 
     def delete_result(self, rid: str) -> None:
         for i, result in enumerate(self.results):
@@ -95,7 +107,7 @@ class SessionStore:
 
     def memory_mb(self) -> float:
         with self._lock:
-            return sum(s.frame_bytes + sum(s.result_sizes) for s in self._s.values()) / 1e6
+            return sum(s.frame_bytes + sum(s.result_sizes) + (len(s.report[1]) if s.report else 0) for s in self._s.values()) / 1e6
 
     def create(self, **kw) -> Session:
         self.cleanup()

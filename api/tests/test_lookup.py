@@ -38,7 +38,7 @@ def test_lookup_finds_record_outside_top20_and_handles_case_and_spaces(records):
     assert r["evidence"] == {"rows_searched": 109, "rows_matched": 1, "search_complete": True,
                              "results_total": 1, "results_returned": 1, "output_truncated": False}
     assert r["table"]["rows"][0] == {"Student Name": "TARGET STUDENT", "Roll No": "00044", "Total Marks": 26}
-    assert "Total Marks: 26" in chat.template_summary(r)
+    assert "Total Marks: 26" in chat.grounded(r)
 
 
 def test_duplicates_are_not_merged_and_identifier_disambiguates(records):
@@ -47,10 +47,10 @@ def test_duplicates_are_not_merged_and_identifier_disambiguates(records):
     ov = build_overview(df)
     filters = [{"column": "Student Name", "op": "eq", "value": "target student"}]
     r = lookup(df, ov, filters=filters, columns=["Total Marks"])
-    assert r["facts"]["matches"] == 2 and "Multiple records" in chat.template_summary(r)
+    assert r["facts"]["matches"] == 2 and "Multiple records" in chat.grounded(r)
     r = lookup(df, ov, filters=filters + [{"column": "Roll No", "op": "eq", "value": "00110"}], columns=["Total Marks"])
     assert r["table"]["rows"][0]["Total Marks"] is None
-    assert "(missing)" in chat.template_summary(r)
+    assert "(missing)" in chat.grounded(r)
 
 
 def test_filter_before_sort_and_pagination_and_empty_page_is_not_not_found(records):
@@ -63,9 +63,9 @@ def test_filter_before_sort_and_pagination_and_empty_page_is_not_not_found(recor
     assert r["evidence"]["output_truncated"]
     empty_page = lookup(df, ov, limit=10, offset=200, columns=["Student Name"])
     assert empty_page["facts"]["matches"] == 109
-    assert "No records match" not in chat.template_summary(empty_page)
+    assert "No records match" not in chat.grounded(empty_page)
     miss = lookup(df, ov, filters=[{"column": "Student Name", "op": "eq", "value": "Unknown Student"}])
-    assert miss["facts"]["matches"] == 0 and "all 109" in chat.template_summary(miss)
+    assert miss["facts"]["matches"] == 0 and "all 109" in chat.grounded(miss)
 
 
 def test_filters_apply_to_aggregations_and_recompute_subset_overview(records):
@@ -134,7 +134,7 @@ def test_chat_lookup_uses_one_model_call_and_exports_exact_answer(monkeypatch, r
     plan = {"type": "plan", "operation": "lookup_rows", "params": {
         "filters": [{"column": "Student Name", "op": "eq", "value": "target student"}], "columns": ["Total Marks"]}}
     fake = _fake(monkeypatch, [json.dumps(plan)])  # no explanation call is allowed/needed
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "What are Target Student's total marks?"}).json()
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Would Target Student's total marks satisfy a scholarship committee?"}).json()
     assert b["type"] == "answer" and b["explanation_source"] == "template"
     assert "Total Marks: 26" in b["explanation"] and len(fake.messages.calls) == 1
     assert "lookup_rows" in fake.messages.calls[0]["system"]
@@ -147,7 +147,7 @@ def test_partial_aggregation_never_gets_an_ai_absence_explanation(monkeypatch, r
     sid = upload("synthetic.csv", df.to_csv(index=False).encode()).json()["session_id"]
     fake = _fake(monkeypatch, [json.dumps({"type": "plan", "operation": "group_aggregate", "params": {
         "group_by": "Student Name", "target": "Total Marks", "agg": "max"}})])
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "List the highest marks"}).json()
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which marks would a recruiter find most impressive?"}).json()
     assert b["explanation_source"] == "template" and len(fake.messages.calls) == 1
     assert "partial table" in b["explanation"]
 
