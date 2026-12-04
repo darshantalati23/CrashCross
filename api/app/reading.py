@@ -31,6 +31,7 @@ well good bad strong weak improve improvement where area areas rank ranks ranked
 find search display print view present detail details information info summary
 across among amongst ever recorded reading readings measurement measurements observed take taking consider keep
 bring brings brought altogether
+actually anybody anyone somebody someone else came come comes whats hows whos showing shows strongly closely
 """.split())
 
 AGGREGATES = {
@@ -40,7 +41,7 @@ AGGREGATES = {
 }
 # Words that steer the choice of analysis. They never need further explanation.
 KEYWORDS = set(AGGREGATES) | set("""
-standard count counts number valid distinct unique different missing blank null empty incomplete complete exclude excluding include
+standard count counts number valid distinct unique different missing blank null empty incomplete complete include
 including top bottom best worst most least first last above below under greater less fewer between exactly equal least
 higher lower coloured colored
 histogram bar pie donut doughnut line trend trends scatter box boxplot violin ecdf cumulative heatmap distribution
@@ -80,7 +81,7 @@ def split(text: str) -> list[Word]:
         raw = match.group()
         if not re.fullmatch(r"[^\W\d_]\.", raw):   # "V." is an initial; other trailing full stops go
             raw = raw.rstrip(".'’") or raw
-        raw = re.sub(r"['’]s$", "", raw)
+        raw = re.sub(r"['’](?:s|d|ll|m|re|ve)$", "", raw)   # "What's" and "I'd" read as "What" and "I"
         words.append(Word(raw, fold(raw).rstrip("."), match.start(), match.start() + len(raw)))
     return words
 
@@ -136,6 +137,7 @@ class Reading:
         self._identifiers()
         self._names(strict=True)
         self._columns(multiword=False)
+        self._aggregate_words()
         self._category_values()
 
     def copy(self) -> "Reading":
@@ -210,6 +212,16 @@ class Reading:
                 self.consume(i, i + n)
                 if corrected:
                     self.notes.append(f'Read "{self.span(i, i + n)}" as the column "{column}".')
+
+    def _aggregate_words(self) -> None:
+        """In "total Quiz" the first word asks for a sum, even when a column is also called Total."""
+        for at, column in list(self.columns):
+            if self.words[at].key not in ("total", "sum", "average", "mean") or column.casefold() != self.words[at].key:
+                continue
+            if any(i == at + 1 and c in self.schema.numeric for i, c in self.columns) \
+                    and not self.text[self.words[at].end:self.words[at + 1].start].strip():
+                self.columns.remove((at, column))
+                self.used[at] = False
 
     def _identifiers(self) -> None:
         """Tokens containing digits that name a record, compared exactly and never corrected."""

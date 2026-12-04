@@ -28,6 +28,7 @@ _YES = re.compile(r"(?:(?:yes|yeah|yep|sure|ok|okay|alright|fine)[ ,.!]*)?(?:ple
 _NO = re.compile(r"(?:no|nope|nah|cancel|never ?mind|stop|don'?t|neither|none)(?:[ ,.!]+(?:thanks|thank you|of (?:these|them)))?[ .!]*")
 _PADDING = {"i", "mean", "meant", "the", "please", "use", "choose", "select", "pick", "go", "with", "one", "option", "number",
             "instead", "yes", "its", "it", "is", "that", "a", "an", "of", "record", "no", "in", "from"}
+_SEXES = {"male": "m", "man": "m", "boy": "m", "female": "f", "woman": "f", "girl": "f"}
 
 
 @dataclass
@@ -38,7 +39,7 @@ class Memory:
     query: dict | None = None       # last table calculation: {"operation", "params"}
     chart: dict | None = None       # parameters of the last chart
     last: dict | None = None        # last executed step
-    focus: str | None = None        # what a fragment such as "and in quiz?" refers to: compare, lookup or query
+    focus: str | None = None        # what a fragment such as "and in quiz?" refers to: compare, lookup, query or rows
     pending: dict | None = None     # open clarification
 
     def copy(self) -> "Memory":
@@ -52,6 +53,8 @@ class Memory:
                 self.entity = {"column": params["entity_column"], "value": params["entity"],
                                **({"target_filters": params["target_filters"]} if params.get("target_filters") else {})}
                 self.focus = "compare" if operation == "compare_entity" else "lookup"
+            elif operation == "lookup_rows":
+                self.focus = "rows"  # a list of records: "them" now means the list
             if operation == "compare_entity":
                 self.comparison = {k: v for k, v in params.items()
                                    if k not in ("entity_column", "entity", "match", "target_filters", "visualize", "focus")}
@@ -125,7 +128,12 @@ def _by_label(options: list[str], reply: str) -> tuple[str, int | None]:
     if not words or not options:
         return "other", None
     labelled = [tokens(option) for option in options]
-    hits = [i for i, label in enumerate(labelled) if all(w in label for w in words)]
+
+    def states(label: list[str], word: str) -> bool:  # "the male one" names the option marked "Gender M"
+        letter = _SEXES.get(word)
+        return word in label or any(a in ("gender", "sex") and b == letter for a, b in zip(label, label[1:]))
+
+    hits = [i for i, label in enumerate(labelled) if all(states(label, w) for w in words)]
     if not hits:
         hits = [i for i, label in enumerate(labelled) if all(any(part.startswith(w) and len(w) >= 3 for part in label) for w in words)]
     if not hits:

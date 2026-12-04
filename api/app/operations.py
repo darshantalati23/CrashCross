@@ -11,7 +11,7 @@ from typing import Any, Callable
 import pandas as pd
 
 from . import bins as banding
-from .charts import ChartError, build_chart
+from .charts import INTERVALS, ChartError, build_chart
 from .eda import op_associations, op_insights
 from .entities import normalized as _text
 from .filters import NeedsChoice, OpError, _col, filter_rows, resolve_filters, search_entity
@@ -201,10 +201,22 @@ def op_group_aggregate(df: pd.DataFrame, ov: dict, p: dict) -> dict:
     keys = [_col(df, c) for c in keys]
     if len(set(keys)) != len(keys):
         raise OpError("Grouping columns must be distinct.")
-    return _aggregate(df, ov, p, keys)
+    interval = p.get("interval")
+    if interval is None:
+        return _aggregate(df, ov, p, keys)
+    if interval not in INTERVALS or len(keys) != 1 or keys[0] not in ov["kinds"]["datetime"]:
+        raise OpError("interval groups one date column by day, week, month, quarter or year.")
+    dated = df[df[keys[0]].notna()]
+    periods = dated[keys[0]].dt.to_period(INTERVALS[interval])
+    # Days and weeks are labelled by their first date; longer periods read as "2025-12", "2025Q4" or "2025".
+    labels = periods.dt.start_time.dt.strftime("%Y-%m-%d") if interval in ("day", "week") else periods.astype(str)
+    out = _aggregate(dated, ov, p, keys, groupers=[labels])
+    out["title"] = f"Aggregates by {interval} of {keys[0]}"
+    out["notes"].append(f"Dates grouped by {interval}; {len(df) - len(dated):,} rows without a date are left out.")
+    return out
 
 
-def _aggregate(df: pd.DataFrame, ov: dict, p: dict, keys: list[str]) -> dict:
+def _aggregate(df: pd.DataFrame, ov: dict, p: dict, keys: list[str], *, groupers: list | None = None) -> dict:
     specs = p.get("metrics", [{k: v for k, v in p.items() if k in ("target", "agg", "quantile")}])
     if not isinstance(specs, list) or not 1 <= len(specs) <= 12:
         raise OpError("Supply 1 to 12 aggregation metrics.")
@@ -220,7 +232,7 @@ def _aggregate(df: pd.DataFrame, ov: dict, p: dict, keys: list[str]) -> dict:
                          "rows": len(s), "valid": int(s.count()), "missing": int(s.isna().sum())})
         return {"title": "Dataset aggregates", "notes": notes,
                 "table": {"columns": list(rows[0]), "rows": clean(rows)}}
-    groupers = [df[col] for col in keys]
+    groupers = groupers or [df[col] for col in keys]
     parts = []
     for i, (method, target, q) in enumerate(metrics, 1):
         source = df[target] if target is not None else df.index.to_series()
@@ -428,7 +440,7 @@ OPERATIONS: dict[str, tuple[Callable[[pd.DataFrame, dict, dict], dict], str]] = 
     "overview": (op_overview, "Shape, duplicate rows, and each column's kind, missing % and distinct count. params: {}"),
     "describe_column": (op_describe, "Summary statistics (numeric) or category frequencies of one column. params: {column}"),
     "value_counts": (op_value_counts, "Most frequent values of a column. params: {column, top_n?}"),
-    "group_aggregate": (op_group_aggregate, "Compare groups. params: {group_by: column or list of up to 3, target?, agg?, quantile?, metrics?: [{target?, agg, quantile?}], top_n?, order?: asc|desc, percent_contribution?: boolean}."),
+    "group_aggregate": (op_group_aggregate, "Compare groups. params: {group_by: column or list of up to 3, target?, agg?, quantile?, metrics?: [{target?, agg, quantile?}], interval?: day|week|month|quarter|year (when group_by is one date column), top_n?, order?: asc|desc, percent_contribution?: boolean}."),
     "aggregate": (op_aggregate, "Ungrouped metrics. params: {metrics: [{target?, agg: count_rows|count_valid|count_missing|count_distinct|sum|mean|median|min|max|std|quantile, quantile?: 0..1}]}"),
     "rank": (op_rank, "Rank records by a numeric metric with ties. params: {column, columns?: [identifying columns], order?: top|bottom, top_n?}"),
     "outliers": (op_outliers, "Screen quantitative values with Tukey fences. params: {column, top_n?}"),
@@ -446,7 +458,7 @@ _PARAMS = {
     "lookup_rows": {"columns", "sort_by", "sort_desc", "limit", "offset", "entity_column", "entity", "match"}, "overview": set(),
     "compare_entity": {"columns", "entity_column", "entity", "match", "target_filters", "complete_cases", "top_quartile_of", "visualize", "include_target"},
     "describe_column": {"column"}, "value_counts": {"column", "top_n"},
-    "group_aggregate": {"group_by", "target", "agg", "top_n", "metrics", "quantile", "percent_contribution", "order"},
+    "group_aggregate": {"group_by", "target", "agg", "top_n", "metrics", "quantile", "percent_contribution", "order", "interval"},
     "aggregate": {"target", "agg", "metrics", "quantile"}, "rank": {"column", "columns", "order", "top_n"},
     "outliers": {"column", "top_n"},
     "correlation": {"columns", "method"},

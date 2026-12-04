@@ -382,7 +382,7 @@ def suggestions(ov: dict) -> list[str]:
     ideas = ["Analyse this dataset and tell me the most interesting insights"]
     if ov.get("missing_cells"):
         ideas.append("Which columns have the most missing values?")
-    if main and (other or groups):
+    if main and (other or groups) and ov.get("rows", 0) >= 10:  # fewer rows cannot be compared
         ideas.append(f"What factors are associated with {main}?")
     if main and groups:
         ideas.append(f"Average {main} by {groups[0]}")

@@ -16,7 +16,7 @@ from .config import settings
 from .entities import MARGIN, fold, ratio
 from .filters import NeedsChoice
 from .ingest import analysis_view
-from .intent import answer_open, comparison_requested, local_plan, plan as make_plan, step, steps_of
+from .intent import answer_identifier, answer_open, comparison_requested, local_plan, plan as make_plan, step, steps_of
 from .memory import MAX_REPEATS, Memory, interpret_reply
 from .narrate import INTERPRET_SYSTEM, checked_interpretation, evidence_for_ai, explain, grounded  # noqa: F401
 from .operations import OPERATIONS, OpError, run_operation
@@ -161,6 +161,8 @@ For an entity's percentile, rank relative to peers, or performance against a coh
 Use target_filters only for the target. Use filters for the reference cohort. If statistics are delegated,
 omit columns to use the quantitative measurements. Ask only about ambiguity that changes the result.
 Use aggregates for sums, percentages with supported denominators, and summaries.
+Omit parameters you do not need; never send null. For one metric give target and agg. For several give
+metrics: [{"target": "<column>", "agg": "<name>"}] and neither target nor agg. top_n is from 1 to 50.
 Filters are [{column, op, value}]. Operators: eq, ne, in, contains, starts_with, gt, gte, lt, lte,
 is_null, not_null. All filters are applied together by default, or use filter_mode any.
 For a follow-up, use the prior operation metadata when relevant. Use only literal values from the question.
@@ -179,7 +181,7 @@ Approved operations:
 """ % MAX_STEPS
 
 # Only these parameters of the previous step are shared with a provider: never filter values or entities.
-_SHAREABLE = {"column", "columns", "group_by", "entity_column", "target", "agg", "chart_type", "x", "y", "color"}
+_SHAREABLE = {"column", "columns", "group_by", "entity_column", "target", "agg", "interval", "chart_type", "x", "y", "color"}
 
 
 def _parse_plan(text: str) -> dict:
@@ -208,6 +210,8 @@ def _parse_plan(text: str) -> dict:
     options = data.get("options", [])
     if not isinstance(options, list) or len(options) > 4 or any(not isinstance(option, str) for option in options):
         raise ValueError("A clarification requires up to four text options.")
+    for item in data.get("steps", [data]) if kind == "plan" else ():  # a null parameter means "not set"
+        item["params"] = {name: value for name, value in item["params"].items() if value is not None}
     return data
 
 
@@ -242,6 +246,9 @@ def _pending_answer(question: str, df, overview: dict, memory: Memory) -> tuple[
             return filled, pending["question"]
     kind, index = interpret_reply(pending, question)
     plans = pending["plans"]
+    if kind == "other" and pending["kind"] in ("choice", "offer") and (filled := answer_identifier(pending, question, df, overview)):
+        memory.pending = None
+        return filled, pending["question"]
     if kind == "unclear":
         pending["repeats"] += 1
         index = next((i for i, plan in enumerate(plans) if plan), None)
