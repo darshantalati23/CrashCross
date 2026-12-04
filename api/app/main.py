@@ -293,7 +293,7 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
         except chat_mod.ChatUnavailable as e:
             _err(503, "ai_unavailable", str(e))
         except chat_mod.ChatProviderError as e:
-            _err(502, f"ai_{e.kind}", e.message)
+            _err(502, f"ai_{e.kind}", e.message + " Local analyses, charts and reports keep working without AI.")
         pending_plan = out.pop("pending_plan", None)
         if pending_plan:
             cid = secrets.token_urlsafe(12)

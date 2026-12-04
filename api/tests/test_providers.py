@@ -223,3 +223,83 @@ def test_chat_uses_provider_and_keeps_grounding(monkeypatch, provider, key, mode
     assert b["explanation_source"] == "template" and "987654" not in b["explanation"]
     assert len(calls) == 1
     assert key not in r.text
+
+
+# --- Groq as the default provider ---------------------------------------------------------------
+QUESTION = {"question": "Which region sold the most units?"}
+PLAN = json.dumps({"type": "plan", "operation": "group_aggregate", "params": {"group_by": "region", "target": "units", "agg": "sum"}})
+
+
+@pytest.fixture
+def groq_server(monkeypatch):
+    """A server-managed Groq key (mocked network) alongside a second provider that must never be used implicitly."""
+    config = replace(providers.settings, groq_api_key=GROQ_KEY, gemini_api_key=GKEY)
+    monkeypatch.setattr(providers, "settings", config)
+    monkeypatch.setattr(chat_mod, "settings", config)
+    monkeypatch.setattr(chat_mod, "_health", {})
+    monkeypatch.setattr(chat_mod, "_verified_models", {})
+    return lambda handler: mock(monkeypatch, handler)
+
+
+def groq_status():
+    return next(p for p in client.get("/api/health").json()["ai"]["providers"] if p["id"] == "groq")
+
+
+def test_groq_is_the_default_and_needs_no_discovery_call(groq_server):
+    calls = groq_server(lambda req: httpx.Response(200, json=grok_ok(PLAN)))
+    ai = client.get("/api/health").json()["ai"]
+    assert ai["default_provider"] == "groq" and groq_status()["status"] == "configured"
+    sid = upload().json()["session_id"]
+    body = client.post(f"/api/sessions/{sid}/chat", json=QUESTION).json()
+    assert body["provider"] == "groq" and body["model"] == "openai/gpt-oss-120b" and body["provider_notes"] == []
+    assert len(calls) == 1 and calls[0].url.host == "api.groq.com"
+    assert json.loads(calls[0].content)["response_format"] == {"type": "json_object"}
+    assert groq_status()["status"] == "working"
+
+
+@pytest.mark.parametrize("status,reason", [(429, "rate limited"), (404, "unavailable")])
+def test_groq_falls_back_only_within_groq_and_says_so(groq_server, status, reason):
+    def handler(req):
+        if json.loads(req.content)["model"] == "openai/gpt-oss-120b":
+            return httpx.Response(status, json={"error": {"message": "no"}}, headers={"retry-after": "7"})
+        return httpx.Response(200, json=grok_ok(PLAN))
+    calls = groq_server(handler)
+    sid = upload().json()["session_id"]
+    body = client.post(f"/api/sessions/{sid}/chat", json=QUESTION).json()
+    assert body["model"] == "openai/gpt-oss-20b" and reason in body["provider_notes"][0]
+    assert len(calls) == 2 and {c.url.host for c in calls} == {"api.groq.com"}
+
+
+@pytest.mark.parametrize("response,code,state", [
+    (httpx.Response(429, json={"error": {"message": "slow down"}}, headers={"retry-after": "41"}), "ai_rate_limit", "rate_limited"),
+    (httpx.Response(404, json={"error": {"message": "gone"}}), "ai_model_unavailable", "invalid_model"),
+    (httpx.Response(401, json={"error": {"message": "bad key"}}), "ai_auth", "auth_failed"),
+    (httpx.Response(503, json={"error": {"message": "down"}}), "ai_unavailable", "unavailable"),
+    (httpx.ReadTimeout("slow"), "ai_timeout", "timeout"),
+])
+def test_groq_failures_are_distinguished_and_local_analysis_continues(groq_server, response, code, state):
+    def handler(req):
+        if isinstance(response, Exception):
+            raise response
+        return response
+    calls = groq_server(handler)
+    sid = upload().json()["session_id"]
+    failed = client.post(f"/api/sessions/{sid}/chat", json=QUESTION)
+    assert failed.status_code == 502 and failed.json()["error"]["code"] == code
+    assert "without AI" in failed.json()["error"]["message"] and GROQ_KEY not in failed.text
+    assert {c.url.host for c in calls} == {"api.groq.com"}  # never another provider
+    seen = groq_status()
+    assert seen["status"] == state
+    if state == "rate_limited":
+        assert 0 < seen["retry_after_seconds"] <= 41
+    local = client.post(f"/api/sessions/{sid}/chat", json={"question": "Dataset overview"}).json()
+    assert local["type"] == "answer" and local["provider"] == "local"
+
+
+def test_a_user_key_needs_an_explicit_provider(groq_server):
+    calls = groq_server(lambda req: pytest.fail("A key with no selected provider must not be sent anywhere"))
+    sid = upload().json()["session_id"]
+    for r in (client.post(f"/api/sessions/{sid}/chat", json=QUESTION, headers={"X-LLM-Api-Key": "user-key"}),
+              client.post("/api/models", headers={"X-LLM-Api-Key": "user-key"})):
+        assert r.status_code == 503 and "which provider" in r.json()["error"]["message"]
+    assert not calls

@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Send, KeyRound, Bot } from 'lucide-react';
-import { api, ApiError, ChatRecord, Health, ModelCheck, SessionPayload } from './api';
+import { api, ApiError, ChatRecord, Health, ModelCheck, ProviderStatus, SessionPayload } from './api';
 import { ResultView } from './ResultView';
 import { Badge, Callout, Disclosure, ErrorNote } from '../components/ui';
 
@@ -12,6 +12,14 @@ const GEMINI_PRESETS = [
   { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (preview)' },
 ];
 const defaultModel = (provider: string) => (provider === 'gemini' ? GEMINI_PRESETS[0].id : 'auto');
+
+// What the server last observed for its own key. "Configured" means present but not yet proven to work.
+const STATUS: Record<ProviderStatus, [string, 'ok' | 'neutral' | 'warn']> = {
+  working: ['Verified working', 'ok'], configured: ['Key configured, not yet verified', 'neutral'],
+  not_configured: ['No server key', 'neutral'], rate_limited: ['Rate limit reached', 'warn'],
+  invalid_model: ['Model not available', 'warn'], auth_failed: ['Key rejected', 'warn'],
+  timeout: ['Timed out', 'warn'], unavailable: ['Provider unavailable', 'warn'],
+};
 
 function Explanation({ text }: { text: string }) {
   // Render a small Markdown subset as React text. Labels and provider strings never become HTML.
@@ -37,9 +45,12 @@ export function Chat({ session, health, onResultsChange }: {
   const [byok, setByok] = useState(''); // held in memory only; never persisted
   const [allowAi, setAllowAi] = useState(false);
   const [reset, setReset] = useState(false);
-  const providers = health.ai.providers;
-  const usable = providers.filter((p) => p.server_configured || health.ai.byok_allowed);
-  const [provider, setProvider] = useState((usable.find((p) => health.ai.verified_providers?.includes(p.id)) ?? usable.find((p) => p.server_configured) ?? usable[0])?.id ?? 'anthropic');
+  const [ai, setAi] = useState(health.ai); // refreshed after a provider failure so its status stays current
+  const providers = ai.providers;
+  const usable = providers.filter((p) => p.server_configured || ai.byok_allowed);
+  // The server's default (Groq) comes first; otherwise a provider the server already holds a key for.
+  const preferred = usable.find((p) => p.id === ai.default_provider);
+  const [provider, setProvider] = useState((preferred?.server_configured ? preferred : usable.find((p) => p.server_configured) ?? preferred ?? usable[0])?.id ?? 'groq');
   const [model, setModel] = useState(() => defaultModel(provider));
   const [discovered, setDiscovered] = useState<string[]>([]);
   const [check, setCheck] = useState<ModelCheck | null>(null); // last successful discovery/validation
@@ -127,6 +138,7 @@ export function Chat({ session, health, onResultsChange }: {
     } catch (e) {
       const err = e as ApiError;
       setError(err.code === 'ai_auth' && useKey ? 'The API key you entered was rejected by the provider.' : err.message);
+      if (err.code?.startsWith('ai_')) api.health().then((h) => setAi(h.ai)).catch(() => { /* keep the last status */ });
     } finally {
       chatRequest.current = null;
       setBusy(false);
@@ -175,8 +187,14 @@ export function Chat({ session, health, onResultsChange }: {
           </button>
           {checking && <button type="button" className="btn-secondary" onClick={cancelCheck}>Cancel check</button>}
         </div>
+        {cur?.server_configured && !useKey && cur.status && (
+          <p className="text-xs text-ink-soft" role="status">
+            <Badge tone={STATUS[cur.status][1]}>{STATUS[cur.status][0]}</Badge>{' '}
+            {cur.detail}{cur.retry_after_seconds ? ` Retry in about ${cur.retry_after_seconds} seconds.` : ''}
+          </p>
+        )}
         {provider === 'gemini' && <p className="text-xs text-ink-soft">Presets have a published free tier; project quotas and billing settings apply. You can chat without checking first. Checks stop within 25 seconds.</p>}
-        {provider === 'groq' && <p className="text-xs text-ink-soft">Use Check key &amp; model to load Groq chat models. Auto selects a model for the active key.</p>}
+        {provider === 'groq' && <p className="text-xs text-ink-soft">Auto uses {ai.default_models?.groq ?? 'the server’s Groq model'} and moves to another Groq model only if that one is rate limited or withdrawn.</p>}
         {health.ai.byok_allowed && (
           <div className="border-t border-paper-line pt-3">
             <label htmlFor="byok" className="flex items-center gap-2 text-sm font-semibold text-ink"><KeyRound aria-hidden className="h-4 w-4 text-accent" /> API key{cur?.server_configured ? ' (optional — this server has one)' : ''}</label>
@@ -217,6 +235,7 @@ export function Chat({ session, health, onResultsChange }: {
               {m.type === 'answer' ? (
                 <>
                   {m.explanation && <Explanation text={m.explanation} />}
+                  {m.provider_notes?.map((note) => <p key={note} className="mt-2 text-xs text-ink-soft">{note}</p>)}
                   {m.result && (
                     <div className="mt-3.5">
                       <ResultView result={m.result} compact />

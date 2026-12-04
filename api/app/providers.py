@@ -29,10 +29,11 @@ class ChatUnavailable(Exception):
 
 
 class ChatProviderError(Exception):
-    def __init__(self, kind: str, message: str):
+    def __init__(self, kind: str, message: str, retry_after: int | None = None):
         super().__init__(message)
         self.kind = kind
         self.message = message
+        self.retry_after = retry_after  # seconds, when the provider says how long to wait
 
 
 # Test hook: an httpx transport (e.g. httpx.MockTransport) used instead of the network.
@@ -51,7 +52,14 @@ def _scrub(text: str, key: str) -> str:
     return text.replace(key, "[key]") if key else text
 
 
-def _http_error(status: int, body: Any, key: str) -> ChatProviderError:
+def _retry_seconds(value: str | None) -> int | None:
+    try:
+        return max(1, min(round(float(value)), 86_400)) if value else None
+    except ValueError:
+        return None
+
+
+def _http_error(status: int, body: Any, key: str, retry_after: str | None = None) -> ChatProviderError:
     err = body.get("error") if isinstance(body, dict) else None
     msg = _scrub(str((err.get("message") if isinstance(err, dict) else err) or ""), key)[:160]
     low = msg.lower()
@@ -62,7 +70,13 @@ def _http_error(status: int, body: Any, key: str) -> ChatProviderError:
     if status == 404:
         return ChatProviderError("model_unavailable", "The selected model is not available for this key.")
     if status == 429:
-        return ChatProviderError("rate_limit", "The AI provider is rate-limiting requests; try again shortly.")
+        wait = _retry_seconds(retry_after)
+        return ChatProviderError("rate_limit", "The AI provider is rate-limiting requests; try again "
+                                 + (f"in about {wait} seconds." if wait else "shortly."), wait)
+    if status == 413:
+        return ChatProviderError("rate_limit", "The request is larger than the provider's per-minute token allowance.")
+    if isinstance(err, dict) and err.get("code") == "json_validate_failed":
+        return ChatProviderError("bad_response", "The AI provider could not produce valid JSON.")
     if status in (400, 422):
         return ChatProviderError("configuration", f"The AI provider rejected the request ({msg}).")
     return ChatProviderError("unavailable", f"The AI provider returned an error (HTTP {status}).")
@@ -81,7 +95,9 @@ class Provider:
     async def list_models(self, key: str) -> list[str]:
         raise NotImplementedError
 
-    async def complete(self, key: str, model: str, system: str, user: str, max_tokens: int, *, require_text: bool = True) -> str:
+    async def complete(self, key: str, model: str, system: str, user: str, max_tokens: int, *,
+                       require_text: bool = True, json_mode: bool = False) -> str:
+        """`json_mode` asks for a JSON object where the provider supports it; callers validate regardless."""
         raise NotImplementedError
 
     def rank(self, ids: list[str]) -> list[str]:
@@ -113,7 +129,7 @@ class _Http(Provider):
         except ValueError:
             body = None
         if r.status_code >= 400:
-            raise _http_error(r.status_code, body, key)
+            raise _http_error(r.status_code, body, key, r.headers.get("retry-after"))
         if not isinstance(body, dict):
             raise ChatProviderError("bad_response", "The AI provider returned an unreadable response.")
         return body
@@ -145,7 +161,7 @@ class Gemini(_Http):
         tier = lambda i: 0 if "lite" in i else 1 if "flash" in i else 2 if "pro" in i else 3
         return sorted(ok, key=lambda i: (i != GEMINI_DEFAULT_MODEL, bool(re.search(r"preview|exp", i)), tier(i), -_version(i, "gemini"), i))
 
-    async def complete(self, key, model, system, user, max_tokens, *, require_text=True):
+    async def complete(self, key, model, system, user, max_tokens, *, require_text=True, json_mode=False):
         body = await self._call(key, "POST", f"/v1beta/models/{model}:generateContent", {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -172,12 +188,12 @@ class _OpenAICompatible(_Http):
         body = await self._call(key, "GET", f"{self.api_path}/models")
         return [str(m["id"]) for m in body.get("data", []) if isinstance(m, dict) and m.get("id")]
 
-    def _completion_options(self, model, max_tokens):
+    def _completion_options(self, model, max_tokens, json_mode):
         return {"max_completion_tokens": self._budget(max_tokens)}
 
-    async def complete(self, key, model, system, user, max_tokens, *, require_text=True):
+    async def complete(self, key, model, system, user, max_tokens, *, require_text=True, json_mode=False):
         body = await self._call(key, "POST", f"{self.api_path}/chat/completions", {
-            "model": model, **self._completion_options(model, max_tokens),
+            "model": model, **self._completion_options(model, max_tokens, json_mode),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         })
         choice = (body.get("choices") or [{}])[0]
@@ -202,21 +218,33 @@ class Grok(_OpenAICompatible):
 class Groq(_OpenAICompatible):
     name, label, key_hint, base = "groq", "Groq", "gsk_…", "https://api.groq.com"
     api_path = "/openai/v1"
+    # Text models that work with this planner. The catalogue also lists audio, moderation and
+    # agentic systems; models withdrawn from the free tier are deliberately not listed.
+    MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+
+    def supported(self) -> list[str]:
+        """The configured model first, then the other known-good ones."""
+        return list(dict.fromkeys((settings.groq_model, *self.MODELS)))
 
     async def list_models(self, key):
-        ids = await super().list_models(key)
-        # The catalogue also includes audio, moderation and tool-enabled systems.
-        supported = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b",
-                     "llama-3.3-70b-versatile", "llama-3.1-8b-instant")
-        return [model for model in supported if model in ids]
+        ids = set(await super().list_models(key))
+        return [model for model in self.supported() if model in ids]
 
     def rank(self, ids):
-        return ids  # list_models returns higher-capability text models first.
+        order = self.supported()
+        return sorted(ids, key=lambda i: order.index(i) if i in order else len(order))
 
-    def _completion_options(self, model, max_tokens):
-        options = super()._completion_options(model, max_tokens)
-        if model in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+    # Groq counts the requested completion size against its per-minute token allowance.
+    @staticmethod
+    def _budget(n: int) -> int:
+        return min(n * 3, n + 600)
+
+    def _completion_options(self, model, max_tokens, json_mode):
+        options = super()._completion_options(model, max_tokens, json_mode)
+        if model in self.MODELS:
             options["reasoning_effort"] = "low"
+        if json_mode:
+            options["response_format"] = {"type": "json_object"}
         return options
 
 
@@ -256,7 +284,7 @@ class Anthropic(Provider):
         first = [settings.llm_model] if settings.llm_model in ids else []
         return first + sorted((i for i in ids if i not in first), reverse=True)
 
-    async def complete(self, key, model, system, user, max_tokens, *, require_text=True):
+    async def complete(self, key, model, system, user, max_tokens, *, require_text=True, json_mode=False):
         client = anthropic_client(key)
         kwargs: dict[str, Any] = dict(model=model, max_tokens=max_tokens, system=system,
                                       messages=[{"role": "user", "content": user}],
@@ -277,7 +305,7 @@ PROVIDERS: dict[str, Provider] = {p.name: p for p in (Anthropic(), Gemini(), Gro
 
 
 def get_provider(name: str | None) -> Provider:
-    p = PROVIDERS.get((name or "anthropic").strip().lower())
+    p = PROVIDERS.get((name or settings.default_provider).strip().lower())
     if not p:
         raise ChatUnavailable(f"Unknown AI provider '{(name or '')[:30]}'. Choose one of: {', '.join(PROVIDERS)}.")
     return p
@@ -291,7 +319,8 @@ def resolve_key(provider: Provider, byok_key: str | None) -> str:
         return byok_key
     server = settings.server_key(provider.name)
     if not server:
-        raise ChatUnavailable(f"AI chat is not configured for {provider.label} on this server.")
+        raise ChatUnavailable(f"AI chat is not configured for {provider.label} on this server. "
+                              "Local analyses, charts and reports work without it.")
     return server
 
 
