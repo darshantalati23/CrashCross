@@ -8,7 +8,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
+async function request<T>(path: string, init?: RequestInit & { timeoutMs?: number; as?: 'blob' }): Promise<T> {
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
   init?.signal?.addEventListener('abort', abort, { once: true });
@@ -28,7 +28,7 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
       }
       throw new ApiError(res.status, code, message);
     }
-    return await res.json() as T;
+    return await (init?.as === 'blob' ? res.blob() : res.json()) as T;
   } catch (e) {
     if (e instanceof ApiError) throw e;
     if (init?.signal?.aborted) throw new ApiError(0, 'cancelled', 'The request was cancelled.');
@@ -183,6 +183,9 @@ export interface SessionPayload {
   results: SessionResult[];
 }
 
+export type ReportDepth = 'quick' | 'detailed';
+export type ExportKind = 'report.html' | 'results.json' | 'bundle.zip';
+
 export const api = {
   health: (options?: { timeoutMs?: number; signal?: AbortSignal }) =>
     request<Health>('/api/health', { timeoutMs: options?.timeoutMs ?? 95_000, signal: options?.signal }),
@@ -229,6 +232,9 @@ export const api = {
       }),
       timeoutMs: 120_000,
     }),
-  exportUrl: (sid: string, kind: 'report.html' | 'results.json' | 'bundle.zip') =>
-    `${API_BASE}/api/sessions/${encodeURIComponent(sid)}/export/${kind}`,
+  exportFile: (sid: string, kind: ExportKind) =>
+    request<Blob>(`/api/sessions/${encodeURIComponent(sid)}/export/${kind}`, { as: 'blob', timeoutMs: 120_000 }),
+  report: (sid: string, depth: ReportDepth, objective?: string) => request<Blob>(`/api/sessions/${encodeURIComponent(sid)}/report`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ depth, objective }), as: 'blob', timeoutMs: 120_000,
+  }),
 };

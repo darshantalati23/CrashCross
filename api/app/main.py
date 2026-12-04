@@ -22,6 +22,7 @@ from . import chat as chat_mod
 from .charts import ChartError, build_chart
 from .config import settings
 from .eda import suggestions
+from .eda_report import build_report
 from .ingest import DATE_FORMATS, SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_dates, parse_upload, with_dates
 from .intent import plan as make_plan, steps_of
 from .memory import Memory
@@ -412,6 +413,34 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
         return {**saved, "retained_result_ids": [r["id"] for r in s.results]}
 
 
+class ReportIn(BaseModel):
+    depth: Literal["quick", "detailed"] = "quick"
+    objective: str | None = Field(default=None, max_length=300)
+
+
+def _download(s, content: str | bytes, media: str, suffix: str) -> Response:
+    base = re.sub(r"\.[^.]+$", "", s.filename) or "dataset"
+    return Response(content, media_type=media, headers={"Content-Disposition": f'attachment; filename="edagent_{base}_{suffix}"'})
+
+
+@app.post("/api/sessions/{sid}/report")
+async def eda_report(sid: str, body: ReportIn):
+    """Analyse the rows in view automatically and return a self-contained report. No AI is involved."""
+    s = _session(sid)
+    objective = (body.objective or "").strip() or None
+    async with s.chat_lock:
+        key = (body.depth, objective, s.schema_version, s.scope["description"] if s.scope else None)
+        if not s.report or s.report[0] != key:
+            if not limiter.allow("report:" + sid, settings.report_rate_per_min):
+                _err(429, "rate_limited", "Too many reports requested; wait a minute and try again.")
+            df, overview = scoped(s.df, s.overview, s.scope)
+            document = await calculate(build_report, df, overview, filename=s.filename, file_format=s.file_format,
+                                       depth=body.depth, objective=objective, scope=s.scope, notes=s.notes)
+            s.report = (key, document)
+        document = s.report[1]
+    return _download(s, document, "text/html; charset=utf-8", f"eda_{body.depth}.html")
+
+
 EXPORTS = {
     "report.html": ("text/html; charset=utf-8", lambda s: html_report(s).encode()),
     "results.json": ("application/json", lambda s: results_json(s).encode()),
@@ -425,8 +454,7 @@ def export(sid: str, kind: str):
     if kind not in EXPORTS:
         _err(404, "unknown_export", "Unknown export type.")
     media, fn = EXPORTS[kind]
-    base = re.sub(r"\.[^.]+$", "", s.filename) or "dataset"
-    return Response(fn(s), media_type=media, headers={"Content-Disposition": f'attachment; filename="edagent_{base}_{kind}"'})
+    return _download(s, fn(s), media, kind)
 
 
 @app.exception_handler(HTTPException)

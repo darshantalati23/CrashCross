@@ -501,7 +501,7 @@ def _heatmap(c: _Chart):
                         "hovertemplate": "%{y} × %{x}<br>r = %{z:.3f}<br>n = %{customdata:,}<extra></extra>"}],
               "layout": _layout(f"{result['method'].title()} correlation", "", "", yaxis={"autorange": "reversed"})}
     rows = [{"row": a, **{b: result["matrix"][i][j] for j, b in enumerate(columns)}} for i, a in enumerate(columns)]
-    c.notes.append("Pairwise-complete observations; hover shows the n behind each coefficient. Correlation is not causation.")
+    c.notes.append("Each coefficient uses the rows that have both values. Correlation is not causation.")
     return figure, rows, ["row"] + columns, len(c.df)
 
 

@@ -64,6 +64,13 @@ class _Frame:
         return [(str(level), part["v"].to_numpy()) for level, part in pairs.groupby("g", observed=True) if len(part) >= 5]
 
 
+def unusual_values(x: pd.Series) -> pd.Series | None:
+    """Values far from the median by the robust z-score, or None when the spread (MAD) is zero."""
+    median = x.median()
+    mad = float((x - median).abs().median())
+    return x[(0.6745 * (x - median) / mad).abs() > 3.5] if mad else None
+
+
 # ---- findings -------------------------------------------------------------------------------------
 def _quality(frame: _Frame, ov: dict) -> list[dict]:
     rows, found = ov["rows"], []
@@ -118,17 +125,15 @@ def _distributions(frame: _Frame) -> list[dict]:
         if len(x) < 10:
             continue
         median, q1, q3 = x.median(), x.quantile(.25), x.quantile(.75)
-        mad = float((x - median).abs().median())
         population = f"{len(x):,} non-missing values"
         spread = f"median {median:,.4g}, middle half {q1:,.4g} to {q3:,.4g}"
-        if mad:
-            unusual = x[(0.6745 * (x - median) / mad).abs() > 3.5]
-            if len(unusual):
-                found.append(_finding("outlier", f"{name} has unusual values",
-                                      f"{len(unusual):,} values lie far from the typical range ({spread}); the most extreme is "
-                                      f"{unusual.iloc[(unusual - median).abs().argmax()]:,.4g}.", .3 + min(.25, 5 * len(unusual) / len(x)),
-                                      columns=[name], method="robust z-score above 3.5 (median and MAD)", population=population,
-                                      chart={"chart_type": "box", "y": name}, caveats=["Unusual is not the same as wrong."]))
+        unusual = unusual_values(x)
+        if unusual is not None and len(unusual):
+            found.append(_finding("outlier", f"{name} has unusual values",
+                                  f"{len(unusual):,} values lie far from the typical range ({spread}); the most extreme is "
+                                  f"{unusual.iloc[(unusual - median).abs().argmax()]:,.4g}.", .3 + min(.25, 5 * len(unusual) / len(x)),
+                                  columns=[name], method="robust z-score above 3.5 (median and MAD)", population=population,
+                                  chart={"chart_type": "box", "y": name}, caveats=["Unusual is not the same as wrong."]))
         skew = x.skew()
         if abs(skew) > 1:
             found.append(_finding("distribution", f"{name} is strongly skewed",
@@ -181,6 +186,14 @@ def _group_differences(frame: _Frame, deadline: float) -> list[tuple[dict, float
             if frame.related(group, measure):
                 continue
             parts = frame.split(group, measure)
+            levels = {values[0] for _, values in parts}
+            if len(levels) > 1 and not any(np.ptp(values) for _, values in parts):  # e.g. a price list: nothing to test
+                found.append((_finding("quality", f"{measure} is fixed within each {group}",
+                                       f"Each {group} has a single {measure} value, so one column determines the other.", .22,
+                                       columns=[group, measure], method="range within each group",
+                                       population=f"{sum(len(v) for _, v in parts):,} rows in groups of at least 5",
+                                       caveats=["This is a property of how the data are built, not a discovered effect."]), None))
+                continue
             test = kruskal([values for _, values in parts]) if len(parts) >= 2 else None
             if not test or not (test["epsilon_squared"] >= .06 or abs(test.get("rank_biserial", 0)) >= .3):
                 continue
