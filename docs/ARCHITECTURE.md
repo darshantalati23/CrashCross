@@ -10,7 +10,7 @@
             └─────────────────────────────────────────────────────────┼──────────────────────┘
                                                                       ▼
                                      FastAPI (Render web service, api/) — in-memory sessions
-                                       └── optional HTTPS call to Anthropic / Gemini / xAI Grok (chat)
+                                       └── optional HTTPS call to Groq (default) / Anthropic / Gemini / xAI (chat)
 ```
 
 ## Decisions
@@ -26,9 +26,11 @@
 | Backend | FastAPI, only for EDAgent | Uploads, aggregation, AI calls and exports need server code; research does not |
 | Storage | **None** (no DB, no accounts, no durable uploads) | Not required by any implemented feature; avoids personal-data retention and free-tier DB expiry |
 | Sessions | In-memory upload and result budgets, 60-minute idle TTL and LRU eviction | Passive status reads preserve the idle timer. Restarts clear all sessions |
-| AI | Anthropic SDK, Gemini, Groq and xAI behind `api/app/providers.py` | Optional planning with the user's consent. Server keys stay in the API process |
+| AI | Groq by default (free tier); Anthropic, Gemini and xAI behind `api/app/providers.py` | Optional planning with the user's consent. Server keys stay in the API process |
 | Query execution | Stable analytical roles, bounded operations and full-table entity resolution | Descriptive findings come directly from typed evidence, including missingness, ties and reference denominators |
-| Local analyses | Rows and the supported chat questions use the same deterministic functions | Entity lookups, summaries, charts and other recognized prompts remain usable without a provider |
+| Local analyses | Rows, charts, chat questions, automatic analysis and reports use the same deterministic functions | They work without a provider and spend no quota |
+| Statistics and reports | A few tests in NumPy; reports as self-contained HTML with server-drawn SVG, printed to PDF by the browser | No SciPy, headless browser or paid PDF service on a 512 MB instance |
+| Saved work | Optional IndexedDB copy of the file and result descriptions; the server recomputes on resume | Survives free-tier restarts without a database or stored results |
 
 ## Frontend structure
 
@@ -42,11 +44,17 @@
 ## Backend structure (`api/app`)
 
 `main.py` routes and error shape (`{"error": {"code", "message"}}`) · `ingest.py` parsing + limits ·
-`profile.py` analytical roles and quality checks · `entities.py` local search · `statistics.py` shared
-aggregation conventions · `charts.py` chart evidence · `operations.py` validated calculations and cohort filters ·
-`intent.py` local plans and follow-ups · `chat.py` optional provider planning and computed findings ·
-`report.py` HTML/JSON/ZIP exports · `sessions.py` retention and analytical state ·
-`config.py` env settings · `util.py` JSON cleaning, rate limiter.
+`profile.py` analytical roles and quality checks · `filters.py` and `scope.py` filtering and global filters ·
+`entities.py` name, value and column resolution · `reading.py` the slots in a question · `intent.py` local plans and
+follow-ups · `memory.py` conversation state and clarifications · `plans.py` bounded multi-step plans ·
+`operations.py` validated calculations · `statistics.py` aggregation conventions · `inference.py` tests and effect
+sizes · `eda.py` automatic findings · `bins.py` value bands · `charts.py` chart evidence · `chat.py` optional provider
+planning · `privacy.py` what a provider may see · `narrate.py` computed wording and checked AI interpretation ·
+`eda_report.py`, `report.py` and `svg.py` reports and exports · `sessions.py` retention · `config.py` env settings ·
+`util.py` JSON cleaning, bounded workers, rate limiter.
+
+A question flows `reading` → `intent` (or, with consent, `privacy` → provider → validated plan) → `plans` →
+`operations` / `charts` / `eda` → `narrate`. The model never computes or states a number that is shown as a finding.
 
 ## Data flow for a research figure
 

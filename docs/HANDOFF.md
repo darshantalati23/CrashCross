@@ -1,13 +1,20 @@
-# Handoff — EDAgent reliability, 2026-12-03
+# Handoff — EDAgent intelligence upgrade, 2026-12-04
 
 ## Current state
 
-The EDAgent reliability upgrade merged in PR #5. The identifier and spelling follow-up keeps roll numbers
-verbatim and resolves clear name typos locally, with confirmation for uncertain matches. The core path
-compares a target to a defined cohort and renders evidence-backed findings. See
-[EDAgent](EDAGENT.md) for supported operations, role overrides, the import audit and session rules.
-The synthetic Groq check verified model selection and a filtered aggregate on the local host. Configure
-production credentials separately through the Render API service and validate the deployed environment.
+The EDAgent upgrade is on `feature/edagent-intelligence-and-analysis-upgrade`, for review by pull request into `main`.
+It is not merged or deployed. It changes only EDAgent (`api/`, `web/src/edagent/`, their tests, dependencies of the
+deployment settings and these documents); research pages, data and notebooks are untouched. See [EDAgent](EDAGENT.md)
+for behaviour and limits and [VALIDATION](VALIDATION.md) for what was measured.
+
+Next steps:
+
+1. Review and merge the pull request.
+2. Deploy the API first, then the web app, following “After merging the EDAgent upgrade” in
+   [DEPLOYMENT](DEPLOYMENT.md). Set `GROQ_API_KEY` only in the Render dashboard.
+3. Measure upload time and memory on the Render free instance; local figures are from Windows.
+4. Treat local chat accuracy on unfamiliar wording as unproven: first runs of two independent question sets scored
+   about 72–73%. Write a new unseen set before claiming more, and keep AI planning available for the rest.
 
 CrashCross uses the final 68-page report for the Overview, six chapters, Appendices A–H, 25 figure
 captions and 46 tables. All 25 analytical figures have interactive Plotly renderings. The fixed-grid
@@ -25,10 +32,8 @@ The Overview hero includes a desktop-only (`>= 1280px`, fine-pointer, reduced-mo
 cartographic SVG (`HeroArt.tsx`) combining topographic contours, road corridors with moving nodes, and
 intersection ripples in the CrashCross palette.
 
-EDAgent keeps its existing routes and adds an optional role override endpoint. The benchmark and
-integration tests use synthetic datasets. The private source workbook was checked locally and kept offline.
-The Windows notebook checksum mismatch predates the upgrade. The two notebook paths resolve to the same
-Git blob. No research files were rebuilt.
+EDAgent’s benchmark and tests use synthetic datasets. The Windows notebook checksum mismatch predates the upgrade;
+the two notebook paths resolve to the same Git blob. No research files were rebuilt.
 
 ## Release status
 
