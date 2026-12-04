@@ -1,63 +1,200 @@
 # EDAgent
 
-EDAgent profiles and analyses one uploaded dataset at a time. The backend runs approved pandas operations on the upload. The workspace offers Overview, Quality, Rows, Visualise, Chat and Export. **Try sample dataset** loads five synthetic assessments. In Chat, try “Compare Maya Rao with her classmates” and then “Show this graphically”.
+EDAgent profiles and analyses one uploaded dataset at a time. Every number comes from approved pandas operations on the
+server. The workspace has Overview, Quality, Rows, Visualise, Chat and Reports. **Try sample dataset** loads five
+synthetic assessments; in Chat, try “Compare Maya Rao with her classmates” and then “Show this graphically”.
+
+Everything except AI planning and AI interpretation works without any AI key.
 
 ## Import and analytical roles
 
-CSV, TSV, delimited TXT, JSON, JSON Lines and XLSX uploads use the limits in `.env.example`. Excel opens the first sheet by default. An explicitly named sheet must exist. Excel formulas are read as cached values, and the import audit inspects a limited set of formula patterns. It never calculates formulas or follows spreadsheet links.
+CSV, TSV, delimited TXT, JSON, JSON Lines and XLSX uploads use the limits in `.env.example`. Excel opens the first sheet
+unless another is named. Formulas are read as cached values; the import audit inspects a limited set of formula patterns
+and never calculates formulas or follows links. Empty delimited cells and JSON nulls are missing; a literal `NA` stays
+text. Large integer identifiers and codes with leading zeros stay text. Rows keeps imported values and flagged structural
+rows (repeated headers, formula-backed summary rows); analysis excludes them unless asked.
 
-Overview shows parsed and imported counts, column renames, conversions, leading-zero and large-integer preservation, ambiguous dates and the missing-value policy. Empty delimited cells and JSON nulls are missing. A literal value such as `NA` stays text. Ambiguous month/day strings remain text. Numeric-looking text is converted when the column parses consistently. Large integer identifiers and codes with leading zeros stay text so JSON and the browser retain their digits. Excel can already have rounded a number in the source file, so store long identifiers as text before uploading an Excel file.
+Storage type and **analytical role** are separate. Roles are numeric, categorical, entity, identifier, text, datetime and
+boolean, each shown with the reason it was chosen. An identifier needs more evidence than distinct values: an
+identifier-like name (`Roll No`, `Order ID`, `zip`), or an ordered run of integers in the first or a row-number column.
+Unique, consecutive test scores or prices therefore stay measurements. Any role can be corrected in Overview.
 
-Rows keeps imported values and any flagged structural rows. Analysis excludes repeated headers and sparse Excel summary rows backed by cross-row aggregate formulas by default. The audit reports worksheet row numbers and exclusion reasons. Possible notes and less certain summary rows stay in analysis and surface for review. Repeated headers may indicate separate table blocks. EDAgent imports a single table per sheet and does not split arbitrary layouts automatically. A cached same-row addition is unavailable in analysis if an input is missing. The audit identifies the observed formula relation, which explains why an association between a subtotal and a total can be partly mathematical. It does not evaluate other formula types. Flagged structural rows can be included in the Visualise tab or through the analytical plan’s `include_structural` option. Including a header as data can make a quantitative operation unavailable.
+Dates written as `03/04/2026` are ambiguous and stay text until a day/month order is chosen in Overview. The uploaded
+values are never rewritten. Changing a role or date format raises the schema version, drops conversation state that used
+those columns, and marks earlier results **outdated**, each with a Recompute button.
 
-Storage type and analytical role are separate. Named identifier columns such as `Sr` and `Roll No` keep that role regardless of a subset’s size or repeated values. Overview allows compatible role overrides, such as choosing an entity label or treating an integer code as a category. Roles persist through subsets and a role change increments the schema version and resets analytical context. Previously saved results retain their original schema version.
+## Global filters
 
-## Search and analytical planning
+One set of filters (up to 10 conditions, all or any) applies to Rows, Visualise, Chat and reports. The active filters and
+the number of rows in view are shown above every tab, and each result records the filters it was computed under. Column
+roles stay as profiled on the whole file, so a filtered subset is never retyped. Filters that match no rows are refused.
+A chart may add its own filters or ignore the global ones.
 
-Rows and chat share exact equality, literal contains and prefix matching. Smart matching tries Unicode-normalized, case-folded equality first, then contiguous tokens, ordered noncontiguous tokens, initials, and reordered tokens. Identifiers use equality in Smart mode and display their original digits. A clear spelling match to a single record uses the dataset label and discloses the correction. Lower-confidence or competing matches offer up to four labels for confirmation, and duplicate observations remain separate. Fuzzy matching is limited to columns with at most 10,000 distinct labels. The complete eligible table is searched for exact and token matches.
+## Charts
 
-Recognized questions and suggestions use local plans. With AI planning enabled, the chosen provider can translate other questions into one approved operation with validated arguments. A composite comparison resolves the entity and then computes the cohort and metrics. Malformed planner output receives one format retry. Unsupported operations and comparison plans without reference evidence produce a clear failure. Every analytical finding is rendered by the server from structured fields. The model receives no computed results and supplies no analytical narration.
+Bar (grouped, stacked or percent-stacked), pie, donut, histogram, line over time, scatter with an optional trend line,
+box, violin, cumulative distribution (ECDF), correlation heatmap and missing values. The builder sets X, Y, grouping,
+aggregation, sort order, top-N, filters, title, axis labels and colour; the same specification can be created and
+changed in Chat.
 
-The session remembers the last successful plan and its result ID. Recognized follow-ups can change the selected metric, require complete measurements, restrict the reference to a top quartile, switch the entity or draw the comparison. A top-quartile follow-up uses the selected metric or an unambiguous total. Entity choices use a structured, single-use clarification ID. For repeated records with the same label, use a record ID or extra filters. Changing the upload or starting a new analysis resets the working context. Free-form follow-ups cover only the supported planner inputs, with local state taking priority for recognized refinements.
+**Bins are explicit.** `bin_width: 10` (“intervals of 10”) gives bands ten units wide; `bins: 10` gives ten equal bands;
+`bin_edges` (“0-40, 40-60, 60-100”) gives exactly those bands. A band includes its lower edge and excludes its upper one,
+except the last, which includes both. Values that are missing or outside the bands are counted and reported. Histograms,
+banded bar and pie charts, band tables and Chat share this definition (`api/app/bins.py`).
 
-| Operation | Evidence and conventions |
+Colour groups are limited to 8. Scatter plots draw a seeded sample of at most 5,000 points, and violin outlines and long
+ECDF curves are thinned to 1,000 points; each chart says so, and its statistics and table use every value. “Values plotted
+in this chart” lists exactly what is drawn, or a summary when the figure draws raw points.
+
+## Chat
+
+### Local planner and entity resolution
+
+Recognised questions become validated plans without an AI call: summaries, grouped and ranked results, counts, banded
+tables, charts, comparisons of one record with the others, correlations, associations, group differences, outliers,
+missing values, the best or worst day, week, month, quarter or year of a date column, and the automatic analysis.
+Exclusions (“except East”, “all customers but Globex”) become “not equal” filters.
+
+The planner answers only when the whole question is carried into the plan: every meaningful word accounted for, every
+named column, value, name and identifier used, and no qualifier dropped (a share such as “top 10 percent”, a period such
+as “last month”, a comparison with an average or another column). Otherwise it asks, or hands the question to AI
+planning when that is allowed. This lowers, but cannot rule out, a misread; each result shows the plan and filters it ran.
+
+Column names, category values and names are resolved in one place (`entities.py`, `reading.py`): exact, then same words
+ignoring case and accents, words in order, initials, any order, and finally spelling. A spelling correction is applied
+only when one label is clearly ahead and the difference looks like a typing slip, and the answer says so. **Anything
+containing digits, such as a roll number or order ID, is matched exactly and never corrected.** Ambiguous names offer the
+candidates; records sharing a name are told apart by identifier and by the categories in which they differ.
+
+Wording that can mean two things is handled by stated assumptions. “Top 3 customers by Revenue” totals each customer;
+“which student has the lowest Total” ranks individual rows, because student names are nearly unique.
+
+### Conversation memory and clarifications
+
+Each session keeps the last 8 exchanges and, apart from them, the analytical state: the record under discussion, the last
+comparison, table and chart, and any open question. Follow-ups change only what they name (“make it a pie chart”, “use
+intervals of 5”, “and for East?”, “what is his Attendance?”, “now only against the South section”). “How many of them…”
+keeps the conditions of the previous result, and is declined when those rows cannot be restated as filters (a top-N
+list, or “their” after grouped results). A new subject replaces the old one. `reset`, a new upload or
+a deleted session clears everything, and a role change drops state that used that column. Nothing is shared between
+sessions.
+
+A clarification can be answered by clicking an option or in words (“yes”, “the second one”, “the one in East”, “the
+male one”, or just the identifier). An
+unanswered question is repeated once; after that the first option is used and the assumption stated. Unsupported requests
+(forecasts, causes, editing data, sending files, writing code) say so at once and, where possible, offer the closest
+supported analysis.
+
+One message may hold up to 4 steps (“which region sold most, and how is it split across products”), and a later step may
+use a label found by an earlier one. Steps run in order under a 20-second budget.
+
+## AI providers
+
+Groq is the default (`DEFAULT_PROVIDER`, `GROQ_MODEL=openai/gpt-oss-120b`) and has a free tier. If the configured Groq
+model is withdrawn or rate limited, one other supported Groq model is tried and the answer says which planned it. A
+provider is only used when the visitor has switched AI planning on, and the one chosen is never swapped for another; only
+a request that names none, on a server without a Groq key, goes to the first provider that has one. Anthropic, Gemini and
+xAI remain selectable when their server keys are set. The interface shows each provider as not configured,
+configured, working, rate limited, invalid model, authentication failed, timed out or unavailable.
+
+**What is sent for planning:** the question with record names and identifiers replaced by `ENTITY_n`, column names
+(shortened and stripped of markup) and roles, the row count, and the operation and column names of the previous step. No
+filename, rows, cell values, earlier questions or results. A provider's reply is only a plan: it must name approved
+operations with valid parameters, and the server runs it. Model output is never executed as code or SQL.
+
+**AI interpretation** is a separate switch. It sends summary statistics of one result (never record listings; labels
+replaced by placeholders). The reply is shown beside the computed findings and is withheld if it quotes a number that is
+not in the evidence or claims causes, predictions or significance.
+
+Keys live in backend environment variables; `api/.env` is ignored by Git. Bring-your-own-key is off by default; when
+enabled, a key must name its provider, is used for one request and is never stored or logged. When AI fails, local
+analyses, charts and reports keep working.
+
+## Automatic analysis
+
+`api/app/eda.py` produces ranked findings, each with its columns, method, population, table, chart and caveats. It powers
+“key insights” in Chat, suggested questions and reports. It checks missing values, constant and derived columns, exact
+duplicates and inconsistent spellings; skew, dominant categories and unusual values (robust z-score from median and MAD);
+Pearson and Spearman correlation; group differences (Mann-Whitney or Kruskal-Wallis with ε²); category associations
+(chi-square with bias-corrected Cramér's V); and monotonic trends over time.
+
+A tested relationship is reported only when its effect is material and, where a p-value exists, it survives
+Benjamini-Hochberg adjustment across the tests run. Chi-square p-values are withheld when expected counts are too small.
+Pairs that are related by construction (a total and its parts) are not ranked as discoveries. An optional objective
+moves findings about the columns it names to the top. Bounds: 25 numeric and 12 grouping columns (12 levels at most),
+a fixed random sample of 50,000 rows for tests, and a 12-second budget; any bound reached is listed in the limitations.
+p-values use large-sample approximations implemented in NumPy and checked against SciPy reference values.
+
+## Reports and exports
+
+**Generate EDA report** runs the automatic analysis itself, with no earlier questions and no AI. Quick or detailed, with
+an optional objective. Sections: executive summary, overview, data quality, distributions, relationships, group
+comparisons, trends, outliers, statistical findings, key insights, limitations, conclusions and reproducibility. The HTML
+is self-contained (static SVG charts, no scripts, works offline) and **Print or save as PDF** uses the browser's print
+styles, so no PDF service is involved. It states filters, populations and methods. The same report is served from memory
+until the filters or column settings change.
+
+**Export session** is a record of what was done: overview, quality checks, saved charts and chat answers, as HTML
+(static charts, interactive when online), JSON, or ZIP with every result table as CSV. CSV cells that a spreadsheet
+would read as formulas are escaped. Reports and exports can contain uploaded values; review them before sharing.
+
+## Sessions, saved copies and privacy
+
+Uploads and results live only in server memory. A session is deleted after 60 minutes without activity, on **Delete
+session**, on memory-pressure eviction, or when the server restarts. While a session is open, the chat draft, messages,
+pending question, AI settings and report survive switching tabs.
+
+Nothing is stored in the browser unless the visitor chooses **Save a copy on this device**. That stores the uploaded file,
+column settings, global filters and the descriptions of up to 30 saved results (at most 5 copies) in IndexedDB. API keys,
+AI-written text, results and conversation context are not stored. **Resume** uploads the file again and
+`POST /api/sessions/{sid}/restore` recomputes every result; items that cannot be rebuilt are listed. Copies can be
+deleted from the upload page or Reports. Anyone using the same browser profile can open them.
+
+## Limits on the free tier
+
+Defaults: 10 MB, 200,000 rows and 300 columns per upload; 8 sessions within a 240 MB data budget; 100 saved results,
+2 MB each and 8 MB encoded per session. One upload is parsed at a time, analyses run on 2 worker threads with at most 24
+queued (then `429 server_busy`), request bodies over twice the upload limit are refused before being received, and
+uploads, chat, provider calls and reports are rate limited. Production must use one API process. A file such as the
+research extract (248,810 × 191) exceeds these limits and is not supported. Measured times and memory are in
+[VALIDATION.md](VALIDATION.md).
+
+## API
+
+All routes are under `/api` and return errors as `{"error": {"code", "message"}}`.
+
+| Route | Purpose |
 | --- | --- |
-| Overview, describe, missingness, value counts | Row and valid-value counts, coverage, descriptive statistics and null categories kept distinct from the literal label `(missing)`. |
-| Aggregate and group aggregate | Up to 12 metrics and three group dimensions. Row count, non-null count, missing count and distinct valid count are separate. Sums over all-missing values are unavailable. Quantiles use linear interpolation. Percentage contribution uses the complete, nonnegative additive group total before display limits. |
-| Compare entity | Target values, per-metric cohort size and exclusions, sample standard deviation, quartiles, differences, z-scores, higher/equal/lower counts, rank and percentile. The cohort includes rows with a nonblank entity that meet the selected filters. The target contributes by default if eligible. `include_target: false` excludes it and leaves rank unavailable. Target disambiguation filters never filter peers. Higher values rank first and ties share rank `1 + above`. The percentile is `100 × (below + equal/2) / valid reference n`. Relative difference is shown only when the mean is positive. Zero variance makes z-scores unavailable. |
-| Ranking and outliers | Top/bottom competition ranks preserve ties, with at most 100 output records. Tukey 1.5×IQR fences flag unusual values. A zero IQR makes both fences equal and values outside can still be unusual. |
-| Correlation and cross-tab | Pearson or Spearman with pairwise n and at least three valid observations per pair. Correlation considers up to 40 quantitative columns within a 100 million row × column² budget. Heatmaps allow up to 15 columns. Cross-tabs exclude rows with a missing value in either dimension and include row and table denominators plus descriptive Cramér’s V. Associations do not establish causes. |
-| Charts and time | Histograms, aggregate bars and lines, scatter, box and heatmaps. Calendar intervals are day, week, month, quarter or year. Coloured bars are ordered using the pooled observations. Scatter uses a disclosed sample up to 5,000 points and computes the shown correlation from all eligible pairs. |
+| `GET /health` | Status, provider readiness and limits |
+| `POST /sessions`, `GET`/`DELETE /sessions/{sid}` | Upload, restore the view (does not extend the idle timer), delete |
+| `POST /sessions/{sid}/roles`, `/filters` | Column roles and date formats; global filters |
+| `GET /sessions/{sid}/rows`, `POST /rows/search` | Page through and search rows |
+| `POST /sessions/{sid}/charts`, `/chat`, `/report` | Charts, questions, EDA report |
+| `POST /sessions/{sid}/results/{rid}/recompute`, `DELETE …/results/{rid}` | Update or remove a saved result |
+| `POST /sessions/{sid}/restore` | Rebuild a saved workspace on a fresh upload |
+| `GET /sessions/{sid}/export/{report.html,results.json,bundle.zip}` | Session export |
+| `POST /models` | Check a provider's model |
 
-Counts, truly empty populations and undefined statistics remain distinguishable. Comparison samples measure rows. Repeated entities contribute multiple rows unless the user filters the cohort to one observation per entity. Arbitrary multi-step transformations, general formula evaluation and inferential hypothesis testing are outside the approved operation catalogue.
-
-## Privacy, providers and retention
-
-The browser asks for consent to send questions for AI planning. The provider receives the current question, column names and roles, row count and limited prior operation metadata. It receives no filename, cell examples, previous questions, entity values from previous requests or result tables. Questions and column names can themselves contain private information. Local suggestions and named comparisons that the local router handles require no provider call.
-
-Configure Anthropic, Gemini, Groq, or xAI through backend environment variables. `api/.env` is ignored by Git and the local Uvicorn command in README loads it. Provider settings show the difference between a configured key and a checked model. Explicit model checks skip discovery. Server-managed validation results are cached for five minutes, and Auto reuses a verified model. BYOK is off by default. A BYOK key is used for one request and is neither logged nor cached. Explicit provider choice is respected when a provider fails. Model validation, provider timeouts and rate limits surface in the workspace while local analyses remain available.
-
-The API applies upload limits, per-IP and per-session request limits for chat, a per-process AI workflow budget, three concurrent provider workflows, two concurrent analysis workers, and bounded provider deadlines. Disconnecting cancels pending provider work once detected. A pandas operation already in a worker thread may finish, and a detected disconnect skips saving the result. Production uses one API process and keeps uploads and results in memory. The default idle timeout is 60 minutes. Passive restoration and polling preserve the idle timer. Deletion, process restart and least-recently-used eviction can clear sessions. Result retention includes a count limit, 2 MB per result and 8 MB of encoded results per session. The shared budget accounts for DataFrames and encoded result size. Python object overhead and temporary calculation buffers make actual process memory higher.
-
-## API and exports
-
-Existing routes remain under `/api`. `POST /api/sessions/{sid}/rows/search` accepts `match: "smart"`. `POST /api/sessions/{sid}/roles` replaces the override map. `POST /api/sessions/{sid}/chat` accepts `allow_ai`, `reset`, and a paired `clarification_id` / zero-based `choice`. For compatibility, callers that omit `allow_ai` allow planning. The web app sends an explicit value. Passive `GET /api/sessions/{sid}` returns retained results without touching last activity. The browser keeps a transient failure distinct from a confirmed expiry or deletion.
-
-HTML, JSON and ZIP exports include computed findings, available tables, chart data, import audit and computation details. Saved chat results include their validated parameters, cohort conventions, evidence and schema version. JSON omits overview cell examples. Explicit row lookups and labelled plots can contain uploaded values. Review those results before sharing an export. The ZIP contains escaped CSV tables with spreadsheet formula protection. Tables and findings render offline in the HTML report. Interactive Plotly charts require the CDN. HTML displays up to 50 rows per table and links that limitation to the full table in the ZIP/JSON.
-
-## Local checks
-
-Run from the repository root.
+## Testing
 
 ```powershell
 api/.venv/Scripts/python -m pytest api/tests -q
-node --test web/scripts/test-api-timeout.mjs
-npm.cmd --prefix web run build
-python scripts/verify_site_data.py
 ```
-
-`api/tests/test_intent_benchmark.py` evaluates 120 local question and schema combinations against independently specified expected operations and values. The benchmark covers deterministic routing, while mocked provider checks exercise the provider boundary. The opt-in live smoke uses a synthetic filtered sum and prints the selected model, actual result, elapsed time and provider-call statuses.
 
 ```powershell
-api/.venv/Scripts/python api/tests/live_groq_smoke.py
+api/.venv/Scripts/python api/tests/benchmark.py -v
 ```
+
+```powershell
+node --test web/scripts/test-api-timeout.mjs
+```
+
+```powershell
+npm.cmd --prefix web run build
+```
+
+`api/tests/datasets.py` builds synthetic students, sales, sensors and flowers tables; expected answers are computed with
+pandas, independently of the application. `benchmark.py` is the development question set. `holdout.py` and `holdout2.py`
+were written without reading the application; `measure_memory.py` times a session on files near the limits. Two opt-in
+scripts call Groq with synthetic data using the key in `api/.env`: `live_groq_smoke.py` and `live_groq_benchmark.py`
+(compares models). Results are recorded in [VALIDATION.md](VALIDATION.md).

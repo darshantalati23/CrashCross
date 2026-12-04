@@ -1,5 +1,104 @@
 # Validation record
 
+## EDAgent intelligence upgrade: results (2026-12-04)
+
+Final code on `feature/edagent-intelligence-and-analysis-upgrade`. Windows 11, Python 3.13.7, Node 22.16.0. All
+datasets are synthetic. Nothing was deployed.
+
+### Automated checks
+
+- API tests: 438 passed (208 before the upgrade), with one existing Starlette/AnyIO deprecation warning.
+- Frontend tests (`node --test scripts/test-api-timeout.mjs`): 10 of 10. Three failed after the interface gained new
+  modules; the test loader was updated, and one expectation changed because the server now writes suggestions.
+- Production web build and type check: succeeded.
+- `scripts/verify_site_data.py`: 749 passed, 1 failed (the existing notebook line-ending mismatch).
+
+### Chat understanding without AI
+
+| Question set | Written by | First run | After fixing against it |
+| --- | --- | --- | --- |
+| `benchmark.py`, 124 cases | the author of the upgrade | 38 / 124 on the old code (30.6%) | 124 / 124 |
+| `holdout.py`, 75 cases | an independent agent that did not read the application | 55 / 75 (73.3%) | 75 / 75 |
+| `holdout2.py`, 64 cases | a second independent agent, after those fixes | 46 / 64 (71.9%) | 62 / 64 |
+
+One wrong expected value in the first holdout was corrected (54 / 75 before the correction). First runs by category:
+
+| Category | Holdout 1 | Holdout 2 |
+| --- | --- | --- |
+| Simple numbers | 11 / 15 | 5 / 7 |
+| Entity spelling and identity | 9 / 10 | 7 / 10 |
+| Column spelling | 6 / 8 | 6 / 7 |
+| Multi-turn context | 10 / 12 | 5 / 8 |
+| Clarification replies | 6 / 7 | 4 / 7 |
+| Complex intentions | 3 / 10 | 7 / 10 |
+| Charts | 6 / 8 | 5 / 8 |
+| Unsupported requests | 4 / 5 | 7 / 7 |
+
+Against the targets:
+
+- **Deterministic numbers and chart specifications:** every test that asserts them passes. That covers the tested
+  cases, not every phrasing.
+- **At least 95% on unambiguous spelling and context follow-ups: not met on unseen wording.** First runs were 25 / 30
+  (83%) and 18 / 25 (72%).
+- **At least 90% on complex intentions: not met on unseen wording.** First runs were 3 / 10 and 7 / 10.
+- Scores after fixing are regression results. No unseen set has been run since the last fixes.
+
+**Wrong answers.** The most serious failures were questions answered with a number for something else: one in the first
+holdout and three in the second. Further probing and browser use found more: “excluding East” returned East only,
+“last month” returned the all-time total, “above the average” returned the average, “top 10 percent” returned ten rows,
+and on the sample file “in which month was total Quiz the highest” returned two maxima. All are fixed and covered by
+tests. The planner now rejects a plan that drops part of a question, which lowers the risk without removing it; each
+answer shows the plan and filters it ran.
+
+The two remaining holdout 2 cases are deliberate or declined: “farhan aly” asks “Did you mean Farhan Ali?” (a changed
+letter is suggested, not assumed), and “Stark Industrys” is declined without AI.
+
+### Live Groq planning
+
+`live_groq_benchmark.py`, local key, free tier, synthetic data: 13 questions, 12 of which the local planner declines.
+
+| Model | Passed | Wrong answers | Mean time |
+| --- | --- | --- | --- |
+| `openai/gpt-oss-120b` | 11 / 12 | 0 | 2.1 s |
+| `qwen/qwen3.8-27b` | 10 / 12 | 0 | 2.3 s |
+| `openai/gpt-oss-20b` | 8 / 12 | 0 | 2.0 s |
+
+Every failure was a plan rejected by validation. After two planner instructions about parameter shape, and dropping
+null parameters, `openai/gpt-oss-120b` passed 12 / 12 (mean 1.6 s). The questions are the same, so this confirms the
+fix and does not estimate accuracy. It remains the default.
+
+### Time and memory
+
+`measure_memory.py`, two local runs, including the in-process test client. Baseline process memory was 145–147 MB.
+
+| File | Upload and profile | Global filter | Detailed report | Peak memory |
+| --- | --- | --- | --- | --- |
+| 200,000 × 7 (6.8 MiB) | 1.9–3.6 s (12.5 s before the import fix) | 0.9–1.7 s | 0.8–1.2 s | 238–246 MB |
+| 20,000 × 121 (6.7 MiB) | 5.1–5.4 s (22.9 s before) | 0.6–1.4 s | 1.1–1.9 s | 257 MB |
+
+Charts, chat questions and ZIP export took under 0.2 s; automatic analysis 0.3–0.8 s. Render’s free Linux instance,
+its slower CPU and concurrent users were not measured. A 248,810 × 191 file exceeds the limits and is not supported.
+
+### Browser
+
+Built-in browser pane with the local API behind the Vite proxy:
+
+- Chat draft and answers survived tab switches. `/`, `/introduction`, `/visualization` and `/resources` loaded without
+  console errors.
+- A global filter showed “22 of 30 rows” and applied to a violin chart.
+- Save a copy, delete the session and Resume restored filters and chart; deleting the copy emptied IndexedDB.
+- A broken `.xlsx` and a `.pdf` upload showed readable errors. A role override marked an old answer outdated and
+  Recompute updated it.
+- At 375 px there was no horizontal overflow on the EDAgent tabs and chat worked; tabs switched from the keyboard.
+- After an API restart the expired-session notice appeared and the sample file could be loaded and questioned.
+- A detailed report printed by headless Edge (temporary profile, network blocked) gave 11 A4 pages with charts and
+  tables intact.
+
+### Not verified
+
+Hosted Render and Vercel behaviour; live Anthropic, Gemini and xAI calls (mocked tests only); a screen reader; Safari
+and Firefox, including their print dialogs.
+
 ## EDAgent intelligence upgrade: baseline before changes (2026-12-04)
 
 Measured on `c4a1b44` (Windows 11, Python 3.13.7, Node 22.16.0) before any application change.

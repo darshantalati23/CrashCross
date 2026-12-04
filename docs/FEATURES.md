@@ -19,13 +19,17 @@ Legend: ✅ implemented and verified · ⚠️ implemented with a stated limitat
 | Feature | Status | Notes |
 | --- | --- | --- |
 | Import CSV, TSV/TXT, JSON, JSON Lines, XLSX with declared limits | ✅ | 10 MB / 200k rows / 300 columns; URL import not supported |
-| Overview and quality checks | ✅ | Structural import audit, stable analytical roles and compatible overrides |
-| Paginated row preview | ✅ | |
-| Full-upload row lookup and search | ✅ | Exact and token matching across Rows and chat, with explicit spelling suggestions and duplicate records retained |
-| Configurable charts (bar, histogram, line, scatter, box, correlation) with validation | ✅ | Server-side aggregation over all rows |
-| Computed chat answers and entity-to-cohort comparisons | ✅ | Validated operations, tie-aware ranks, percentiles, missing-data counts and session follow-ups |
-| Local chat when AI is unavailable | ✅ | Adaptive prompts and supported questions work independently of providers |
-| Server-managed or per-request provider keys | ✅ | Opt-in AI planning, cached server model checks and explicit provider selection. Groq verified locally on synthetic data |
-| Exports: HTML report, results JSON, ZIP with CSV tables | ✅ | HTML report loads Plotly from CDN for interactive charts; tables always included |
-| Loading, error, empty, rate-limit, expired-session states | ✅ | |
-| Accounts, saved/durable sessions, database | ⛔ | Not needed by implemented features (see ARCHITECTURE) |
+| Overview and quality checks | ✅ | Structural import audit, analytical roles with reasons, role and date-format overrides |
+| Rows: preview, full-upload lookup and search | ✅ | Exact and token matching; identifiers are never spelling-corrected |
+| Global filters shared by Rows, Visualise, Chat and reports | ✅ | Active filters and rows in view shown; earlier results marked outdated with Recompute |
+| Charts: bar (grouped/stacked/percent), pie, donut, histogram, line, scatter with trend line, box, violin, ECDF, heatmap, missing values | ✅ | Explicit bin width, bin count or edges; sampling and thinning disclosed |
+| Chat: local planner, conversation memory, clarifications, up to 4 steps | ⚠️ | Works without AI for recognised wording; unfamiliar wording is declined or sent to AI planning with consent (measured in VALIDATION) |
+| AI planning and interpretation (Groq by default) | ✅ | Opt-in; names masked; plans validated; interpretation withheld if it states unsupported numbers or causes. Groq tested live on synthetic data; other providers only with mocks |
+| Automatic exploratory analysis | ✅ | Ranked findings with method, population, effect size and caveats; bounded |
+| EDA report (quick/detailed, optional objective) | ✅ | Self-contained HTML with static charts; PDF through the browser's print dialog |
+| Session export: HTML, JSON, ZIP with CSV tables | ✅ | Spreadsheet formula injection escaped; interactive charts in the HTML need a connection |
+| State across tabs; optional saved copy in the browser | ✅ | IndexedDB only on request; results recomputed on resume; keys never stored |
+| Loading, error, empty, rate-limit, busy and expired-session states | ✅ | |
+| Accounts, server-side durable sessions, database | ⛔ | Not needed by implemented features (see ARCHITECTURE) |
+| Forecasting, causal inference, model training, arbitrary code or SQL | ⛔ | Declined by design, with the closest supported analysis offered |
+| Files beyond the limits (for example the 248,810 × 191 research extract) | ⛔ | Exceeds the free-tier memory budget |

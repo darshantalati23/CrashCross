@@ -4,8 +4,9 @@ Two independent parts. The website is static and works on its own. The API is ne
 If the API is asleep or missing, the EDAgent tab shows "Connecting… (can take up to a minute if it was asleep)",
 then an "unreachable / may be starting up" message with **Try again**. All research pages are unaffected.
 
-**Initial deployment is AI-free.** The Render blueprint sets no provider key, and `ALLOW_BYOK=false`.
-The chat tab therefore says "Chat is optional and not configured on this server". Nothing incurs AI cost.
+**AI is optional.** The Render blueprint names Groq as the default provider but contains no key (`GROQ_API_KEY` is a
+secret set in the dashboard), and `ALLOW_BYOK=false`. Without a key, local questions, charts, the automatic analysis and
+reports all work, and nothing is sent to any AI provider.
 
 ## Deployment source: use a personal GitHub repository
 
@@ -65,6 +66,8 @@ Environment variables:
 | `SESSION_MEMORY_BUDGET_MB` | `240` |
 | `SESSION_TTL_MINUTES` | `60` |
 | `CHAT_RATE_PER_MIN` / `PROVIDER_RATE_PER_MIN` | Defaults are 12 per IP and session, and 30 shared AI workflows per API process per minute |
+| `REPORT_RATE_PER_MIN` | Default 6 new reports per session per minute |
+| `DEFAULT_PROVIDER` / `GROQ_MODEL` | `groq` / `openai/gpt-oss-120b` (the defaults) |
 | `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / `XAI_API_KEY` / `GROQ_API_KEY` | Optional. A configured key enables AI planning with that provider and uses its quota. |
 
 Afterwards open `https://<service>.onrender.com/api/health`.
@@ -112,7 +115,21 @@ Add New → Project → Import `<you>/CrashCross`:
 the feature rather than billing. Commercial-use terms are in Vercel's Terms of Service and were not
 reviewed here.
 
-## Order of steps
+## After merging the EDAgent upgrade
+
+No new dependencies, database or paid service. The API remains compatible with the previous website, so deploy it first.
+
+1. **Render** rebuilds `api/` from `main` (auto-deploy). Under Environment, confirm `ALLOWED_ORIGINS`, and add
+   `GROQ_API_KEY` if AI planning is wanted. `DEFAULT_PROVIDER`, `GROQ_MODEL` and `REPORT_RATE_PER_MIN` have working
+   defaults. The restart clears open sessions.
+2. Open `https://<service>.onrender.com/api/health`: `status` is `ok`, `ai.default_provider` is `groq`, and Groq reads
+   `configured` (or `not_configured` without a key).
+3. **Vercel** rebuilds `web/`. `VITE_EDAGENT_API_URL` is unchanged.
+4. On the live `/edagent`: upload a small CSV; ask “key insights” and a chart follow-up; generate a report and open the
+   print dialog; save a copy, delete the session and resume it; with a key, allow AI planning and ask one unusual
+   question. Check that `/` and one research chapter look as before.
+
+## Order of steps (first deployment)
 
 1. Push to your personal repo.
 2. Deploy Render with `ALLOWED_ORIGINS` set to a placeholder, and note the service URL.
@@ -122,7 +139,7 @@ reviewed here.
    - `/`, `/visualization#figure-3-7`, `/report?page=17`, `/resources`, and a direct reload of `/appendices` (SPA routing)
    - `/data/does-not-exist.csv` returns 404
    - EDAgent: upload a small CSV, create a chart, download the HTML report
-   - The chat tab shows "not configured"
+   - Without a key, Chat reports AI planning as not configured and still answers local questions
 
 ## Alternatives
 
