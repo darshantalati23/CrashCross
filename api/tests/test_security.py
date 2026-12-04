@@ -1,11 +1,15 @@
 """Hostile uploads and requests, and what a provider or a log may see of the uploaded data."""
 
+import io
 import json
 import logging
 import time
+import zipfile
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import Workbook
 
 from app import main
 from app.config import settings
@@ -78,6 +82,45 @@ def test_unexpected_errors_are_logged_without_the_uploaded_values(monkeypatch, c
     assert reply.status_code == 500 and reply.json()["error"]["code"] == "internal"
     assert reply.headers["access-control-allow-origin"] == "http://localhost:5173"  # the page can show the message
     assert "unhandled KeyError on /api/sessions" in caplog.text and "Velora" not in caplog.text
+
+
+def test_a_workbook_that_expands_too_far_is_refused():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/sharedStrings.xml", b" " * (51 * 1024 * 1024))
+    reply = upload("expands.xlsx", buffer.getvalue())
+    assert reply.status_code == 422 and "more than 50 MB" in reply.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("total", [3, "=A2+A3"], ids=["no formulas", "with a formula"])
+def test_notes_under_a_workbook_table_are_flagged(total):
+    book = Workbook()
+    for row in [["Units", "Region"], [1, "North"], [2, "South"], [total, "East"], ["Source: finance team"]]:
+        book.active.append(row)
+    buffer = io.BytesIO()
+    book.save(buffer)
+    structure = parse_upload("notes.xlsx", buffer.getvalue()).details["structure"]
+    assert structure["rows_to_review"] == [{"row": 5, "reason": "Sparse text near the end resembles a note or footer."}]
+
+
+@pytest.mark.parametrize("target, name, error", [
+    (main, "parse_upload", MemoryError()),
+    (pd, "read_csv", pd.errors.ParserError("Error tokenizing data. C error: out of memory")),
+], ids=["raised by Python", "reported by the CSV parser"])
+def test_running_out_of_memory_gets_a_clear_answer(monkeypatch, target, name, error):
+    def exhausted(*_, **__):
+        raise error
+
+    monkeypatch.setattr(target, name, exhausted)
+    reply = TestClient(main.app).post("/api/sessions", files={"file": ("a.csv", b"a\n1\n")})
+    assert reply.status_code == 503 and reply.json()["error"]["code"] == "out_of_memory"
+
+
+def test_space_is_freed_before_a_file_is_read(monkeypatch):
+    first = upload("a.csv", b"a\n" + b"1\n" * 50_000).json()["session_id"]  # about 0.4 MB held
+    monkeypatch.setitem(settings.__dict__, "session_memory_budget_mb", 0.5)
+    assert upload("b.xlsx", b"not a zip").status_code == 422  # even a file that is then refused
+    assert client.get(f"/api/sessions/{first}").status_code == 404
 
 
 def test_the_rate_limiter_forgets_idle_keys_and_keeps_busy_ones():

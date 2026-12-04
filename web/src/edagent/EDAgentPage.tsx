@@ -69,7 +69,7 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
       return setError(`“${ext || 'no extension'}” files are not supported. Use ${L.supported_extensions.join(', ')}.`);
     }
     if (file.size > L.max_upload_mb * 1024 * 1024) {
-      return setError(`The file is ${(file.size / 1048576).toFixed(1)} MB; the limit is ${L.max_upload_mb} MB.`);
+      return setError(`The file is ${(file.size / 1048576).toFixed(1)} MB; the limit is ${L.max_upload_mb} MB. Keep only the columns and rows you need, then upload that extract.`);
     }
     setBusy(true);
     try {
@@ -133,7 +133,7 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
           <button type="button" className="btn-secondary" disabled={busy}
             onClick={() => send(new File([DEMO_CSV], 'assessment-demo.csv', { type: 'text/csv' }))}>Try sample dataset</button>
         </div>
-        {busy && <div className="mt-4 flex justify-center"><Spinner label="Parsing, profiling and checking quality…" /></div>}
+        {busy && <div className="mt-4 flex justify-center"><Spinner label="Reading and checking the file. A large one, especially Excel, can take a few minutes on the free server…" /></div>}
       </div>
 
       {error && <ErrorNote><FileWarning aria-hidden className="mr-1.5 inline h-4 w-4" />{error}</ErrorNote>}

@@ -199,7 +199,8 @@ export const api = {
     const fd = new FormData();
     fd.append('file', file);
     if (sheet) fd.append('sheet', sheet);
-    return request<SessionPayload>('/api/sessions', { method: 'POST', body: fd, timeoutMs: 120_000 });
+    // Reading a large file is slow on the free server: in simulation a workbook near the size limit took five minutes.
+    return request<SessionPayload>('/api/sessions', { method: 'POST', body: fd, timeoutMs: 360_000 });
   },
   session: (sid: string) => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}`),
   roles: (sid: string, roles: Record<string, string>, dateFormats?: Record<string, string>) =>

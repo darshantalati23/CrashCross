@@ -24,7 +24,13 @@ from openpyxl.utils.cell import column_index_from_string
 from .config import settings
 
 SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".txt", ".json", ".jsonl", ".ndjson", ".xlsx"}
-MAX_XLSX_UNCOMPRESSED = 150 * 1024 * 1024
+# A workbook is compressed text. openpyxl holds all its shared strings at once (about three times their size at the
+# peak) and reads sheets cell by cell, so the expanded size bounds both memory and time. A 1 MB file that expanded
+# to 146 MB peaked at 535 MB, more than the whole free server has.
+MAX_XLSX_UNCOMPRESSED = 50 * 1024 * 1024
+_FORMULA = re.compile(rb"<(?:\w+:)?f[ />]")  # a formula element, with or without a namespace prefix
+_NOTE_LABEL = re.compile(r"(?i)^(?:notes?|source|updated|prepared by)\b")
+_NOTE_REASON = "Sparse text near the end resembles a note or footer."
 _CROSS_ROW = re.compile(r"\b(?:AVERAGE|SUM|COUNT|COUNTA|MEDIAN|MIN|MAX|STDEV\.?S?)\s*\(\$?[A-Z]+\$?(\d+):\$?[A-Z]+\$?(\d+)\)", re.I)
 _ROW_SUM = re.compile(r"=\s*\$?([A-Z]+)\$?(\d+)\s*\+\s*\$?([A-Z]+)\$?(\d+)\s*", re.I)
 MAX_SAFE_INTEGER = 2**53 - 1
@@ -93,6 +99,8 @@ def _parse_delimited(raw: bytes, ext: str) -> Parsed:
         # Read every cell as text; _tidy() converts columns only when it is lossless (keeps leading zeros).
         df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1)
     except (pd.errors.ParserError, ValueError) as e:
+        if "out of memory" in str(e):  # pandas reports a failed allocation as a parsing error
+            raise MemoryError from None
         raise IngestError(f"Could not parse the file as delimited text: {str(e)[:200]}") from None
     names = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
     return Parsed(df, "TSV" if sep == "\t" else "CSV", {"delimiter": names.get(sep, sep), "encoding": enc})
@@ -185,18 +193,21 @@ def _parse_xlsx(raw: bytes, sheet: str | None) -> Parsed:
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             if sum(i.file_size for i in z.infolist()) > MAX_XLSX_UNCOMPRESSED:
-                raise IngestError("The workbook expands to more than 150 MB and was rejected.")
+                raise IngestError(f"The workbook expands to more than {MAX_XLSX_UNCOMPRESSED >> 20} MB and was rejected. "
+                                  "Save the sheet as a CSV file, which needs far less memory to read.")
     except zipfile.BadZipFile:
         raise IngestError("The file is not a valid .xlsx workbook.") from None
     try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            formulas = any(_FORMULA.search(z.read(name)) for name in z.namelist() if name.lower().endswith(".xml"))
         with pd.ExcelFile(io.BytesIO(raw), engine="openpyxl") as xl:
             sheets = xl.sheet_names
             if sheet is not None and sheet not in sheets:
                 raise IngestError(f'Excel sheet "{sheet}" does not exist.')
             chosen = sheet if sheet is not None else sheets[0]
             df = xl.parse(chosen, dtype=object, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1)
-        audit = _audit_excel(raw, chosen, df)
-    except IngestError:
+        audit = _audit_excel(raw, chosen, df, formulas)
+    except (IngestError, MemoryError):
         raise
     except Exception as e:  # openpyxl raises a variety of errors on malformed files
         raise IngestError(f"Could not open the workbook: {str(e)[:200]}") from None
@@ -204,8 +215,22 @@ def _parse_xlsx(raw: bytes, sheet: str | None) -> Parsed:
     return Parsed(df, "Excel (.xlsx)", {"sheet": chosen, "sheets": sheets, "structure": audit}, notes)
 
 
-def _audit_excel(raw: bytes, sheet: str, df: pd.DataFrame) -> dict:
-    """Inspect formula text only. openpyxl does not evaluate formulas."""
+def _is_note(values: list) -> bool:
+    """One or two filled cells, one of them starting like a footnote."""
+    return len(values) <= 2 and any(isinstance(value, str) and _NOTE_LABEL.match(value.strip()) for value in values)
+
+
+def _audit_excel(raw: bytes, sheet: str, df: pd.DataFrame, formulas: bool) -> dict:
+    """Inspect formula text only. openpyxl does not evaluate formulas.
+
+    Without formulas there is only the last rows to check for notes, and the table already holds them, so the
+    workbook is not read a second time (which would double the time a large one takes).
+    """
+    if not formulas:
+        review = [{"row": k + 2, "reason": _NOTE_REASON} for k in range(max(0, len(df) - 12), len(df))
+                  if _is_note([value for value in df.iloc[k] if pd.notna(value)])]
+        return {"excluded_rows": [], "rows_to_review": review, "derived_missing_cells": [],
+                "formula_without_cached_value": 0, "row_sum_formulas": []}
     workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
     summaries, review, derived_missing, relationships, formula_without_cache = [], [], [], {}, 0
     try:
@@ -223,8 +248,8 @@ def _audit_excel(raw: bytes, sheet: str, df: pd.DataFrame) -> dict:
                         item = {"row": i, "reason": "Sparse row contains a formula aggregating earlier rows."}
                         (summaries if len(populated) == 1 or summary_label else review).append(item)
                         break
-                if i >= len(df) - 10 and any(re.match(r"(?i)^(?:notes?|source|updated|prepared by)\b", label) for label in labels):
-                    review.append({"row": i, "reason": "Sparse text near the end resembles a note or footer."})
+                if i >= len(df) - 10 and _is_note(labels):
+                    review.append({"row": i, "reason": _NOTE_REASON})
             for cell in row:
                 if cell.data_type != "f" or not isinstance(cell.value, str):
                     continue

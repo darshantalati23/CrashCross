@@ -6,6 +6,7 @@ Run locally:  uvicorn app.main:app --app-dir api --port 8000
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import re
 import traceback
@@ -115,7 +116,9 @@ class SafeErrors:
             route = getattr(scope.get("route"), "path", "unmatched route")  # the template: a real path holds the session token
             log.error("unhandled %s on %s\n%s", type(exc).__name__, route, "".join(traceback.format_tb(exc.__traceback__)))
             if not started:
-                await _error_response(500, "internal", "Unexpected server error while processing the request.")(scope, receive, send)
+                reply = ((503, "out_of_memory", "The server ran short of memory for this request. Try again shortly, or use a smaller file.")
+                         if isinstance(exc, MemoryError) else (500, "internal", "Unexpected server error while processing the request."))
+                await _error_response(*reply)(scope, receive, send)
 
 
 app = FastAPI(title="EDAgent API", version="1.0.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
@@ -199,6 +202,9 @@ async def create_session(request: Request, file: UploadFile = File(...), sheet: 
     name = re.sub(r"[^\w.\- ()]", "_", (file.filename or "upload"))[:120]
     try:
         async with _parse_lock:
+            # Reading a file needs far more memory for a while than the dataset it leaves, so space is freed first.
+            store.trim(settings.session_memory_budget_mb / 2)
+            gc.collect()  # buffers left by earlier files sit in reference cycles until a collection
             raw = await file.read(settings.max_upload_bytes + 1)  # inside the lock: waiting uploads stay on disk
             parsed = await calculate(parse_upload, name, raw, sheet)
             view = await calculate(analysis_view, parsed.df)
