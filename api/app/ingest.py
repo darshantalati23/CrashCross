@@ -84,24 +84,40 @@ def _delimiter(text: str) -> str:
     return best
 
 
+def _header_width(text: str, sep: str) -> int | None:
+    """Refuse a header too wide to name, and rows holding more values than it names. Left to itself, pandas reads the
+    surplus as row labels, which silently moves every value into the wrong column. Returns the number of columns, or
+    None when the rows could not be split here; pandas then reports what is wrong with them."""
+    try:
+        rows = (row for row in csv.reader(io.StringIO(text), delimiter=sep) if len(row) > 1 or "".join(row).strip())
+        width = len(next(rows, []))
+        if width > settings.max_columns:  # before pandas spends seconds naming the columns
+            raise IngestError(f"The file has {width:,} columns; the limit is {settings.max_columns}.")
+        for number, row in enumerate(itertools.islice(rows, settings.max_rows + 1), 1):
+            if len(row) > width and any(cell.strip() for cell in row[width:]):  # an empty surplus is harmless
+                raise IngestError(f"Data row {number:,} has more values than the header names. "
+                                  "Check the delimiter, or add a name for the extra column.")
+    except csv.Error:
+        return None
+    return width
+
+
 def _parse_delimited(raw: bytes, ext: str) -> Parsed:
     text, enc = _decode(raw)
     if not text.strip():
         raise IngestError("The file is empty.")
     sep = "\t" if ext == ".tsv" else _delimiter(text)
-    try:  # refuse a very wide header before pandas spends seconds naming its columns
-        width = len(next(csv.reader(io.StringIO(text), delimiter=sep), []))
-    except csv.Error:
-        width = 0  # pandas reports what is wrong with the file
-    if width > settings.max_columns:
-        raise IngestError(f"The file has {width:,} columns; the limit is {settings.max_columns}.")
+    width = _header_width(text, sep)
     try:
         # Read every cell as text; _tidy() converts columns only when it is lossless (keeps leading zeros).
-        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1)
+        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1,
+                         usecols=None if width is None else range(width))  # the named columns only, never surplus as labels
     except (pd.errors.ParserError, ValueError) as e:
         if "out of memory" in str(e):  # pandas reports a failed allocation as a parsing error
             raise MemoryError from None
         raise IngestError(f"Could not parse the file as delimited text: {str(e)[:200]}") from None
+    if not isinstance(df.index, pd.RangeIndex):
+        raise IngestError("Some rows have more values than the header names. Check the delimiter, or add a name for the extra column.")
     names = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
     return Parsed(df, "TSV" if sep == "\t" else "CSV", {"delimiter": names.get(sep, sep), "encoding": enc})
 

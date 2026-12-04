@@ -50,6 +50,18 @@ def test_the_delimiter_is_the_one_that_splits_consistently(text, columns, delimi
     assert list(parsed.df.columns) == columns and parsed.details["delimiter"] == delimiter
 
 
+@pytest.mark.parametrize("text", ["name,score\nAnn,90,\nBo,80,\n", "name,score\nAnn,90\nBo,80, \n", "\nname,score\nAnn,90,,\nBo,80\n"],
+                         ids=["every row", "one row", "after a blank line"])
+def test_trailing_delimiters_do_not_move_values_into_other_columns(text):
+    assert parse_upload("t.csv", text.encode()).df.to_dict("records") == [{"name": "Ann", "score": 90}, {"name": "Bo", "score": 80}]
+
+
+@pytest.mark.parametrize("text, row", [("a,b\n1,2,3,4\n5,6,7,8\n", 1), ("a,b\n1,2\n3,4,5\n", 2)], ids=["every row", "a later row"])
+def test_rows_with_more_values_than_the_header_are_refused(text, row):
+    reply = upload("t.csv", text.encode())
+    assert reply.status_code == 422 and f"Data row {row} has more values" in reply.json()["error"]["message"]
+
+
 def test_very_long_column_names_are_shortened():
     parsed = parse_upload("t.csv", ("x" * 5000 + ",b\n1,2\n").encode())
     assert len(parsed.df.columns[0]) == MAX_COLUMN_NAME
