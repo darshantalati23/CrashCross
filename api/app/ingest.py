@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import json
 import re
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -26,6 +28,7 @@ MAX_XLSX_UNCOMPRESSED = 150 * 1024 * 1024
 _CROSS_ROW = re.compile(r"\b(?:AVERAGE|SUM|COUNT|COUNTA|MEDIAN|MIN|MAX|STDEV\.?S?)\s*\(\$?[A-Z]+\$?(\d+):\$?[A-Z]+\$?(\d+)\)", re.I)
 _ROW_SUM = re.compile(r"=\s*\$?([A-Z]+)\$?(\d+)\s*\+\s*\$?([A-Z]+)\$?(\d+)\s*", re.I)
 MAX_SAFE_INTEGER = 2**53 - 1
+MAX_COLUMN_NAME = 200
 
 
 class IngestError(ValueError):
@@ -55,18 +58,37 @@ def _decode(raw: bytes) -> tuple[str, str]:
     return raw.decode("cp1252", errors="replace"), "cp1252 (fallback)"
 
 
+def _delimiter(text: str) -> str:
+    """The delimiter that splits the first lines most consistently, preferring one that also splits the header.
+
+    csv.Sniffer is not used: its patterns backtrack badly on unbalanced quotes, and a file of under
+    100 KB could hold the parser for more than a minute.
+    """
+    sample = text[:65536]
+    best, score = ",", (False, 0.0, 0)
+    for sep in ",;\t|":
+        try:
+            widths = [len(row) for row in itertools.islice(csv.reader(io.StringIO(sample), delimiter=sep), 200) if row]
+        except csv.Error:  # for example an unterminated quote that swallows the whole sample
+            continue
+        if widths:
+            usual, count = Counter(widths).most_common(1)[0]
+            if usual > 1 and (found := (widths[0] == usual, count / len(widths), usual)) > score:
+                best, score = sep, found
+    return best
+
+
 def _parse_delimited(raw: bytes, ext: str) -> Parsed:
     text, enc = _decode(raw)
     if not text.strip():
         raise IngestError("The file is empty.")
-    sample = text[:65536]
-    if ext == ".tsv":
-        sep = "\t"
-    else:
-        try:
-            sep = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
-        except csv.Error:
-            sep = ","
+    sep = "\t" if ext == ".tsv" else _delimiter(text)
+    try:  # refuse a very wide header before pandas spends seconds naming its columns
+        width = len(next(csv.reader(io.StringIO(text), delimiter=sep), []))
+    except csv.Error:
+        width = 0  # pandas reports what is wrong with the file
+    if width > settings.max_columns:
+        raise IngestError(f"The file has {width:,} columns; the limit is {settings.max_columns}.")
     try:
         # Read every cell as text; _tidy() converts columns only when it is lossless (keeps leading zeros).
         df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1)
@@ -123,12 +145,21 @@ def _records_from_json(obj) -> tuple[pd.DataFrame, str]:
     )
 
 
+def _load_json(text: str, where: str = ""):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        place = where or f" (line {e.lineno}, column {e.colno})"
+        raise IngestError(f"Invalid JSON: {e.msg}{place}.") from None
+    except RecursionError:
+        raise IngestError(f"Invalid JSON{where}: it is nested too deeply to read.") from None
+    except ValueError:  # Python refuses to convert integers of several thousand digits
+        raise IngestError(f"Invalid JSON{where}: it holds a number too long to read.") from None
+
+
 def _parse_json(raw: bytes) -> Parsed:
     text, _ = _decode(raw)
-    try:
-        obj = json.loads(text)
-    except json.JSONDecodeError as e:
-        raise IngestError(f"Invalid JSON: {e.msg} (line {e.lineno}, column {e.colno}).") from None
+    obj = _load_json(text)
     df, layout = _records_from_json(obj)
     return Parsed(df, "JSON", {"layout": layout})
 
@@ -139,10 +170,7 @@ def _parse_jsonl(raw: bytes) -> Parsed:
     for i, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
-        try:
-            r = json.loads(line)
-        except json.JSONDecodeError as e:
-            raise IngestError(f"Invalid JSON on line {i}: {e.msg}.") from None
+        r = _load_json(line, f" on line {i}")
         if not isinstance(r, dict):
             raise IngestError(f"Line {i} is not a JSON object.")
         rows.append(r)
@@ -226,7 +254,7 @@ def _tidy(p: Parsed) -> Parsed:
     seen: set[str] = set()
     cols = []
     for i, c in enumerate(df.columns):
-        name = str(c).strip() if c is not None and str(c).strip() and not str(c).startswith("Unnamed:") else f"column_{i + 1}"
+        name = str(c).strip()[:MAX_COLUMN_NAME] if c is not None and str(c).strip() and not str(c).startswith("Unnamed:") else f"column_{i + 1}"
         base, suffix = name, 1
         while name in seen:
             name = f"{base}_{suffix}"

@@ -65,7 +65,7 @@ _NUMBER = re.compile(r"-?\d+(?:\.\d+)?%?")
 _GENDER = (("m", "male"), ("male", "male"), ("f", "female"), ("female", "female"))
 _SYNONYMS = {"male": "male", "males": "male", "men": "male", "boys": "male", "boy": "male",
              "female": "female", "females": "female", "women": "female", "girls": "female", "girl": "female"}
-_PERSON = re.compile(r"(?<![a-z])(name|student|employee|patient|person|member|author|player)s?(?![a-z])", re.I)
+PERSON = re.compile(r"(?<![a-z])(name|student|employee|patient|person|member|author|player)s?(?![a-z])", re.I)
 # Short words that change a question's logic. They only name a column or value when written out in full or beside it.
 _LOGIC = {"no", "not", "yes"}
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
@@ -109,8 +109,9 @@ class Schema:
         self.identifiers = list(kinds.get("identifier", []))
         self.categories = [c["name"] for c in info if c["kind"] in ("categorical", "boolean") and c.get("unique", 0) <= 50]
         self.names = [c["name"] for c in info if c["kind"] in ("categorical", "text")
-                      and (c.get("role") == "entity" or _PERSON.search(c["name"]) or c.get("unique", 0) > 50)]
+                      and (c.get("role") == "entity" or PERSON.search(c["name"]) or c.get("unique", 0) > 50)]
         self._values: dict | None = None
+        self.found: dict = {}  # name searches already done; see Reading.find_name
 
     @property
     def values(self) -> dict[str, list[tuple[str, object]]]:
@@ -118,7 +119,7 @@ class Schema:
         if self._values is None:
             self._values = {}
             for column in self.categories:
-                if column in self.names and _PERSON.search(column):
+                if column in self.names and PERSON.search(column):
                     continue
                 distinct = self.df[column].dropna().unique()[:60]
                 folded = [" ".join(tokens(str(v))) for v in distinct]
@@ -305,9 +306,16 @@ class Reading:
             return
 
     def find_name(self, phrase: str, columns: list[str] | None = None) -> dict | None:
+        """The best record name for a phrase. Remembered: one question tries the same phrase many times."""
+        wanted = tuple((columns or self.schema.names)[:4])
+        if (phrase, wanted) not in self.schema.found:
+            self.schema.found[phrase, wanted] = self._match_name(phrase, wanted)
+        return self.schema.found[phrase, wanted]
+
+    def _match_name(self, phrase: str, columns: tuple[str, ...]) -> dict | None:
         order = {"matched": 0, "ambiguous": 1, "suggestions": 2}
         best = None
-        for column in (columns or self.schema.names)[:4]:
+        for column in columns:
             if column not in self.schema.df:
                 continue
             _, found = match_entity(self.schema.df[column], phrase, apply_at=APPLY_NAME)
@@ -360,7 +368,7 @@ class Reading:
     def _misspelled_value(self, key: str) -> list | None:
         found = []
         for column in self.schema.categories:
-            if column not in self.schema.df or (column in self.schema.names and _PERSON.search(column)):
+            if column not in self.schema.df or (column in self.schema.names and PERSON.search(column)):
                 continue
             distinct = pd.Series(self.schema.df[column].dropna().unique(), dtype=object)
             if len(distinct) > 50:

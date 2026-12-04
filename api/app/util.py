@@ -76,6 +76,9 @@ def safe_figure(node: Any, key: str = "") -> Any:
     return safe_text(node) if isinstance(node, str) and key not in ("hovertemplate", "texttemplate") else node
 
 
+MAX_RATE_KEYS = 10_000
+
+
 class RateLimiter:
     """Sliding one-minute window per key. In-memory, per process."""
 
@@ -90,10 +93,9 @@ class RateLimiter:
         if len(q) >= per_minute:
             return False
         q.append(now)
-        if len(self._hits) > 10_000:  # bound memory
-            for k in list(self._hits)[:5_000]:
-                if not self._hits[k]:
-                    del self._hits[k]
+        if len(self._hits) > MAX_RATE_KEYS:  # bound memory: forget the half that has been idle longest
+            for k in sorted(self._hits, key=lambda k: self._hits[k][-1] if self._hits[k] else 0)[: MAX_RATE_KEYS // 2]:
+                del self._hits[k]
         return True
 
 

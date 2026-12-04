@@ -160,13 +160,14 @@ export function Chat({ session, health, onResultsChange }: {
       <div className="space-y-4">
         <label className="flex items-start gap-2 text-sm text-ink">
           <input type="checkbox" className="mt-1" checked={allowAi} onChange={(e) => setAllowAi(e.target.checked)} />
-          <span>Allow AI planning. Questions that need AI and the column names and roles are shared with the selected provider.
-            Names and identifiers found in your file are replaced by placeholders first; remove other private details yourself.</span>
+          <span>Allow AI planning. Questions that need AI, your column names and their roles are shared with the selected provider.
+            Names from your file, identifiers, email addresses and long numbers that are recognised in a question are replaced by
+            placeholders first. Anything else you type is sent as written, so leave other private details out.</span>
         </label>
         <label className="flex items-start gap-2 text-sm text-ink">
           <input type="checkbox" className="mt-1" checked={interpret} disabled={!allowAi} onChange={(e) => setInterpret(e.target.checked)} />
-          <span>Also ask for an AI interpretation. This shares computed summary statistics (never row listings), with record names replaced.
-            It is withheld when a figure or comparison in it does not match the computed results; that check cannot catch every mistake.</span>
+          <span>Also ask for an AI interpretation. This shares computed figures (never row listings), including those of a record you
+            ask to compare, and category labels; record names and other private labels are replaced. It is withheld when a figure or comparison in it does not match the computed results; that check cannot catch every mistake.</span>
         </label>
         <div className="flex flex-wrap items-end gap-3">
           <div>

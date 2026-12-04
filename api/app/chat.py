@@ -21,7 +21,7 @@ from .memory import MAX_REPEATS, Memory, interpret_reply
 from .narrate import INTERPRET_SYSTEM, checked_interpretation, evidence_for_ai, explain, grounded  # noqa: F401
 from .operations import OPERATIONS, OpError, run_operation
 from .plans import MAX_STEPS, TIME_BUDGET_SECONDS, StepError, check_steps, decline, fill, plan as make_plan, step, steps_of
-from .privacy import mask_question, restore, schema_for_provider
+from .privacy import mask_question, private_columns, restore, schema_for_provider
 from .providers import (PROVIDERS, ChatProviderError, ChatUnavailable, Provider, get_provider, resolve_key,  # noqa: F401
                         resolve_model, GEMINI_DEFAULT_MODEL)
 from .reading import Schema
@@ -318,9 +318,7 @@ async def _ai_plan(question: str, df, overview: dict, memory: Memory, byok_key: 
 async def _interpretation(results: list[dict], df, overview: dict, byok_key: str | None, provider: str | None,
                           model: str | None) -> tuple[dict, str | None]:
     """An optional AI reading of the computed results. Returns (fields to add, note if there is none)."""
-    schema = Schema(df, overview)
-    text_columns = [c["name"] for c in overview["column_info"] if c["kind"] in ("text", "identifier")]
-    evidence, labels = evidence_for_ai(results, set(schema.names) | set(schema.identifiers) | set(text_columns))
+    evidence, labels = evidence_for_ai(results, await calculate(private_columns, df, overview))
     if evidence is None:
         return {}, "No AI interpretation: this result lists records or labels, which are not sent to a provider."
     try:

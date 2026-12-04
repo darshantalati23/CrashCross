@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import traceback
 from contextlib import asynccontextmanager
 from time import monotonic
 from typing import Literal
@@ -57,23 +58,70 @@ async def lifespan(app: FastAPI):
 # free instance has 512 MB. Concurrent uploads wait instead of exhausting memory.
 _parse_lock = asyncio.Semaphore(1)
 
-class BodyLimit:
-    """Refuse a body larger than any upload before it is received and spooled."""
+MAX_JSON_BYTES = 2_000_000  # chat, filter, chart and restore requests are far smaller than this
 
-    def __init__(self, app, limit: int):
-        self.app, self.limit = app, limit
+
+def _error_response(status: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+
+
+class BodyLimit:
+    """Refuse an oversized body as it arrives, whether or not it declares its length."""
+
+    def __init__(self, app):
+        self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            declared = dict(scope["headers"]).get(b"content-length", b"")
-            if declared.isdigit() and int(declared) > self.limit:
-                too_large = {"code": "too_large", "message": f"Uploads are limited to {settings.max_upload_mb} MB."}
-                return await JSONResponse({"error": too_large}, status_code=413)(scope, receive, send)
-        await self.app(scope, receive, send)
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        upload = scope["path"] == "/api/sessions"
+        limit = 2 * settings.max_upload_bytes if upload else MAX_JSON_BYTES
+        message = f"Uploads are limited to {settings.max_upload_mb} MB." if upload else "The request is larger than this API accepts."
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > limit:
+            return await _error_response(413, "too_large", message)(scope, receive, send)
+        received = 0
+
+        async def counted():
+            nonlocal received
+            part = await receive()
+            received += len(part.get("body", b""))
+            if received > limit:
+                _err(413, "too_large", message)
+            return part
+
+        await self.app(scope, counted, send)
+
+
+class SafeErrors:
+    """Answer unexpected errors here, so that their messages, which can quote uploaded values, are never logged."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def tracked(message):
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracked)
+        except Exception as exc:
+            route = getattr(scope.get("route"), "path", "unmatched route")  # the template: a real path holds the session token
+            log.error("unhandled %s on %s\n%s", type(exc).__name__, route, "".join(traceback.format_tb(exc.__traceback__)))
+            if not started:
+                await _error_response(500, "internal", "Unexpected server error while processing the request.")(scope, receive, send)
 
 
 app = FastAPI(title="EDAgent API", version="1.0.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
-app.add_middleware(BodyLimit, limit=2 * settings.max_upload_bytes)  # added first, so CORS headers still apply
+# The last one added runs first: these two sit inside CORS, so their error replies carry its headers.
+app.add_middleware(BodyLimit)
+app.add_middleware(SafeErrors)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -92,6 +140,13 @@ def _ip(request: Request) -> str:
 
 def _err(status: int, code: str, message: str):
     raise HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+def _limit_uploads(request: Request) -> None:
+    """Uploads and restores cost the most memory, so they are limited per client and in total."""
+    if not (limiter.allow("up:" + _ip(request), settings.upload_rate_per_min)
+            and limiter.allow("up:*", settings.upload_rate_total_per_min)):
+        _err(429, "rate_limited", "Too many uploads; wait a minute and try again.")
 
 
 def _session(sid: str, *, touch: bool = True):
@@ -140,8 +195,7 @@ def health():
 
 @app.post("/api/sessions")
 async def create_session(request: Request, file: UploadFile = File(...), sheet: str | None = Form(None)):
-    if not limiter.allow("up:" + _ip(request), settings.upload_rate_per_min):
-        _err(429, "rate_limited", "Too many uploads; wait a minute and try again.")
+    _limit_uploads(request)
     name = re.sub(r"[^\w.\- ()]", "_", (file.filename or "upload"))[:120]
     try:
         async with _parse_lock:
@@ -402,8 +456,7 @@ async def _rebuild(s, item: SavedResult) -> dict:
 @app.post("/api/sessions/{sid}/restore")
 async def restore(sid: str, body: RestoreIn, request: Request):
     """Rebuild a saved workspace on a fresh upload of its file. Every number is computed again."""
-    if not limiter.allow("up:" + _ip(request), settings.upload_rate_per_min):
-        _err(429, "rate_limited", "Too many uploads; wait a minute and try again.")
+    _limit_uploads(request)
     s = _session(sid)
     skipped, started = [], monotonic()
     async with s.chat_lock:
@@ -566,9 +619,3 @@ async def validation_error(_: Request, exc: RequestValidationError):
     first = exc.errors()[0] if exc.errors() else {}
     where = ".".join(str(x) for x in first.get("loc", [])[1:])
     return JSONResponse(status_code=422, content={"error": {"code": "invalid_request", "message": f"Invalid request{(' field ' + where) if where else ''}: {first.get('msg', 'validation failed')}."}})
-
-
-@app.exception_handler(Exception)
-async def unhandled(_: Request, exc: Exception):
-    log.exception("unhandled error")
-    return JSONResponse(status_code=500, content={"error": {"code": "internal", "message": "Unexpected server error while processing the request."}})

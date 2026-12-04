@@ -1,8 +1,9 @@
 """What leaves the server for an AI provider, and how placeholders come back.
 
 Column names are needed for planning, but they are untrusted text: they are shortened and stripped
-of markup before they are sent. Names and identifiers typed in a question are replaced by
-ENTITY_n placeholders and restored in the returned plan.
+of markup before they are sent. Record names, identifiers, email addresses and long numbers typed in
+a question are replaced by ENTITY_n placeholders and restored in the returned plan. This is a filter
+on what can be recognised, not a guarantee: anything else typed in a question is sent as written.
 """
 
 from __future__ import annotations
@@ -10,9 +11,51 @@ from __future__ import annotations
 import json
 import re
 
-from .reading import NOT_NAMES, Reading, Schema
+from .entities import MAX_FUZZY_LABELS, is_slip, tokens
+from .reading import NOT_NAMES, PERSON, Reading, Schema
 
 MAX_NAME = 80
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_LONG_NUMBER = re.compile(r"(?<![\w.])\+?\d(?:[ ()-]?\d){9,}(?![\w.])")  # telephone, card and account numbers
+# Columns whose values are contact details or free text, whatever type they were read as.
+_SENSITIVE = re.compile(r"(?<![a-z])(?:e-?mail|phone|mobile|contact|address|note|comment|remark|description|message|feedback|"
+                        r"diagnos[a-z]*|health|medical|password)s?(?![a-z])", re.I)
+
+
+def private_columns(df, overview: dict) -> set[str]:
+    """Columns whose values are never sent to a provider: names, identifiers, free text and contact details."""
+    schema = Schema(df, overview)
+    text = {c["name"] for c in overview["column_info"] if c["kind"] in ("text", "identifier")}
+    return text | set(schema.names) | set(schema.identifiers) | {c for c in schema.columns if _SENSITIVE.search(str(c))}
+
+
+def _name_words(reading: Reading) -> list[str]:
+    """Words of the question that occur in a person's name in the file, allowing for a typing slip."""
+    columns = [c for c in reading.schema.names if PERSON.search(c)][:4]
+    known: dict[str, set[str]] = {}  # by first letter
+    for column in columns:
+        for value in reading.schema.df[column].dropna().astype(str).unique()[:MAX_FUZZY_LABELS]:
+            for part in tokens(value):
+                if len(part) >= 3 and part.isalpha():
+                    known.setdefault(part[0], set()).add(part)
+    headings = {part for column in reading.schema.columns for part in tokens(str(column))}
+
+    def in_a_name(word) -> bool:
+        key = "".join(tokens(re.sub(r"['\u2019]s$", "", word.text)))
+        if len(key) < 3 or word.key in NOT_NAMES or key in NOT_NAMES or key in headings:
+            return False
+        near = known.get(key[0], set())
+        return key in near or len(key) >= 5 and any(is_slip(key, part) for part in near)
+
+    runs: list[list[int]] = []  # [first, last] words of each stretch, so a full name gets one placeholder
+    for i, word in enumerate(reading.words if known else []):
+        if not in_a_name(word):
+            continue
+        if runs and runs[-1][1] == i - 1 and not reading.text[reading.words[i - 1].end:word.start].strip():
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    return [re.sub(r"['\u2019]s$", "", reading.span(first, last + 1)) for first, last in runs]
 
 
 def _label(name: str) -> str:
@@ -36,7 +79,8 @@ def schema_for_provider(overview: dict) -> tuple[str, dict[str, str]]:
 def mask_question(question: str, df, overview: dict) -> tuple[str, dict[str, str]]:
     """Replace record names and identifiers found in the dataset with placeholders."""
     reading = Reading(question, Schema(df, overview))
-    private = [str(record["value"]) for record in reading.records]
+    private = [*_EMAIL.findall(reading.text), *_LONG_NUMBER.findall(reading.text), *_name_words(reading)]
+    private += [str(record["value"]) for record in reading.records]
     if reading.entity:
         private.append(reading.entity["typed"])
     for i, word in enumerate(reading.words):
