@@ -70,11 +70,11 @@ def test_ai_steps_are_run_and_names_never_leave_the_server(monkeypatch):
         {"operation": "compare_entity", "params": {"entity_column": "Student Name", "entity": "ENTITY_1", "columns": ["Total"]}},
         {"operation": "lookup_rows", "params": {"entity_column": "Student Name", "entity": "$step1.entity", "columns": ["Section"]}}]}
     fake = _fake(monkeypatch, [json.dumps(plan)])
-    reply = say(sid, "Would Vishesh Shah deserve an award given the cohort?", allow_ai=True)
+    reply = say(sid, "Would Velora Fenwick deserve an award given the cohort?", allow_ai=True)
     sent = fake.messages.calls[0]["messages"][0]["content"]
-    assert "ENTITY_1" in sent and "Vishesh" not in sent and "Shah" not in sent
-    assert reply["result"]["facts"]["entity"] == "VISHESH KUMAR SHAH"
-    assert reply["more_results"][0]["table"]["rows"][0]["Section"] == S.loc[S["Student Name"] == "VISHESH KUMAR SHAH", "Section"].iloc[0]
+    assert "ENTITY_1" in sent and "Velora" not in sent and "Fenwick" not in sent
+    assert reply["result"]["facts"]["entity"] == "VELORA KUMAR FENWICK"
+    assert reply["more_results"][0]["table"]["rows"][0]["Section"] == S.loc[S["Student Name"] == "VELORA KUMAR FENWICK", "Section"].iloc[0]
 
 
 def test_column_names_are_cleaned_before_planning_and_mapped_back(monkeypatch):
@@ -114,11 +114,11 @@ def test_the_interpreter_is_given_readable_numbers():
 def test_interpretation_needs_its_own_consent_and_sends_no_names(monkeypatch):
     sid = session("students")
     fake = _fake(monkeypatch, ["ITEM_1 had 71, above the mean."])
-    plain = say(sid, "Compare Vishesh Shah with classmates on Total", allow_ai=True)
+    plain = say(sid, "Compare Velora Fenwick with classmates on Total", allow_ai=True)
     assert "interpretation" not in plain and not fake.messages.calls
-    reply = say(sid, "Compare Vishesh Shah with classmates on Total", allow_ai=True, interpret=True)
-    assert reply["interpretation"] == "VISHESH KUMAR SHAH had 71, above the mean."
-    assert reply["explanation_source"] == "template" and "VISHESH" not in fake.messages.calls[0]["messages"][0]["content"].upper()
+    reply = say(sid, "Compare Velora Fenwick with classmates on Total", allow_ai=True, interpret=True)
+    assert reply["interpretation"] == "VELORA KUMAR FENWICK had 71, above the mean."
+    assert reply["explanation_source"] == "template" and "VELORA" not in fake.messages.calls[0]["messages"][0]["content"].upper()
 
 
 def test_record_listings_are_never_interpreted(monkeypatch):

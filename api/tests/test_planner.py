@@ -184,9 +184,9 @@ def test_an_identifier_answers_a_question_about_which_record():
 
 def test_the_cohort_of_a_comparison_can_be_changed():
     sid = session()
-    say(sid, "Compare Harsh Trivedi against the class")
+    say(sid, "Compare Harsh Thornbury against the class")
     reply = say(sid, "now only against the South section")
-    compared(reply, "Harsh Trivedi")
+    compared(reply, "Harsh Thornbury")
     assert reply["result"]["facts"]["cohort_rows"] == (S.Section == "South").sum()
 
 
