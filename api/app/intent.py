@@ -11,6 +11,7 @@ import re
 
 from .entities import is_slip
 from .memory import Memory
+from .plans import MAX_STEPS
 from .reading import AGGREGATES, FILLER, KEYWORDS, Reading, Schema
 
 # Totals of these are usually meaningful; other measurements default to the mean.
@@ -94,8 +95,8 @@ def _meta(low: str) -> dict | None:
     if re.fullmatch(r"(?:show (?:me )?(?:an? )?|give me (?:an? )?)?(?:dataset |data )?(?:overview|summary)|overview|"
                     r"(?:summari[sz]e|describe) (?:the |this )?(?:dataset|data|file|table)|how many rows and columns|what is in (?:this|the) (?:dataset|data|file)", low):
         return plan(step("overview"))
-    if low in ("missing values", "which columns have the most missing values", "show missingness", "show missing values",
-               "missingness", "which columns have missing values"):
+    if low in ("missing values", "show missingness", "show missing values", "missingness") or re.fullmatch(
+            r"which columns (?:have|contain)(?: the most)? missing (?:values|data)(?: and how many (?:\w+ )?are affected)?", low):
         return plan(step("missingness"))
     if low == "which numeric columns are most strongly correlated":
         return plan(step("correlation"))
@@ -777,6 +778,48 @@ def _unknown_value(question: str, column: str, word, df, overview: dict, memory:
     return clarify(f"{column} has no value “{word.text}”. Which one do you mean?", [v for v, _ in choices], [p for _, p in choices])
 
 
+# ---- several requests in one message --------------------------------------------------------------
+_CLAUSES = re.compile(
+    r"(?i)\s*(?:;|,?\s+and then\s|,?\s+and also\s|,\s*then\s|,?\s+and\s+(?=(?:show|give|list|find|plot|draw|chart|compare|count|check|"
+    r"how|which|what|the correlation|an? (?:histogram|bar|pie|box|scatter|line|overview)|outliers)\b))\s*")
+_BREAKDOWN = re.compile(r"(?i)how (?:is|are|does) (?:it|that|this|they|those) (?:split|broken down|distributed|divided|break down)"
+                        r"(?: down)? (?:across|by|between|among) (.+?)[ ?.!]*")
+
+
+def _breakdown(clause: str, steps: list[dict], df, overview: dict) -> dict | None:
+    """"... and how is it split across regions?": the leading group of the previous step, by another column."""
+    match = _BREAKDOWN.fullmatch(clause)
+    previous = steps[-1] if steps else None
+    if not match or not previous or previous["operation"] != "group_aggregate" or not isinstance(previous["params"]["group_by"], str):
+        return None
+    r = Reading(match[1], Schema(df, overview))
+    columns = r.column_list()
+    if len(columns) != 1 or r.leftover():
+        return None
+    p = previous["params"]
+    leader = {"column": p["group_by"], "op": "eq", "value": f"$step{len(steps)}.top"}
+    return step("group_aggregate", group_by=columns[0], target=p["target"], agg=p["agg"], filters=[*p.get("filters", []), leader])
+
+
+def _compound(clauses: list[str], df, overview: dict, memory: Memory) -> dict | None:
+    """One plan for several clauses, or nothing: answering only some of them would mislead."""
+    steps, notes, trial = [], [], memory.copy()
+    for clause in clauses:
+        if extra := _breakdown(clause, steps, df, overview):
+            planned = [extra]
+        else:
+            result = local_plan(clause, df, overview, trial)
+            if not result or result["type"] != "plan":
+                return None
+            planned = steps_of(result)
+            notes += result.get("notes", [])
+        steps += planned
+        trial.record(clause, planned, "")
+    if len(steps) > MAX_STEPS:
+        return None
+    return {**plan(*steps), **({"notes": notes} if notes else {})}
+
+
 def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None:
     low = " ".join(question.casefold().split()).strip(" ?!.")
     if direct := _meta(low) or _refuse(low):
@@ -788,6 +831,9 @@ def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None
         return limited
     if unknown := reading.unknown_value():
         return _unknown_value(reading.text, *unknown, df, overview, memory)
+    clauses = [c for c in _CLAUSES.split(reading.text) if c.strip(" ?.!")]
+    if len(clauses) > 1:
+        return _compound(clauses, df, overview, memory)
     for build in _BUILDERS:
         # Each builder gets a fresh copy of the slots, so a rejected idea leaves nothing consumed.
         trial = reading.copy()

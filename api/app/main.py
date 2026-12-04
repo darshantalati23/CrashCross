@@ -246,6 +246,7 @@ async def delete_result(sid: str, rid: str):
 class ChatIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     allow_ai: bool = True
+    interpret: bool = False  # separate consent: summary statistics go to the provider for a written reading
     clarification_id: str | None = Field(default=None, max_length=30)
     choice: int | None = Field(default=None, ge=0, le=3)
     reset: bool = False
@@ -286,7 +287,7 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
         try:
             out = await _while_connected(request, chat_mod.answer(question, s.filename, s.df, s.overview, memory, key,
                                        (x_llm_provider or "").strip() or None, (x_llm_model or "").strip() or None,
-                                       allow_ai=body.allow_ai, chosen_plan=chosen))
+                                       allow_ai=body.allow_ai, interpret=body.interpret, chosen_plan=chosen))
         except chat_mod.ChatUnavailable as e:
             _err(503, "ai_unavailable", str(e))
         except chat_mod.ChatProviderError as e:
@@ -295,7 +296,8 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
         if out["type"] != "answer":
             s.memory = memory
             return clean(record)
-        out["result"]["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
+        for result in (out["result"], *out.get("more_results", [])):
+            result["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
         saved = _save(s, record)
         s.memory = memory
         return {**saved, "retained_result_ids": [r["id"] for r in s.results]}
