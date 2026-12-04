@@ -40,12 +40,21 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
   }
 }
 
+export type ProviderStatus = 'not_configured' | 'configured' | 'working' | 'rate_limited' | 'invalid_model'
+  | 'auth_failed' | 'timeout' | 'unavailable';
+
+export interface ProviderInfo {
+  id: string; label: string; key_hint: string; server_configured: boolean;
+  status?: ProviderStatus; model?: string | null; detail?: string | null; retry_after_seconds?: number;
+}
+
 export interface Health {
   status: string;
   ai: {
     server_configured: boolean; byok_allowed: boolean; server_providers: string[];
     verified_providers?: string[];
-    providers: { id: string; label: string; key_hint: string; server_configured: boolean }[];
+    default_provider?: string; default_models?: Record<string, string>;
+    providers: ProviderInfo[];
   };
   limits: { max_upload_mb: number; max_rows: number; max_columns: number; session_ttl_minutes: number; supported_extensions: string[] };
 }
@@ -128,6 +137,7 @@ export interface ChatRecord {
   withheld_numbers?: string[];
   provider?: string;
   model?: string | null;
+  provider_notes?: string[];
 }
 
 export interface ModelCheck { provider: string; model: string; auto: boolean; models: string[]; failures: { model: string; reason: string }[] }

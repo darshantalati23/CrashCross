@@ -20,6 +20,34 @@ _verified_models: dict[tuple[str, str], tuple[float, dict]] = {}
 _provider_slots = asyncio.Semaphore(3)
 MODEL_CACHE_SECONDS = 300
 
+# What was last observed for each server-managed key, shown by /api/health. BYOK calls are never recorded.
+_health: dict[str, dict] = {}
+HEALTH_SECONDS = 900  # older observations are no longer evidence, so the state reverts to "configured"
+_ERROR_STATES = {"auth": "auth_failed", "rate_limit": "rate_limited", "model_unavailable": "invalid_model",
+                 "timeout": "timeout", "unavailable": "unavailable", "region": "unavailable",
+                 "configuration": "unavailable"}
+
+
+def _observe(provider: str, byok_key: str | None, model: str | None = None, error: ChatProviderError | None = None) -> None:
+    if byok_key or (error and error.kind not in _ERROR_STATES):  # a refusal or odd reply says nothing about readiness
+        return
+    _health[provider] = {"state": _ERROR_STATES[error.kind] if error else "working", "model": model, "at": monotonic(),
+                         "detail": error.message if error else None,
+                         "retry_at": monotonic() + error.retry_after if error and error.retry_after else None}
+
+
+def provider_state(name: str) -> dict:
+    """One of not_configured, configured, working, rate_limited, invalid_model, auth_failed, timeout, unavailable."""
+    if not settings.server_key(name):
+        return {"status": "not_configured"}
+    seen, now = _health.get(name), monotonic()
+    if not seen or now - seen["at"] > HEALTH_SECONDS or (seen["retry_at"] and now >= seen["retry_at"]):
+        return {"status": "configured"}
+    state = {"status": seen["state"], "model": seen["model"], "detail": seen["detail"]}
+    if seen["retry_at"]:
+        state["retry_after_seconds"] = round(seen["retry_at"] - now)
+    return state
+
 
 @asynccontextmanager
 async def provider_slot():
@@ -37,7 +65,12 @@ async def _model_check(p: Provider, key: str, model: str | None, byok_key: str |
     cached = _verified_models.get(cache_key) if not byok_key else None
     if cached and cached[0] > monotonic():
         return cached[1]
-    result = await resolve_model(p, key, model)
+    try:
+        result = await resolve_model(p, key, model)
+    except ChatProviderError as error:
+        _observe(p.name, byok_key, model, error)
+        raise
+    _observe(p.name, byok_key, result["model"])
     if not byok_key:
         if len(_verified_models) >= 32:
             _verified_models.pop(min(_verified_models, key=lambda k: _verified_models[k][0]))
@@ -46,41 +79,63 @@ async def _model_check(p: Provider, key: str, model: str | None, byok_key: str |
 
 
 class _Llm:
-    """One selected provider, key and model for the request."""
+    """One selected provider and key for the request. Only the model may change, and only within that provider."""
 
-    def __init__(self, provider: Provider, key: str, model: str):
+    def __init__(self, provider: Provider, key: str, model: str, byok_key: str | None = None, fallbacks: tuple = ()):
         self.provider, self.key, self.model = provider, key, model
+        self.byok_key, self.fallbacks = byok_key, list(fallbacks)
+        self.notes: list[str] = []
 
-    async def complete(self, system: str, user: str, max_tokens: int) -> str:
-        return await self.provider.complete(self.key, self.model, system, user, max_tokens)
+    async def complete(self, system: str, user: str, max_tokens: int, *, json_mode: bool = False) -> str:
+        while True:
+            try:
+                text = await self.provider.complete(self.key, self.model, system, user, max_tokens, json_mode=json_mode)
+            except ChatProviderError as error:
+                _observe(self.provider.name, self.byok_key, self.model, error)
+                if error.kind not in ("model_unavailable", "rate_limit") or not self.fallbacks:
+                    raise
+                failed, self.model = self.model, self.fallbacks.pop(0)
+                reason = "rate limited" if error.kind == "rate_limit" else "unavailable"
+                self.notes.append(f"{failed} was {reason}, so {self.model} planned this request.")
+                continue
+            _observe(self.provider.name, self.byok_key, self.model)
+            return text
 
 
 async def _llm(provider: str | None, byok_key: str | None, model: str | None) -> _Llm:
-    if not provider and not byok_key:
-        ready = ai_status()["verified_providers"]
-        provider = next(iter(ready or settings.server_providers), None)
+    if byok_key and not provider and settings.allow_byok:
+        raise ChatUnavailable("Select which provider your API key belongs to.")
+    if not provider and not byok_key and not settings.server_key(settings.default_provider):
+        provider = next(iter(settings.server_providers), None)  # the default has no key on this server
     p = get_provider(provider)
     key = resolve_key(p, byok_key)
-    if not model and p.name == "anthropic":
+    fallbacks: tuple = ()
+    automatic = not model or model.lower() == "auto"
+    if automatic and p.name == "anthropic":
         model = settings.llm_model  # long-standing default; no discovery round trip
-    elif not model and p.name == "gemini":
+    elif automatic and p.name == "gemini":
         model = GEMINI_DEFAULT_MODEL
-    elif not model or model.lower() == "auto":
+    elif automatic and p.name == "groq":
+        model, *others = p.supported()  # no validation ping: it would spend free-tier tokens
+        fallbacks = tuple(others[:1])
+    elif automatic:
         model = (await _model_check(p, key, None, byok_key))["model"]
-    return _Llm(p, key, model)
+    return _Llm(p, key, model, byok_key, fallbacks)
 
 
 def ai_status() -> dict:
-    verified = sorted({name for (name, _), (expires, _) in _verified_models.items()
-                       if expires > monotonic() and settings.server_key(name)})
-    return {"server_configured": settings.server_ai_configured, "server_providers": settings.server_providers, "verified_providers": verified,
-            "byok_allowed": settings.allow_byok,
-            "providers": [{"id": p.name, "label": p.label, "key_hint": p.key_hint, "server_configured": bool(settings.server_key(p.name))}
-                          for p in PROVIDERS.values()]}
+    states = [{"id": p.name, "label": p.label, "key_hint": p.key_hint, "server_configured": bool(settings.server_key(p.name)),
+               **provider_state(p.name)} for p in PROVIDERS.values()]
+    return {"server_configured": settings.server_ai_configured, "server_providers": settings.server_providers,
+            "verified_providers": sorted(s["id"] for s in states if s["status"] == "working"),
+            "default_provider": settings.default_provider, "default_models": {"groq": settings.groq_model},
+            "byok_allowed": settings.allow_byok, "providers": states}
 
 
 async def check_model(provider: str | None, byok_key: str | None, model: str | None) -> dict:
     """Discover models for the selected provider/key and validate the chosen model (or choose one for Auto)."""
+    if byok_key and not provider and settings.allow_byok:
+        raise ChatUnavailable("Select which provider your API key belongs to.")
     p = get_provider(provider)
     async with provider_slot():
         return await _model_check(p, resolve_key(p, byok_key), model, byok_key)
@@ -227,15 +282,17 @@ async def answer(question: str, _filename: str, df, overview: dict, history: lis
         async with provider_slot():
             llm = await _llm(provider, byok_key, model)
             provider_used = {"provider": llm.provider.name, "model": llm.model}
-            raw = await llm.complete(PLANNER_SYSTEM + ops, user, 1200)
+            raw = await llm.complete(PLANNER_SYSTEM + ops, user, 1200, json_mode=True)
             try:
                 plan = _parse_plan(raw)
             except (ValueError, TypeError, AttributeError):
-                raw = await llm.complete(PLANNER_SYSTEM + ops, user + "\nRetry with exactly one supported JSON object.", 1200)
+                raw = await llm.complete(PLANNER_SYSTEM + ops, user + "\nRetry with exactly one supported JSON object.", 1200,
+                                         json_mode=True)
                 try:
                     plan = _parse_plan(raw)
                 except (ValueError, TypeError, AttributeError):
                     return {"type": "error", "message": "The AI could not produce a valid analysis plan. Try rephrasing."}
+            provider_used = {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
     if plan["type"] != "plan":
         if plan["type"] == "clarify" and comparison_requested(question):
             return {"type": "clarify", "message": "Which column identifies the entity, and which dataset rows form the reference cohort?"}
