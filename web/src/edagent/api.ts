@@ -124,7 +124,7 @@ export interface ChartResult extends ResultBody {
 export interface ChatRecord {
   id?: string;
   kind: 'chat';
-  type: 'answer' | 'clarify' | 'decline' | 'error';
+  type: 'answer' | 'clarify' | 'decline' | 'error' | 'note';
   question: string;
   message?: string;
   options?: string[];

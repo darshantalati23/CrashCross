@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import secrets
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -23,6 +22,7 @@ from . import chat as chat_mod
 from .charts import ChartError, build_chart
 from .config import settings
 from .ingest import SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_upload
+from .memory import Memory
 from .profile import build_overview, column_kind, preview
 from .operations import OpError, search_entity
 from .report import bundle_zip, html_report, results_json
@@ -154,6 +154,7 @@ async def set_roles(sid: str, body: RolesIn):
     async with s.chat_lock:
         if set(body.roles) - set(s.df.columns):
             _err(422, "invalid_role", "Choose a role for a column in this dataset.")
+        before = {c["name"]: (c["kind"], c.get("role")) for c in s.overview["column_info"]}
         source = analysis_view(s.df)
         for c, role in body.roles.items():
             series = source[c]
@@ -166,8 +167,8 @@ async def set_roles(sid: str, body: RolesIn):
         s.df.attrs.update(roles=roles, role_overrides=body.roles)
         s.overview = await calculate(build_overview, s.df)
         s.schema_version += 1
-        s.chat_history.clear()
-        s.pending_chat = None
+        # Only context that relied on a changed column is stale.
+        s.memory.forget_columns({c["name"] for c in s.overview["column_info"] if before.get(c["name"]) != (c["kind"], c.get("role"))})
     return _session_payload(s)
 
 
@@ -273,40 +274,31 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
         _err(429, "rate_limited", "Too many chat requests; wait a minute and try again.")
     key = (x_llm_api_key or "").strip() or None
     async with s.chat_lock:
-        if body.reset:
-            s.chat_history.clear()
-            s.pending_chat = None
-        chosen = None
-        question = body.question.strip()
+        # Work on a copy: a failed or cancelled request must not change what the session remembers.
+        memory = Memory() if body.reset else s.memory.copy()
+        question, chosen = body.question.strip(), None
         if body.clarification_id is not None or body.choice is not None:
-            pending = s.pending_chat
+            pending = memory.pending
             if not pending or body.clarification_id != pending["id"] or body.choice is None or body.choice >= len(pending["options"]):
                 _err(409, "clarification_expired", "This clarification is no longer active. Ask the question again.")
-            question = pending["question"]
-            selected = pending["options"][body.choice]
-            chosen = {**pending["plan"], "params": {**pending["plan"]["params"], "entity": selected, "match": "eq"}}
-            s.pending_chat = None
+            chosen = pending["plans"][body.choice]
+            question = pending["question"] if chosen else pending["options"][body.choice]  # "No thanks" has no plan
         try:
-            out = await _while_connected(request, chat_mod.answer(question, s.filename, s.df, s.overview, s.chat_history, key,
+            out = await _while_connected(request, chat_mod.answer(question, s.filename, s.df, s.overview, memory, key,
                                        (x_llm_provider or "").strip() or None, (x_llm_model or "").strip() or None,
                                        allow_ai=body.allow_ai, chosen_plan=chosen))
         except chat_mod.ChatUnavailable as e:
             _err(503, "ai_unavailable", str(e))
         except chat_mod.ChatProviderError as e:
             _err(502, f"ai_{e.kind}", e.message + " Local analyses, charts and reports keep working without AI.")
-        pending_plan = out.pop("pending_plan", None)
-        if pending_plan:
-            cid = secrets.token_urlsafe(12)
-            s.pending_chat = {"id": cid, "plan": pending_plan, "options": out["options"], "question": question}
-            out["clarification_id"] = cid
-        record = {"kind": "chat", "question": question, **out}
-        if out["type"] == "answer":
-            out["result"]["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
-            saved = _save(s, record)
-            s.pending_chat = None
-            s.chat_history[:] = [{"plan": out["plan"], "result_id": saved["id"], "schema_version": s.schema_version}]
-            return {**saved, "retained_result_ids": [r["id"] for r in s.results]}
-        return clean(record)
+        record = {"kind": "chat", **out}
+        if out["type"] != "answer":
+            s.memory = memory
+            return clean(record)
+        out["result"]["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
+        saved = _save(s, record)
+        s.memory = memory
+        return {**saved, "retained_result_ids": [r["id"] for r in s.results]}
 
 
 EXPORTS = {

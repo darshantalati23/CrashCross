@@ -221,7 +221,10 @@ def _aggregate(df: pd.DataFrame, ov: dict, p: dict, keys: list[str]) -> dict:
         parts.extend([aggregate(grouped, method, q).rename(value), grouped.count().rename(count)])
     result = pd.concat(parts, axis=1)
     first = parts[0].name
-    result = result.sort_values(first, ascending=False, kind="stable")
+    order = p.get("order", "desc")
+    if order not in ("asc", "desc"):
+        raise OpError("Order groups asc or desc.")
+    result = result.sort_values(first, ascending=order == "asc", kind="stable")
     if p.get("percent_contribution") is True:
         method = metrics[0][0]
         if len(metrics) != 1 or method not in ("sum", "count_rows", "count_valid", "count_missing") or (result[first] < 0).any():
@@ -347,7 +350,7 @@ OPERATIONS: dict[str, tuple[Callable[[pd.DataFrame, dict, dict], dict], str]] = 
     "overview": (op_overview, "Shape, duplicate rows, and each column's kind, missing % and distinct count. params: {}"),
     "describe_column": (op_describe, "Summary statistics (numeric) or category frequencies of one column. params: {column}"),
     "value_counts": (op_value_counts, "Most frequent values of a column. params: {column, top_n?}"),
-    "group_aggregate": (op_group_aggregate, "Compare groups. params: {group_by: column or list of up to 3, target?, agg?, quantile?, metrics?: [{target?, agg, quantile?}], top_n?, percent_contribution?: boolean}."),
+    "group_aggregate": (op_group_aggregate, "Compare groups. params: {group_by: column or list of up to 3, target?, agg?, quantile?, metrics?: [{target?, agg, quantile?}], top_n?, order?: asc|desc, percent_contribution?: boolean}."),
     "aggregate": (op_aggregate, "Ungrouped metrics. params: {metrics: [{target?, agg: count_rows|count_valid|count_missing|count_distinct|sum|mean|median|min|max|std|quantile, quantile?: 0..1}]}"),
     "rank": (op_rank, "Rank records by a numeric metric with ties. params: {column, columns?: [identifying columns], order?: top|bottom, top_n?}"),
     "outliers": (op_outliers, "Screen quantitative values with Tukey fences. params: {column, top_n?}"),
@@ -361,7 +364,7 @@ _PARAMS = {
     "lookup_rows": {"columns", "sort_by", "sort_desc", "limit", "offset", "entity_column", "entity", "match"}, "overview": set(),
     "compare_entity": {"columns", "entity_column", "entity", "match", "target_filters", "complete_cases", "top_quartile_of", "visualize", "include_target"},
     "describe_column": {"column"}, "value_counts": {"column", "top_n"},
-    "group_aggregate": {"group_by", "target", "agg", "top_n", "metrics", "quantile", "percent_contribution"},
+    "group_aggregate": {"group_by", "target", "agg", "top_n", "metrics", "quantile", "percent_contribution", "order"},
     "aggregate": {"target", "agg", "metrics", "quantile"}, "rank": {"column", "columns", "order", "top_n"},
     "outliers": {"column", "top_n"},
     "correlation": {"columns", "method"},

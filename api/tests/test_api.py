@@ -181,7 +181,7 @@ def test_chat_answer_is_grounded(monkeypatch):
     fake = _fake(monkeypatch, [
         json.dumps({"type": "plan", "operation": "group_aggregate", "params": {"group_by": "region", "target": "units", "agg": "sum"}}),
     ])
-    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region sold the most units?"})
+    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region would you invest in next, judging by units?"})
     assert r.status_code == 200, r.text
     b = r.json()
     assert b["type"] == "answer" and b["explanation_source"] == "template"

@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from .config import settings
+from .memory import Memory
 from .util import clean
 
 MAX_SAVED_RESULT_BYTES = 2_000_000
@@ -39,8 +40,7 @@ class Session:
     created: float = field(default_factory=time.time)
     last_access: float = field(default_factory=time.time)
     results: list[dict] = field(default_factory=list)
-    chat_history: list[dict] = field(default_factory=list)
-    pending_chat: dict | None = None
+    memory: Memory = field(default_factory=Memory)  # conversation context; see memory.py
     schema_version: int = 1
     chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     result_sizes: list[int] = field(default_factory=list)
