@@ -52,6 +52,20 @@ def clean(v: Any) -> Any:
     return v if isinstance(v, (str, int)) else str(v)
 
 
+def safe_text(value: Any) -> str:
+    """Plotly reads a small HTML subset in labels (including links); data must stay plain text."""
+    return str(value).replace("<", "&lt;")
+
+
+def safe_figure(node: Any, key: str = "") -> Any:
+    """Apply `safe_text` to every label in a figure. Templates are written by this server and keep their tags."""
+    if isinstance(node, dict):
+        return {k: safe_figure(v, k) for k, v in node.items()}
+    if isinstance(node, list):
+        return [safe_figure(v, key) for v in node]
+    return safe_text(node) if isinstance(node, str) and key not in ("hovertemplate", "texttemplate") else node
+
+
 class RateLimiter:
     """Sliding one-minute window per key. In-memory, per process."""
 

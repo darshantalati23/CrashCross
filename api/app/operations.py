@@ -10,14 +10,16 @@ from typing import Any, Callable
 
 import pandas as pd
 
+from . import bins as banding
 from .charts import ChartError, build_chart
 from .eda import op_associations, op_insights
 from .entities import normalized as _text
 from .filters import NeedsChoice, OpError, _col, filter_rows, resolve_filters, search_entity
+from .inference import kruskal
 from .ingest import analysis_view
 from .profile import build_overview, column_kind, correlation, numeric_summary, strongest_pairs
 from .statistics import AGGREGATIONS, NUMERIC_AGGREGATIONS, aggregate
-from .util import clean
+from .util import clean, safe_figure
 
 
 def _integer(value: Any, name: str, low: int, high: int) -> int:
@@ -127,7 +129,7 @@ def op_compare_entity(df: pd.DataFrame, ov: dict, p: dict, *, target_df: pd.Data
         "The target was excluded from the reference distribution." if p.get("include_target") is False
         else "The target contributes to reference statistics if eligible. A rank is available only when it contributes.",
     ]
-    return clean({"title": title, "resolution": resolution, **figure, "facts": {"entity": found[entity_column].iloc[0],
+    return clean({"title": title, "resolution": resolution, **safe_figure(figure), "facts": {"entity": found[entity_column].iloc[0],
                   "cohort_rows": len(reference), "rows_without_entity": missing_identity,
                   "cohort_exclusions": len(df) - len(reference)},
                   "notes": notes, "table": {"columns": list(rows[0]), "rows": rows}})
@@ -335,10 +337,80 @@ def op_crosstab(df: pd.DataFrame, ov: dict, p: dict) -> dict:
             "table": {"columns": ["row_value", "column_value", "count", "row_n", "percent_of_row", "percent_of_table"], "rows": clean(rows)}}
 
 
-def op_chart(df: pd.DataFrame, ov: dict, p: dict) -> dict:
-    spec = {k: p.get(k) for k in ("chart_type", "x", "y", "color", "agg", "bins", "top_n", "interval", "columns", "method")}
+def op_bin_counts(df: pd.DataFrame, ov: dict, p: dict) -> dict:
+    """How many rows fall in each value band, optionally split by group or summarising another column."""
+    column = _col(df, p.get("column"))
+    if column not in ov["kinds"]["numeric"]:
+        raise OpError("Bands need a quantitative measurement.")
+    spec = {k: p[k] for k in banding.KEYS if k in p}
     try:
-        res = build_chart(df, spec)
+        bands = banding.make(df[column], spec if banding.requested(spec) else {**spec, "bins": 10})
+    except banding.BinError as exc:
+        raise OpError(str(exc)) from None
+    rows, left = bands.table(df[column])
+    notes = [bands.note, *bands.exclusions(df[column])]
+    columns = ["band", "count", "percent"]
+    labelled = bands.column(df[column])
+    if p.get("group_by") is not None:
+        group = _col(df, p["group_by"])
+        if df[group].nunique() > 12:
+            raise OpError("Split bands by a column with at most 12 values.")
+        counts = pd.crosstab(labelled, df[group]).reindex(bands.labels, fill_value=0)
+        for row in rows:
+            row.update({f"{group}: {level}": int(n) for level, n in counts.loc[row["band"]].items()})
+        columns += [f"{group}: {level}" for level in counts.columns]
+    if p.get("target") is not None:
+        method, target, q = _metric(df, ov, {"agg": p.get("agg") or "mean", "target": p["target"]})
+        values = aggregate((df[target] if target else df.index.to_series()).groupby(labelled), method, q)
+        name = f"{method} of {target}" if target else "rows"
+        for row in rows:
+            row[name] = values.get(row["band"])
+        columns.append(name)
+    return {"title": f"{column} by value band", "notes": notes,
+            "facts": {"column": column, "bands": len(rows), "values_in_bands": left["in_bands"], "missing": left["missing"],
+                      "outside_range": left["below_range"] + left["above_range"]},
+            "table": {"columns": columns, "rows": clean([{c: row.get(c) for c in columns} for row in rows])}}
+
+
+def op_group_compare(df: pd.DataFrame, ov: dict, p: dict) -> dict:
+    """Do groups differ in a measurement? Summaries per group, with a rank-based test and effect size."""
+    group, target = _col(df, p.get("group_by")), _col(df, p.get("target"))
+    if target not in ov["kinds"]["numeric"] or group == target:
+        raise OpError("Compare a quantitative measurement between the groups of another column.")
+    pairs = df[[group, target]].dropna()
+    if not 2 <= pairs[group].nunique() <= 20:
+        raise OpError(f"Group comparison needs 2 to 20 groups; {group} has {pairs[group].nunique():,}.")
+    rows, parts, small = [], [], []
+    for level, part in pairs.groupby(group, observed=True):
+        values = part[target].astype(float)
+        summary = numeric_summary(values)
+        rows.append({"group": level, "n": len(values), **{k: summary.get(k) for k in ("mean", "median", "std", "q1", "q3")}})
+        if len(values) >= 5:
+            parts.append(values.to_numpy())
+        else:
+            small.append(str(level))
+    rows.sort(key=lambda row: -row["median"])
+    test = kruskal(parts)
+    notes = ["The test compares rank positions, so it does not assume normally distributed values. "
+             "A difference between groups does not show that the grouping causes it."]
+    if small:
+        notes.append(f"Groups with fewer than 5 values are summarised but left out of the test: {', '.join(small)}.")
+    if not test:
+        notes.append("No test was run: at least two groups need 5 or more differing values.")
+    return {"title": f"{target} compared between {group} groups", "notes": notes,
+            "facts": clean({"group_by": group, "target": target, "groups": len(rows), "tested_values": test and test["n"],
+                            "test": ("Mann-Whitney" if len(parts) == 2 else "Kruskal-Wallis") if test else None,
+                            "p_value": test and test["p"], "epsilon_squared": test and test["epsilon_squared"]}),
+            "table": {"columns": list(rows[0]), "rows": clean(rows)}}
+
+
+CHART_KEYS = ("chart_type", "x", "y", "color", "agg", "top_n", "interval", "columns", "method", "sort", "barmode",
+              "trendline", "colour", "title", "x_label", "y_label", "include_missing", *banding.KEYS)
+
+
+def op_chart(df: pd.DataFrame, ov: dict, p: dict) -> dict:
+    try:
+        res = build_chart(df, {k: p[k] for k in CHART_KEYS if k in p})
     except ChartError as e:
         raise OpError(str(e)) from None
     res["facts"] = {"rows_used": res["rows_used"], "rows_total": res["rows_total"]}
@@ -360,7 +432,9 @@ OPERATIONS: dict[str, tuple[Callable[[pd.DataFrame, dict, dict], dict], str]] = 
     "crosstab": (op_crosstab, "Count table of two categorical columns (≤ 20 categories each). params: {row, col}"),
     "insights": (op_insights, "Automatic exploratory analysis: ranked findings on quality, distributions, relationships, groups and trends. params: {depth?: quick|detailed, objective?: text}"),
     "associations": (op_associations, "Which other columns are associated with one target column, each with a measure suited to its type. params: {target, top_n?}"),
-    "chart": (op_chart, "Draw a chart. params: {chart_type: histogram|bar|line|scatter|box|heatmap, x?, y?, color?, agg?, bins?, top_n?, interval?, columns?, method?}"),
+    "bin_counts": (op_bin_counts, "Rows per value band of a numeric column. A width is not a count. params: {column, bin_width? | bins? | bin_edges?, bin_start?, bin_end?, closed?: left|right, bin_labels?, group_by?, target?, agg?}"),
+    "group_compare": (op_group_compare, "Whether groups differ in a measurement, with a rank-based test and effect size. params: {group_by, target}"),
+    "chart": (op_chart, "Draw or redraw a chart. params: {chart_type: histogram|bar|pie|donut|line|scatter|box|violin|ecdf|missing|heatmap, x?, y?, color?, agg?, bins? | bin_width? | bin_edges?, bin_start?, bin_end?, closed?, bin_labels?, barmode?: group|stack|percent, trendline?: boolean, sort?: descending|ascending|label, colour?, title?, top_n?, interval?, columns?, method?}"),
 }
 
 _PARAMS = {
@@ -372,7 +446,8 @@ _PARAMS = {
     "outliers": {"column", "top_n"},
     "correlation": {"columns", "method"},
     "missingness": {"top_n"}, "crosstab": {"row", "col"}, "insights": {"depth", "objective"}, "associations": {"target", "top_n"},
-    "chart": {"chart_type", "x", "y", "color", "agg", "bins", "top_n", "interval", "columns", "method"},
+    "bin_counts": {"column", "group_by", "target", "agg", *banding.KEYS}, "group_compare": {"group_by", "target"},
+    "chart": set(CHART_KEYS),
 }
 
 
@@ -387,7 +462,7 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
     if "columns" in params and (not isinstance(params["columns"], list) or any(not isinstance(c, str) for c in params["columns"])):
         raise OpError("columns must be a list of column names.")
     total_rows = len(df)
-    for key in ("include_structural", "visualize", "percent_contribution", "include_target"):
+    for key in ("include_structural", "visualize", "percent_contribution", "include_target", "trendline", "include_missing"):
         if key in params and type(params[key]) is not bool:
             raise OpError(f"{key} must be true or false.")
     source = df if name == "lookup_rows" else analysis_view(df, include_structural=params.get("include_structural", False))
@@ -407,8 +482,10 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
     total_results = out.get("total_results", returned)
     truncated = returned < total_results
     matched = out.get("resolution", {}).get("matched_rows", len(selected))
+    scope = df.attrs.get("scope")
     out["evidence"] = {"rows_searched": total_rows, "rows_matched": matched, "search_complete": True,
-                       "results_total": total_results, "results_returned": returned, "output_truncated": truncated}
+                       "results_total": total_results, "results_returned": returned, "output_truncated": truncated,
+                       **({"global_filters": scope} if scope else {})}
     notes = out.setdefault("notes", [])
     notes[:0] = corrections
     if len(source) != total_rows:
@@ -416,7 +493,8 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
         notes.append(f"Excluded {total_rows - len(source):,} structural rows flagged during import. Review their original values in Rows.")
     if source.attrs.get("structure_applied") and source.attrs.get("derived_missing_cells"):
         notes.append("Cached row sums with missing inputs are treated as unavailable.")
-    notes.append(f"Searched all {total_rows:,} uploaded rows. {len(selected):,} rows pass the supplied filters.")
+    searched = f"{total_rows:,} rows left by the global filters" if scope else f"{total_rows:,} uploaded rows"
+    notes.append(f"Searched all {searched}. {len(selected):,} rows pass the supplied filters.")
     if truncated:
         notes.append(f"Showing {returned:,} of {total_results:,} results. Absence from this partial table does not mean absence from the dataset.")
     if name == "lookup_rows" and matched > 1:

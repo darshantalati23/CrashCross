@@ -228,7 +228,7 @@ export function Chat({ session, health, onResultsChange }: {
               </p>
               {m.type === 'answer' ? (
                 <>
-                  <Outdated session={session} record={m} onResultsChange={onResultsChange} />
+                  <Outdated session={session} record={m} scope={m.result?.scope} onResultsChange={onResultsChange} />
                   {m.explanation && <Explanation text={m.explanation} />}
                   {m.interpretation && (
                     <div className="mt-3 rounded-xl border border-paper-line bg-paper px-4 py-3">

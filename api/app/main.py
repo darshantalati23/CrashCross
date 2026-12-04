@@ -29,6 +29,7 @@ from .narrate import explain
 from .profile import build_overview, column_kind, preview
 from .operations import OpError, search_entity
 from .report import bundle_zip, html_report, results_json
+from .scope import build as build_scope, describe, narrow, public as public_scope, scoped, stamp
 from .sessions import store
 from .util import calculate, clean, limiter
 
@@ -100,6 +101,7 @@ def _session_payload(s) -> dict:
     return clean({"session_id": s.id, "filename": s.filename, "format": s.file_format, "details": s.details, "notes": s.notes,
                   "overview": s.overview, "expires_at": s.expires_at, "ttl_minutes": settings.session_ttl_minutes,
                   "schema_version": s.schema_version, "date_formats": s.df.attrs.get("date_formats", {}),
+                  "scope": public_scope(s.scope),
                   "suggestions": suggestions(s.overview), "results": s.results})
 
 
@@ -181,10 +183,53 @@ async def set_roles(sid: str, body: RolesIn):
         s.df.attrs.update(roles=roles, role_overrides=body.roles)
         s.overview = await calculate(build_overview, with_dates(s.df))
         s.schema_version += 1
+        warning = None
+        if s.scope:
+            try:
+                s.scope = await calculate(build_scope, s.df, s.overview, s.scope["filters"], s.scope["mode"])
+            except OpError as e:
+                s.scope, warning = None, f"The global filters were cleared: {e}"
         # Only context that relied on a changed column is stale.
         s.memory.forget_columns({c["name"] for c in s.overview["column_info"] if before.get(c["name"]) != (c["kind"], c.get("role"))}
                                 | set(body.date_formats or {}))
+    return {**_session_payload(s), "warning": warning}
+
+
+class FiltersIn(BaseModel):
+    filters: list[dict] = Field(max_length=10)  # empty clears them
+    mode: Literal["all", "any"] = "all"
+
+
+@app.post("/api/sessions/{sid}/filters")
+async def set_filters(sid: str, body: FiltersIn):
+    """Choose the rows that Rows, Visualise, Chat and reports work on."""
+    s = _session(sid)
+    async with s.chat_lock:
+        try:
+            s.scope = await calculate(build_scope, s.df, s.overview, body.filters, body.mode)
+        except OpError as e:
+            _err(422, "invalid_filters", str(e))
     return _session_payload(s)
+
+
+async def _draw(s, spec: dict, use_global: bool) -> dict:
+    """A chart of the session's table under the global filters and the chart's own."""
+    scope = s.scope if use_global else None
+    df, overview = scoped(s.df, s.overview, scope)
+    view = await calculate(analysis_view, df, include_structural=spec.get("include_structural", False))
+    structural = len(df) - len(view)
+    mode = spec.get("filter_mode", "all")
+    view, applied, notes = await calculate(narrow, view, overview, spec.get("filters"), mode)
+    if applied:
+        spec = {**spec, "filters": applied}
+    result = await calculate(build_chart, view, spec)
+    result["notes"][:0] = notes
+    if applied:
+        result["notes"].append(f"Chart filters: {describe(applied, mode)} ({len(view):,} rows).")
+    if structural:
+        result["notes"].append(f"{structural} structural row(s) excluded from the chart.")
+    stamp(result, scope)
+    return {**result, "global_filters": use_global, "schema_version": s.schema_version}
 
 
 @app.post("/api/sessions/{sid}/results/{rid}/recompute")
@@ -197,18 +242,16 @@ async def recompute(sid: str, rid: str):
             _err(404, "result_not_found", "That result is no longer saved in this session.")
         if record.get("kind") == "chat":
             steps = [dict(item) for item in steps_of(record.get("template") or record["plan"])]
-            results, executed, _, needs = await chat_mod.run_steps(steps, s.df, s.overview)
+            results, executed, _, needs = await chat_mod.run_steps(steps, *scoped(s.df, s.overview, s.scope))
             if needs or not results:
                 _err(422, "cannot_recompute", (needs or {}).get("message", "This result can no longer be computed."))
-            for result in results:
-                result["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
+            _annotate(s, results)
             changes = {"plan": make_plan(*executed), "result": results[0], "more_results": results[1:],
                        "explanation": explain(results), "interpretation": None}
         else:
-            view = await calculate(analysis_view, s.df, include_structural=record.get("spec", {}).get("include_structural", False))
             try:
-                changes = await calculate(build_chart, view, record["spec"])
-            except ChartError as e:
+                changes = await _draw(s, record["spec"], record.get("global_filters", True))
+            except (ChartError, OpError) as e:
                 _err(422, "cannot_recompute", str(e))
         try:
             return s.replace_result(rid, changes)
@@ -225,7 +268,8 @@ def delete_session(sid: str):
 @app.get("/api/sessions/{sid}/rows")
 def rows(sid: str, offset: int = 0, limit: int = 50):
     s = _session(sid)
-    return {**preview(s.df, max(0, offset), limit), "rows_searched": len(s.df), "search_complete": True}
+    df, _ = scoped(s.df, s.overview, s.scope)
+    return {**preview(df, max(0, offset), limit), "rows_searched": len(df), "search_complete": True, "scope": public_scope(s.scope)}
 
 
 class RowSearch(BaseModel):
@@ -237,27 +281,44 @@ class RowSearch(BaseModel):
 @app.post("/api/sessions/{sid}/rows/search")
 def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int = 50):
     s = _session(sid)
+    table, overview = scoped(s.df, s.overview, s.scope)
     try:
-        df, resolution = search_entity(s.df, s.overview, search.column, search.value, search.match)
+        df, resolution = search_entity(table, overview, search.column, search.value, search.match)
     except OpError as e:
         _err(422, "invalid_query", str(e))
-    return {**preview(df, max(0, offset), limit), "rows_searched": len(s.df), "search_complete": True, "resolution": resolution}
+    return {**preview(df, max(0, offset), limit), "rows_searched": len(table), "search_complete": True, "resolution": resolution,
+            "scope": public_scope(s.scope)}
 
 
 class ChartSpec(BaseModel):
-    chart_type: str
+    chart_type: str = Field(max_length=20)
     x: str | None = None
     y: str | None = None
     color: str | None = None
     agg: str | None = None
     bins: int | None = None
+    bin_width: float | None = None
+    bin_edges: list[float] | None = Field(default=None, max_length=101)
+    bin_start: float | None = None
+    bin_end: float | None = None
+    closed: Literal["left", "right"] | None = None
+    bin_labels: list[str] | None = Field(default=None, max_length=100)
     top_n: int | None = None
     interval: str | None = None
     sort: str | None = None
-    columns: list[str] | None = None
+    columns: list[str] | None = Field(default=None, max_length=60)
     method: str | None = None
+    barmode: Literal["group", "stack", "percent"] | None = None
+    trendline: bool | None = None
+    colour: str | None = Field(default=None, max_length=20)
+    title: str | None = Field(default=None, max_length=120)
+    x_label: str | None = Field(default=None, max_length=120)
+    y_label: str | None = Field(default=None, max_length=120)
     include_missing: bool | None = True
     include_structural: bool = False
+    filters: list[dict] | None = Field(default=None, max_length=10)
+    filter_mode: Literal["all", "any"] | None = None
+    use_global_filters: bool = True
     save: bool = True
 
 
@@ -265,13 +326,10 @@ class ChartSpec(BaseModel):
 async def chart(sid: str, spec: ChartSpec):
     s = _session(sid)
     async with s.chat_lock:
+        request = spec.model_dump(exclude={"save", "use_global_filters"}, exclude_none=True)
         try:
-            view = await calculate(analysis_view, s.df, include_structural=spec.include_structural)
-            res = await calculate(build_chart, view, spec.model_dump(exclude={"save"}))
-            if len(view) < len(s.df):
-                res["notes"].append(f"{len(s.df) - len(view)} structural row(s) excluded from the chart.")
-            res["schema_version"] = s.schema_version
-        except ChartError as e:
+            res = await _draw(s, request, spec.use_global_filters)
+        except (ChartError, OpError) as e:
             _err(422, "invalid_chart", str(e))
         if not spec.save:
             return res
@@ -294,6 +352,13 @@ class ChatIn(BaseModel):
     clarification_id: str | None = Field(default=None, max_length=30)
     choice: int | None = Field(default=None, ge=0, le=3)
     reset: bool = False
+
+
+def _annotate(s, results: list[dict]) -> None:
+    """Record on each chat result the column roles and global filters it was computed under."""
+    for result in results:
+        result["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
+        stamp(result, s.scope)
 
 
 @app.post("/api/models")
@@ -328,8 +393,9 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
                 _err(409, "clarification_expired", "This clarification is no longer active. Ask the question again.")
             chosen = pending["plans"][body.choice]
             question = pending["question"] if chosen else pending["options"][body.choice]  # "No thanks" has no plan
+        df, overview = scoped(s.df, s.overview, s.scope)
         try:
-            out = await _while_connected(request, chat_mod.answer(question, s.filename, s.df, s.overview, memory, key,
+            out = await _while_connected(request, chat_mod.answer(question, s.filename, df, overview, memory, key,
                                        (x_llm_provider or "").strip() or None, (x_llm_model or "").strip() or None,
                                        allow_ai=body.allow_ai, interpret=body.interpret, chosen_plan=chosen))
         except chat_mod.ChatUnavailable as e:
@@ -340,8 +406,7 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
         if out["type"] != "answer":
             s.memory = memory
             return clean(record)
-        for result in (out["result"], *out.get("more_results", [])):
-            result["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
+        _annotate(s, [out["result"], *out.get("more_results", [])])
         saved = _save(s, record)
         s.memory = memory
         return {**saved, "retained_result_ids": [r["id"] for r in s.results]}

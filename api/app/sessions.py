@@ -41,6 +41,7 @@ class Session:
     last_access: float = field(default_factory=time.time)
     results: list[dict] = field(default_factory=list)
     memory: Memory = field(default_factory=Memory)  # conversation context; see memory.py
+    scope: dict | None = None                       # global filters; see scope.py
     schema_version: int = 1
     chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     result_sizes: list[int] = field(default_factory=list)

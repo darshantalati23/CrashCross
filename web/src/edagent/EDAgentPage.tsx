@@ -6,6 +6,7 @@ import {
 import { api, ApiError, Health, SessionPayload } from './api';
 import { ChartBuilder } from './ChartBuilder';
 import { Chat } from './Chat';
+import { FilterBar } from './Filters';
 import { formatResultValue } from './ResultView';
 import { EDAgentErrorPanel, EDAgentHeader, EDAgentLoadingPanel } from './EDAgentStatus';
 import {
@@ -387,6 +388,8 @@ function RowsTab({ s }: { s: SessionPayload }) {
   const identifiers = new Set(s.overview.kinds.identifier);
   const limit = 50;
 
+  const filtered = s.scope?.description ?? '';
+  useEffect(() => setOffset(0), [filtered]);
   useEffect(() => {
     let active = true;
     setErr(null);
@@ -395,14 +398,14 @@ function RowsTab({ s }: { s: SessionPayload }) {
       .then((d) => { if (active) setData(d); })
       .catch((e: ApiError) => { if (active) setErr(e.message); });
     return () => { active = false; };
-  }, [s.session_id, offset, search]);
+  }, [s.session_id, offset, search, filtered]);
 
   return (
     <div className="space-y-4">
       <div className="plate p-5">
         <p className="mb-3 flex items-center gap-2 text-sm text-ink-soft">
           <Search aria-hidden className="h-4 w-4 text-signal" />
-          Search every uploaded row. Smart matching handles abbreviated names and suggests possible spelling corrections.
+          Search {s.scope ? 'the rows left by the global filters' : 'every uploaded row'}. Smart matching handles abbreviated names and suggests possible spelling corrections.
         </p>
         <form
           className="flex flex-wrap items-end gap-2.5"
@@ -602,6 +605,7 @@ export function EDAgentPage() {
     setSession(s);
     setTab('overview');
   };
+  const update = (next: SessionPayload) => { setCachedSession(next); setSession(next); };
   const onResults = (results: SessionPayload['results']) => {
     if (!session) return;
     const next = { ...session, results };
@@ -726,7 +730,8 @@ export function EDAgentPage() {
               </div>
             </div>
 
-            {tab === 'overview' && <OverviewTab s={session} onUpdate={(next) => { setCachedSession(next); setSession(next); }} />}
+            {tab !== 'overview' && tab !== 'quality' && <FilterBar session={session} onUpdate={update} />}
+            {tab === 'overview' && <OverviewTab s={session} onUpdate={update} />}
             {tab === 'quality' && <QualityTab s={session} />}
             {tab === 'rows' && <RowsTab s={session} />}
             {tab === 'charts' && <ChartBuilder session={session} onResultsChange={onResults} />}

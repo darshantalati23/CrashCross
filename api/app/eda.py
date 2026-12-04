@@ -16,7 +16,7 @@ from .entities import is_slip, match_column, tokens
 from .filters import OpError, _col
 from .inference import adjust, association, correlation_p, kruskal
 from .profile import ADDITIVE_NAMES, MAX_CORR_COLUMNS
-from .util import clean
+from .util import clean, safe_figure
 
 MAX_ROWS = 50_000          # tests use a fixed random sample above this size, and say so
 MAX_NUMERIC = 25
@@ -354,7 +354,7 @@ def op_associations(df: pd.DataFrame, ov: dict, p: dict) -> dict:
               "layout": {"title": {"text": f"Association with {target}"}, "xaxis": {"title": {"text": "Strength (0 to 1)"}, "range": [0, 1]},
                          "yaxis": {"automargin": True}, "margin": {"t": 50}}}
     return clean({"title": f"What is associated with {target}", "total_results": len(rows), "notes": notes,
-                  "facts": {"target": target, "columns_compared": len(rows)}, **({"figure": figure} if plotted else {}),
+                  "facts": {"target": target, "columns_compared": len(rows)}, **({"figure": safe_figure(figure)} if plotted else {}),
                   "table": {"columns": columns, "rows": [{k: row[k] for k in columns} for row in shown]}})
 
 
