@@ -376,7 +376,7 @@ def _remembered(item: dict, result: dict) -> dict:
     return {**item, "params": {**item["params"], "entity": str(resolution["candidates"][0]), "match": "eq"}}
 
 
-async def _run(steps: list[dict], df, overview: dict) -> tuple[list[dict], list[dict], list[str], dict | None]:
+async def run_steps(steps: list[dict], df, overview: dict) -> tuple[list[dict], list[dict], list[str], dict | None]:
     """Run the steps in order. Returns (results, steps as executed, notes, reply that needs the user)."""
     results, executed, notes, started = [], [], [], monotonic()
     for number, planned in enumerate(steps):
@@ -436,7 +436,7 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
         steps = check_steps(steps_of(plan))
     except StepError as exc:
         return {"question": question, "type": "decline", "message": str(exc)}
-    results, executed, notes, needs = await _run(steps, df, overview)
+    results, executed, notes, needs = await run_steps(steps, df, overview)
     if needs:
         return {"question": question, **_reply(needs, question, memory)}
     results[0]["notes"][:0] = [*plan.get("notes", []), *notes]
@@ -444,6 +444,8 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
     memory.record(question, [_remembered(item, result) for item, result in zip(executed, results)], explanation)
     reply = {"question": question, "type": "answer", "plan": make_plan(*executed), "result": results[0],
              "explanation": explanation, "explanation_source": "template", **(provider_used or {"provider": "local", "model": None})}
+    if any("$step" in str(item["params"]) for item in steps):
+        reply["template"] = make_plan(*steps)  # the plan as written, for recomputing the saved result
     if len(results) > 1:
         reply["more_results"] = results[1:]
     if interpret and allow_ai:

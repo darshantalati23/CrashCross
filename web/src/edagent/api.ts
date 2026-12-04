@@ -65,6 +65,8 @@ export interface ColumnInfo {
   kind: 'numeric' | 'categorical' | 'datetime' | 'boolean' | 'text' | 'identifier';
   role?: ColumnInfo['kind'] | 'entity';
   role_source?: 'inferred' | 'user';
+  role_reason?: string;
+  derived_from?: { operation: string; parts: string[] }; // calculated from other columns
   missing: number;
   missing_percent: number;
   unique: number;
@@ -118,6 +120,7 @@ export interface Resolution {
 export interface ChartResult extends ResultBody {
   id: string;
   created: string;
+  schema_version?: number; // column roles it was computed under
   retained_result_ids?: string[];
 }
 
@@ -165,6 +168,8 @@ export interface SessionPayload {
   expires_at: string;
   ttl_minutes: number;
   schema_version?: number;
+  date_formats?: Record<string, string>;
+  suggestions?: string[];
   results: SessionResult[];
 }
 
@@ -178,9 +183,12 @@ export const api = {
     return request<SessionPayload>('/api/sessions', { method: 'POST', body: fd, timeoutMs: 120_000 });
   },
   session: (sid: string) => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}`),
-  roles: (sid: string, roles: Record<string, string>) => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}/roles`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roles }),
-  }),
+  roles: (sid: string, roles: Record<string, string>, dateFormats?: Record<string, string>) =>
+    request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}/roles`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roles, date_formats: dateFormats }),
+    }),
+  recompute: (sid: string, rid: string) => request<SessionResult>(
+    `/api/sessions/${encodeURIComponent(sid)}/results/${encodeURIComponent(rid)}/recompute`, { method: 'POST', timeoutMs: 120_000 }),
   remove: (sid: string) => request<{ deleted: boolean }>(`/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }),
   rows: (sid: string, offset: number, limit: number, search?: { column: string; value: string; match: string }) =>
     request<{ total: number; rows_searched: number; columns: string[]; rows: Record<string, unknown>[]; offset: number; resolution?: Resolution; source_rows?: number[] }>(
