@@ -16,7 +16,7 @@ import pandas as pd
 from .conditions import NUMBER, Restriction, restrict
 from .entities import tokens
 from .filters import OpError, filter_rows, resolve_filters
-from .intent import (FOLLOW_UP_OPENING, NUMBER_WORDS, adding, comparison_requested, covers, lifted, merge, strings,
+from .intent import (FOLLOW_UP_OPENING, NUMBER_WORDS, adding, comparison_requested, covers, lifted, merge, revise, strings,
                      top_count, unapplied)
 from .memory import Memory
 from .plans import plan as make_plan, step, steps_of
@@ -157,7 +157,7 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
     """Check one AI plan against the question that asked for it."""
     if not all(_well_formed(item["params"]) for item in steps_of(plan)):
         return Review(plan, ["has filters or metrics in an unsupported shape"])
-    schema = Schema(df, overview)
+    schema, question = Schema(df, overview), revise(question, memory)
     plan, kept = _keep_earlier_rows(Reading(question, schema), plan, memory)
     r = Reading(question, schema)
     r.fix_keywords()

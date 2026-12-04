@@ -75,6 +75,27 @@ def comparison_requested(question: str) -> bool:
                                for word in (w.casefold() for w in marks.groups() if w))
 
 
+# ---- corrections of the previous request ----------------------------------------------------------
+# "no" only opens a correction before punctuation or another such word: "no more than 70" is a bound.
+_CORRECTION = re.compile(r"(?i)^\s*(?:(?:(?:no|nope)\b(?:\s*[,.!;:-]|(?=\s+(?:i mean|sorry|actually)))|"
+                         r"(?:sorry|oops|actually|wait|rather(?! than))\b[\s,.!;:-]*)\s*)*(?:i (?:meant|mean)\b[\s,:-]*)?")
+_INSTEAD_OF = re.compile(r"(?i)^(.*?\w)[\s,]+(?:not|instead of|rather than) (?:the )?([\w ]+?)[\s.?!]*$")
+_NEW_REQUEST = re.compile(r"(?i)(?:what(?! about)|which|who|how(?! about)|show|list|give|compare|count|find|plot|draw|is|are|do|does|can)\b")
+
+
+def revise(question: str, memory: Memory) -> str:
+    """"No, I meant West" and "sorry, median not average" change one part of the previous request."""
+    start = _CORRECTION.match(question).end()
+    rest = question[start:].strip()
+    if not memory.last or not start or rest.strip(" .!").casefold() in ("", "thanks", "thank you"):
+        return question
+    if replaced := _INSTEAD_OF.match(rest):  # drop "not average" when that is what is being replaced
+        previous = {fold(s) for s in strings(memory.last["params"])} | {fold(word) for word in AGGREGATES}
+        if fold(replaced[2]) in previous:
+            rest = replaced[1]
+    return rest if _NEW_REQUEST.match(rest) else f"and {rest}"
+
+
 # ---- requests that need no reading of the data ----------------------------------------------------
 def _meta(low: str) -> dict | None:
     if low in ("reset", "start over", "new analysis", "start a new analysis", "clear context", "forget that", "forget this"):
@@ -501,14 +522,41 @@ def _previous_chart(memory: Memory) -> dict | None:
     return dict(memory.chart) if memory.chart else None
 
 
+def _tabled(spec: dict) -> dict | None:
+    """The table behind a summarising chart. A chart of individual points has none."""
+    kind, rows = spec.get("chart_type"), {k: spec[k] for k in ("filters", "filter_mode") if k in spec}
+    bands = {k: spec[k] for k in banding.KEYS if k in spec}
+    metric = {"target": spec["y"], "agg": spec.get("agg") or ("sum" if kind in ("pie", "donut") else "mean")} if spec.get("y") else {}
+    split = {"group_by": spec["color"]} if spec.get("color") else {}
+    if kind == "histogram" or (bands and kind in ("bar", "pie", "donut")):
+        return step("bin_counts", column=spec["x"], **split, **bands, **metric, **rows)
+    if kind not in ("bar", "line", "pie", "donut") or not spec.get("x"):
+        return None
+    keys = [spec["x"], *split.values()]
+    extra = {k: spec[k] for k in ("interval", "top_n") if k in spec}
+    if spec.get("sort") == "ascending":
+        extra["order"] = "asc"
+    return step("group_aggregate", group_by=keys if len(keys) > 1 else keys[0], **(metric or {"agg": "count_rows"}), **extra, **rows)
+
+
+_AS_TABLE = re.compile(r"(?:and |now )?(?:(?:show|give|make|put)(?: me)? (?:it |that |this )?)?(?:as|in(?:to)?) (?:a )?table(?: form)?(?: instead| please)?")
+# Openings that carry on from a chart without saying "it". "Now show the distribution of …" is a new request.
+_CHART_FRAGMENT = re.compile(r"(?:and|what about|how about|only|just|show only|show just|in|for|by|exclude|excluding|without|but|also)\b")
+
+
 def _follow_up_chart(r: Reading, memory: Memory) -> dict | None:
     base = _previous_chart(memory)
     if not base:
         return None
     drawn = bool(memory.last and memory.last["operation"] == "chart")
-    refers = bool(r.has("it", "that", "this", "instead") or r.search(r"\b(?:the|this|that|same) (?:chart|graph|plot)\b")
-                  or re.match(r"(?:now|change|make|switch|turn|add|use|stack|group|split|sort|colou?r)\b", r.low)
-                  or (drawn and re.match(r"(?:only|just|exclude|excluding|without)\b", r.low)))
+    if drawn and _AS_TABLE.fullmatch(r.low.strip(" .?!")):
+        r.consume(0, len(r.words))
+        table = _tabled(base)
+        return plan(table) if table else decline("That chart plots individual values, so it has no summary table. "
+                                                 "Ask for the statistics you need instead.")
+    fragment = drawn and bool(_CHART_FRAGMENT.match(r.low)) and not r.search(r"\b(?:distribution|correlation|relationship|compare)\b")
+    refers = bool(fragment or r.has("it", "that", "this", "instead") or r.search(r"\b(?:the|this|that|same) (?:chart|graph|plot)\b")
+                  or re.match(r"(?:now|change|make|switch|turn|add|use|stack|group|split|sort|colou?r)\b", r.low))
     if not refers:
         return None
     kind = _chart_type(r)
@@ -520,15 +568,23 @@ def _follow_up_chart(r: Reading, memory: Memory) -> dict | None:
     if where.problem:
         return None
     columns = _groups(r, where, r.schema.columns)
-    swap = r.has("instead") and columns
+    asked = _aggregates(r) if drawn and (fragment or r.has("instead", "use")) else []  # "use the average instead"
+    swap = columns and (fragment or r.has("instead"))
     # "plot it" after a grouped table draws that table.
     draw = (memory.last and memory.last["operation"] in ("group_aggregate", "value_counts", "bin_counts")
             and r.search(r"\b(?:plot|chart|graph|visuali[sz]e|draw) (?:it|this|that|them)\b"))
     narrowed = drawn and where.conditions and not _aggregates(r)
-    if not (kind or options or regroup or swap or draw or narrowed):
+    restyled = any(k in options for k in ("barmode", "colour", "trendline", *banding.KEYS))
+    if not (kind or options or regroup or swap or draw or narrowed or asked):
         return None
-    r.consume_words("add", "switch", "convert", "turn", "change", "swap", "redraw", "replace", "keep")
+    if not (drawn or kind or draw or regroup or restyled):
+        return None  # "by units instead" after a table changes the table, not its presentation
+    r.consume_words("add", "switch", "convert", "turn", "change", "swap", "redraw", "replace", "keep", "use")
     spec = _converted(base, kind) if kind else base
+    if asked:
+        if spec["chart_type"] not in ("bar", "line", "pie", "donut") or (asked[0] != "count_rows" and not spec.get("y")):
+            return None
+        spec = {**spec, "agg": "count" if asked[0] == "count_rows" else asked[0]}
     if columns:
         if regroup:
             spec["color"] = columns[-1]
@@ -627,7 +683,10 @@ def _compare(r: Reading, memory: Memory) -> dict | None:
     stacked = r.search(r"\b(?:stacks?|measures?|sizes?) up\b")
     if stacked:
         r.consume_words("stack", "stacks", "measure", "measures", "size", "sizes")
-    peers, doing = r.has(*_PEERS), r.has(*_COMPARE) or bool(stacked)
+    performing = r.search(r"\bhow (?:did|has|is|was|does) .+? (?:do|done|doing)\b")
+    if performing:
+        r.consume_words("do", "done", "doing")
+    peers, doing = r.has(*_PEERS), r.has(*_COMPARE) or bool(stacked or performing)
     if not (peers or doing) or not r.schema.names:
         return None
     r.late_names()
@@ -684,6 +743,12 @@ def _follow_up_compare(r: Reading, memory: Memory) -> dict | None:
             if cohort and not (where.problem or where.any_of):
                 r.used, r.restriction = probe.used, where
                 return plan(step("compare_entity", **{**previous, "filters": merge(previous.get("filters", []), cohort, adding(r))}))
+    returning = re.fullmatch(r"(?i)(?:and |now |ok(?:ay)?,? )?(?:go(?:ing)? )?back to (.+?)[ .?!]*", r.text)
+    if returning and memory.comparison is not None:
+        r.consume_words("go", "going", "back")
+        r.late_names()
+        if r.entity and r.entity["column"] in r.schema.names:
+            return plan(step("compare_entity", **memory.comparison, entity_column=r.entity["column"], entity=r.entity["value"]))
     other = re.fullmatch(r"(?i)(?:and |now )?(?:do (?:the )?same(?: comparison)? for|same(?: comparison| thing)? for|how about|"
                          r"what about|and for|now for|and|also) (.+?)[ .?!]*", r.text)
     comparing = memory.focus == "compare"  # an overview or chart in between does not change the subject
@@ -1108,9 +1173,73 @@ def lifted(r: Reading, filters: list[dict]) -> set[str]:
     return {c for _, c in named}
 
 
+_CLEAR_FILTERS = re.compile(r"(?:and |now )?(?:please )?(?:(?:remove|clear|drop|reset|lift) (?:(?P<which>that|this|the last|the|my|all|"
+                            r"all the|all of the|every) )?(?:(?P<column>.+?) )?(?P<noun>filters?)|without (?:any )?filters?|no filters?)(?: please)?")
+_RESIZE = re.compile(r"(?:and |now )?(?:make (?:it|that)|change (?:it|that) to) (?:the )?(?:(?P<end>top|bottom) )?"
+                     r"(?P<count>\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)(?: instead| please)?")
+_RESTORE = re.compile(r"(?:and |now )?(?:add|include|bring|put) (?P<value>.+?) (?:back(?: in)?|again|too|as well)(?: please)?")
+
+
+def _edit_previous(r: Reading, memory: Memory) -> dict | None:
+    """Edits that name no new analysis: clearing a filter, resizing a ranking, putting a left-out value back.
+
+    Each pattern must match the whole message, so these plans need no further coverage check.
+    """
+    if not memory.last:
+        return None
+    operation, params = memory.last["operation"], dict(memory.last["params"])
+    low, filters = r.low.strip(" .?!"), list(params.get("filters", []))
+    if match := _CLEAR_FILTERS.fullmatch(low):
+        column = next((c for c in r.schema.columns if c.casefold() == match["column"]), None) if match["column"] else None
+        if match["column"] and not column:
+            return None
+        if column:
+            kept = [f for f in filters if f["column"] != column]
+        else:  # "that filter" is the latest one; "the filters" and "all filters" are all of them
+            single = match["noun"] == "filter" and match["which"] in ("that", "this", "the last", "the")
+            kept = filters[:-1] if single else []
+        if kept == filters:
+            return decline("The previous result used no such filter, so there is nothing to remove.")
+        r.notes.append(f"Removed the {', '.join(dict.fromkeys(f['column'] for f in filters if f not in kept))} condition.")
+        filters = kept
+    elif match := _RESIZE.fullmatch(low):
+        if "top_n" not in params:
+            return None
+        params["top_n"] = NUMBER_WORDS.get(match["count"]) or int(match["count"])
+        if match["end"]:
+            key, low_end = ("order", "bottom") if operation == "rank" else ("sort", "ascending") if operation == "chart" else ("order", "asc")
+            params.pop(key, None)
+            if match["end"] == "bottom":
+                params[key] = low_end
+    elif match := _RESTORE.fullmatch(low):
+        found = [(c, v) for _, c, v in r.values if fold(str(v)) == fold(match["value"])]
+        if len(found) != 1:
+            return None
+        column, value = found[0]
+        held = [f for f in filters if f["column"] == column]
+        if not held or params.get("filter_mode") == "any":
+            return None
+        if all(f["op"] == "ne" for f in held):
+            filters = [f for f in filters if not (f["column"] == column and fold(str(f["value"])) == fold(str(value)))]
+        elif len(held) == 1 and held[0]["op"] in ("eq", "in"):
+            values = held[0]["value"] if held[0]["op"] == "in" else [held[0]["value"]]
+            filters[filters.index(held[0])] = {"column": column, "op": "in", "value": [*values, value]}
+        else:
+            return None
+    else:
+        return None
+    r.consume(0, len(r.words))
+    params.pop("filters", None)
+    if filters:
+        params["filters"] = filters
+    else:
+        params.pop("filter_mode", None)
+    return plan(step(operation, **params))
+
+
 def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     """A fragment that changes one part of the previous calculation and keeps the rest."""
-    if not memory.query or memory.focus != "query":
+    if not memory.query or memory.focus != "query" or (memory.last or {}).get("operation") == "chart":
         return None
     operation = memory.query["operation"]
     if operation not in ("aggregate", "group_aggregate", "associations", "bin_counts", "rank", "share"):
@@ -1204,7 +1333,7 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
 
 
 # Order matters: more specific readings of a question are tried first.
-_BUILDERS = (_follow_up_chart, _threshold, _share, _bands, _chart, _compare, _follow_up_compare, _insights, _missing, _outliers,
+_BUILDERS = (_edit_previous, _follow_up_chart, _threshold, _share, _bands, _chart, _compare, _follow_up_compare, _insights, _missing, _outliers,
              _associations, _group_difference, _relationship, _period, _count, _follow_up_query, _rank, _lookup, _group,
              _aggregate, _describe)
 # These carry the previous request forward themselves; the others read a message on its own.
@@ -1430,7 +1559,7 @@ def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None
     if direct := _meta(low) or _refuse(low):
         return direct
     schema = Schema(df, overview)
-    reading = Reading(question, schema)
+    reading = Reading(revise(question, memory), schema)
     reading.fix_keywords()
     if limited := _unsupported(reading.copy(), memory):
         return limited
@@ -1448,7 +1577,7 @@ def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None
         result = build(trial, memory)
         if not result or trial.leftover():
             continue
-        if result["type"] == "plan":
+        if result["type"] == "plan" and build is not _edit_previous:
             if not covers(trial, result) or unapplied(trial, result):
                 continue
             if build not in _FOLLOW_UPS and not (result := _carry_back(trial, result, memory)):

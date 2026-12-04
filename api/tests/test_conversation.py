@@ -7,9 +7,10 @@ import json
 
 import pytest
 
+from app.intent import revise
 from app.memory import MAX_TURNS, Memory, interpret_reply
 from app.sessions import store
-from datasets import csv_bytes, students
+from datasets import DATASETS, csv_bytes, students
 from test_api import _fake, client, upload
 
 S = students()
@@ -186,3 +187,77 @@ def test_memory_is_bounded():
 def test_reply_reading(text, expected):
     pending = {"options": ["Kiran Patel", "Karan Patel"], "plans": [{"type": "plan"}, {"type": "plan"}], "kind": "choice"}
     assert interpret_reply(pending, text) == expected
+
+
+SALES = DATASETS["sales"]()
+
+
+def value(reply):
+    assert reply["type"] == "answer", reply
+    return reply["result"]["table"]["rows"][0]["value"]
+
+
+def grouped(reply):
+    assert reply["type"] == "answer" and reply["result"]["operation"] == "group_aggregate", reply
+    return {row["group"]: row["value"] for row in reply["result"]["table"]["rows"]}
+
+
+def test_a_correction_changes_one_part_and_keeps_the_rest():
+    sid, west = session("sales"), SALES[SALES["Region"] == "West"]
+    say(sid, "Average units for East")
+    assert value(say(sid, "no, I meant West")) == pytest.approx(west["Units"].mean())
+    assert value(say(sid, "sorry, median not average")) == pytest.approx(west["Units"].median())
+    assert value(say(sid, "I meant revenue")) == pytest.approx(west["Revenue"].median())
+    assert value(say(sid, "actually for all regions")) == pytest.approx(SALES["Revenue"].median())
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("no, I meant West", "and West"), ("actually, what is the total revenue?", "what is the total revenue?"),
+    ("no more than 70", "no more than 70"), ("rather than East", "rather than East"), ("no thanks", "no thanks"),
+])
+def test_only_a_real_correction_is_rewritten(text, expected):
+    memory = Memory()
+    memory.record("average units", [{"operation": "aggregate", "params": {"target": "Units", "agg": "mean"}}], "")
+    assert revise(text, memory) == expected
+    assert revise(text, Memory()) == text  # nothing to correct yet
+
+
+def test_filters_can_be_removed_one_at_a_time_or_all_at_once():
+    sid, south = session("sales"), SALES[SALES["Region"] == "South"]
+    say(sid, "Total units for South")
+    say(sid, "now exclude Widget")
+    assert value(say(sid, "remove that filter")) == south["Units"].sum()
+    assert value(say(sid, "clear all filters")) == SALES["Units"].sum()
+    assert say(sid, "clear all filters")["type"] == "decline"
+
+
+def test_a_ranking_is_resized_and_keeps_later_changes():
+    sid = session("sales")
+    say(sid, "Top 3 customers by total revenue")
+    assert len(grouped(say(sid, "make it 2"))) == 2
+    units = SALES.groupby("Customer")["Units"].sum().nlargest(2)
+    assert grouped(say(sid, "by units instead")) == units.to_dict()  # still a table
+    north = SALES[SALES["Region"] == "North"].groupby("Customer")["Units"].sum().nlargest(2)
+    assert grouped(say(sid, "in North only")) == north.to_dict()     # not back to revenue
+
+
+def test_a_chart_is_narrowed_widened_and_shown_as_a_table():
+    sid = session("sales")
+    say(sid, "Show total revenue by region as a bar chart")
+    narrowed = say(sid, "show only North and South")
+    assert narrowed["result"]["operation"] == "chart" and narrowed["result"]["rows_used"] == 120
+    assert say(sid, "add West back")["result"]["rows_used"] == 180
+    shown = grouped(say(sid, "as a table"))
+    assert shown == pytest.approx(SALES[SALES["Region"] != "East"].groupby("Region")["Revenue"].sum().to_dict())
+    say(sid, "Show a histogram of Units")
+    assert say(sid, "and for Revenue?")["plan"]["params"] == {"chart_type": "histogram", "x": "Revenue"}
+
+
+def test_going_back_to_a_person_and_asking_how_someone_did():
+    sid = session()
+    compared(say(sid, "Compare Velora Fenwick with classmates"), VELORA)
+    say(sid, "Average Total for Section North")
+    compared(say(sid, "go back to Velora Fenwick"), VELORA)
+    asked = say(sid, "How did Aarav Mehta do?")
+    assert asked["type"] == "clarify" and len(asked["options"]) == 2
+    compared(say(sid, "the second one"), "Aarav Mehta")
