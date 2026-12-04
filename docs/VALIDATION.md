@@ -1,5 +1,31 @@
 # Validation record
 
+## EDAgent intelligence upgrade: baseline before changes (2026-12-04)
+
+Measured on `c4a1b44` (Windows 11, Python 3.13.7, Node 22.16.0) before any application change.
+
+- API tests: 208 passed. Node frontend tests: 10 of 10 passed. Production web build succeeded.
+- `scripts/verify_site_data.py`: 749 checks passed and 1 failed. The failure is the existing root
+  notebook checksum mismatch caused by Windows line endings.
+- New black-box benchmark (`python api/tests/benchmark.py`, AI disabled, synthetic data, expected
+  values computed with plain pandas): **38 of 124 cases passed (30.6%)**.
+
+  | Category | Passed |
+  | --- | --- |
+  | Simple numbers | 12 / 17 |
+  | Entity spelling and identity | 15 / 26 |
+  | Column spelling | 1 / 10 |
+  | Multi-turn context | 4 / 20 |
+  | Clarification replies | 1 / 12 |
+  | Complex intentions | 0 / 20 |
+  | Charts and intervals | 0 / 14 |
+  | Unsupported requests | 5 / 5 |
+
+  The old local planner mostly declined and asked the user to enable AI. Several chart and complex
+  cases expect operations and chart fields that did not exist yet, so those two rows measure
+  missing features as well as routing. The same author wrote the benchmark and the upgrade, so it is
+  a regression target, not an independent estimate of accuracy on unseen wording.
+
 ## EDAgent reliability upgrade (2026-12-03)
 
 - Baseline at `fa8fd04` passed 71 API tests, seven frontend checks and the production build. The
