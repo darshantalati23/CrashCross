@@ -12,6 +12,10 @@ export const formatResultValue = (v: unknown, identifier = false) => {
   return String(v);
 };
 
+/** Decimal units, so that a small file never reads as "0.0 MB". */
+export const formatBytes = (bytes: number) =>
+  bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1e6).toFixed(2)} MB`;
+
 /** Shown on a saved result computed before the column roles or date formats last changed. */
 export function Outdated({ session, record, scope, onResultsChange }: {
   session: SessionPayload; record: { id?: string; schema_version?: number }; scope?: { description: string };

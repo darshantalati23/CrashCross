@@ -10,7 +10,7 @@ import { FilterBar } from './Filters';
 import { ReportsTab } from './Reports';
 import { forgetSessionState, remember, useSessionState } from './sessionState';
 import { SavedWorkspaces } from './Workspaces';
-import { formatResultValue } from './ResultView';
+import { formatBytes, formatResultValue } from './ResultView';
 import { EDAgentErrorPanel, EDAgentHeader, EDAgentLoadingPanel } from './EDAgentStatus';
 import {
   ensureEDAgentWarmup, getCachedSession, getCachedSessionAgeMs,
@@ -52,10 +52,7 @@ const fmt = (v: unknown) =>
       ? (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { maximumSignificantDigits: 4 }))
       : String(v);
 
-const memoryLabel = (o: SessionPayload['overview']) => {
-  const bytes = o.memory_bytes ?? o.memory_mb * 1e6;
-  return bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1e6).toFixed(2)} MB`;
-};
+const memoryLabel = (o: SessionPayload['overview']) => formatBytes(o.memory_bytes ?? o.memory_mb * 1e6);
 
 function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: SessionPayload, file: File) => void }) {
   const [busy, setBusy] = useState(false);
