@@ -69,21 +69,26 @@ test('local chat submits a structured choice without provider credentials', asyn
   })).type, 'answer');
 });
 
-function renderChat(health, session = { results: [], overview: { kinds: {}, column_info: [] } }) {
+/** Compile one EDAgent module. `stubs` stands in for the imports a test does not exercise. */
+function loadModule(file, stubs = {}) {
   const require = createRequire(import.meta.url);
-  const chatSource = readFileSync(new URL('../src/edagent/Chat.tsx', import.meta.url), 'utf8');
-  const chatCode = ts.transpileModule(chatSource, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-  }).outputText;
-  const context = { exports: {}, require: (name) => {
-    if (name === './api' || name === './ResultView') return {};
-    if (name === '../components/ui') return Object.fromEntries(
-      ['Badge', 'Callout', 'Disclosure', 'ErrorNote'].map((name) => [name, ({ children }) => React.createElement('div', null, children)]),
-    );
-    return require(name);
-  } };
-  vm.runInNewContext(chatCode, context);
-  return renderToStaticMarkup(React.createElement(context.exports.Chat, { session, health, onResultsChange() {} }));
+  const source = readFileSync(new URL(`../src/edagent/${file}`, import.meta.url), 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
+  } }).outputText;
+  const context = { exports: {}, require: (name) => (name in stubs ? stubs[name] : require(name)) };
+  vm.runInNewContext(code, context);
+  return context.exports;
+}
+
+function renderChat(health, session = { results: [], overview: { kinds: {}, column_info: [] } }) {
+  const ui = Object.fromEntries(
+    ['Badge', 'Callout', 'Disclosure', 'ErrorNote'].map((name) => [name, ({ children }) => React.createElement('div', null, children)]),
+  );
+  const { Chat } = loadModule('Chat.tsx', {
+    './api': {}, './ResultView': {}, './sessionState': loadModule('sessionState.ts'), '../components/ui': ui,
+  });
+  return renderToStaticMarkup(React.createElement(Chat, { session, health, onResultsChange() {} }));
 }
 
 test('Gemini presets and the requested default render without discovery', () => {
@@ -95,31 +100,22 @@ test('Gemini presets and the requested default render without discovery', () => 
   assert.match(html, /value="gemini-3-flash-preview"/);
 });
 
-test('supported local prompts render without a provider and avoid identifiers', () => {
+// The server writes the suggestions from the column roles (see api/tests/test_profiling_eda.py).
+test('suggested questions can be asked without a provider', () => {
   const html = renderChat({ ai: { providers: [], server_configured: false, byok_allowed: false } }, {
-    results: [], overview: { rows: 3, kinds: { identifier: ['Record ID'], numeric: ['Revenue'] }, column_info: [] },
+    filename: 'sales.csv', results: [], suggestions: ['Show a histogram of Revenue'], overview: { rows: 3, kinds: {}, column_info: [] },
   });
-  assert.match(html, /Show a histogram of Revenue/);
+  assert.match(html, /<button[^>]*>Show a histogram of Revenue<\/button>/);
   assert.match(html, /id="chat-q"[^>]*placeholder="Ask about this dataset"/);
-  assert.doesNotMatch(html, /disabled=""[^>]*>Dataset overview|Provider settings|histogram of Record ID/);
+  assert.doesNotMatch(html, /disabled=""[^>]*>Show a histogram|Provider settings/);
 });
 
 test('a lookup renders identifier digits verbatim and groups measurement digits', () => {
-  const require = createRequire(import.meta.url);
-  const source = readFileSync(new URL('../src/edagent/ResultView.tsx', import.meta.url), 'utf8');
-  const code = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-  }).outputText;
-  const context = { exports: {}, require: (name) => {
-    if (name === '../components/Plot') return {};
-    if (name === '../components/ui') return {
-      DataTable: ({ rows, columns }) => React.createElement('div', null, columns.map((c) =>
-        React.createElement('span', { key: c.key }, c.format(rows[0][c.key])))),
-    };
-    return require(name);
-  } };
-  vm.runInNewContext(code, context);
-  const html = renderToStaticMarkup(React.createElement(context.exports.ResultView, { result: {
+  const DataTable = ({ rows, columns }) => React.createElement('div', null, columns.map((c) =>
+    React.createElement('span', { key: c.key }, c.format(rows[0][c.key]))));
+  const { ResultView, formatBytes } = loadModule('ResultView.tsx', { './api': {}, '../components/Plot': {}, '../components/ui': { DataTable } });
+  assert.deepEqual([512, 4300, 2500000].map(formatBytes), ['512 B', '4.3 KB', '2.50 MB']);
+  const html = renderToStaticMarkup(React.createElement(ResultView, { result: {
     operation: 'lookup_rows', column_roles: { 'Roll No': 'identifier', 'Student Code': 'identifier', Marks: 'numeric' },
     table: { columns: ['Roll No', 'Student Code', 'Marks'], rows: [{ 'Roll No': 734512809, 'Student Code': '0042', Marks: 12000 }] },
   } }));
@@ -128,19 +124,7 @@ test('a lookup renders identifier digits verbatim and groups measurement digits'
   assert.match(html, /<span>12,000<\/span>/);
 });
 
-function loadWarmup(apiExports) {
-  const require = createRequire(import.meta.url);
-  const warmupSource = readFileSync(new URL('../src/edagent/warmup.ts', import.meta.url), 'utf8');
-  const warmupCode = ts.transpileModule(warmupSource, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-  }).outputText;
-  const context = {
-    exports: {},
-    require: (name) => (name === './api' ? apiExports : require(name)),
-  };
-  vm.runInNewContext(warmupCode, context);
-  return context.exports;
-}
+const loadWarmup = (apiExports) => loadModule('warmup.ts', { './api': apiExports });
 
 const VALID_HEALTH = {
   status: 'ok',
