@@ -13,6 +13,7 @@ const GEMINI_PRESETS = [
   { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (preview)' },
 ];
 const defaultModel = (provider: string) => (provider === 'gemini' ? GEMINI_PRESETS[0].id : 'auto');
+const FREE_TIER = ['groq', 'gemini'];
 
 // What the server last observed for its own key. "Configured" means present but not yet proven to work.
 const STATUS: Record<ProviderStatus, [string, 'ok' | 'neutral' | 'warn']> = {
@@ -52,10 +53,12 @@ export function Chat({ session, health, onResultsChange }: {
   const [ai, setAi] = useState(health.ai); // refreshed after a provider failure so its status stays current
   const providers = ai.providers;
   const usable = providers.filter((p) => p.server_configured || ai.byok_allowed);
-  // The server's default (Groq) comes first; otherwise a provider the server already holds a key for.
+  // The server's default (Groq) comes first, then another free-tier provider it holds a key for.
+  // A paid provider is only used once the visitor selects it.
   const preferred = usable.find((p) => p.id === ai.default_provider);
+  const free = usable.find((p) => p.server_configured && FREE_TIER.includes(p.id));
   const [provider, setProvider] = useSessionState(sid, 'chat.provider',
-    (preferred?.server_configured ? preferred : usable.find((p) => p.server_configured) ?? preferred ?? usable[0])?.id ?? 'groq');
+    (preferred?.server_configured ? preferred : free ?? preferred)?.id ?? 'groq');
   const [model, setModel] = useSessionState(sid, 'chat.model', defaultModel(provider));
   const [discovered, setDiscovered] = useSessionState<string[]>(sid, 'chat.models', []);
   const [check, setCheck] = useSessionState<ModelCheck | null>(sid, 'chat.check', null); // last successful discovery/validation
@@ -157,18 +160,20 @@ export function Chat({ session, health, onResultsChange }: {
       <div className="space-y-4">
         <label className="flex items-start gap-2 text-sm text-ink">
           <input type="checkbox" className="mt-1" checked={allowAi} onChange={(e) => setAllowAi(e.target.checked)} />
-          <span>Allow AI planning. Questions that need AI and the column names and roles are shared with the selected provider.
-            Names and identifiers found in your file are replaced by placeholders first; remove other private details yourself.</span>
+          <span>Allow AI planning. Questions that need AI, your column names and their roles are shared with the selected provider.
+            Names from your file, identifiers, email addresses and long numbers that are recognised in a question are replaced by
+            placeholders first. Anything else you type is sent as written, so leave other private details out.</span>
         </label>
         <label className="flex items-start gap-2 text-sm text-ink">
           <input type="checkbox" className="mt-1" checked={interpret} disabled={!allowAi} onChange={(e) => setInterpret(e.target.checked)} />
-          <span>Also ask for an AI interpretation. This shares computed summary statistics (never row listings), with record names replaced.
-            It is shown only if every number it quotes matches the computed results.</span>
+          <span>Also ask for an AI interpretation. This shares computed figures (never row listings), including those of a record you
+            ask to compare, and category labels; record names and other private labels are replaced. It is withheld when a figure or comparison in it does not match the computed results; that check cannot catch every mistake.</span>
         </label>
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label htmlFor="llm-provider" className="block text-sm font-semibold text-ink">Provider</label>
             <select id="llm-provider" className="input mt-1" value={provider} disabled={busy} onChange={(e) => { setProvider(e.target.value); setByok(''); resetCheck(e.target.value); }}>
+              {!cur || !usable.includes(cur) ? <option value={provider}>Choose a provider…</option> : null}
               {usable.map((p) => <option key={p.id} value={p.id}>{p.label}{p.server_configured ? ' (server key)' : ''}</option>)}
             </select>
           </div>
@@ -284,7 +289,7 @@ export function Chat({ session, health, onResultsChange }: {
       <form onSubmit={submit} className="plate flex flex-wrap gap-2.5 p-3.5">
         <label htmlFor="chat-q" className="sr-only">Question about your dataset</label>
         <input id="chat-q" className="input min-w-0 flex-1 basis-48" maxLength={1000} placeholder="Ask about this dataset"
-          value={q} onChange={(e) => setQ(e.target.value)} disabled={busy} />
+          value={q} onChange={(e) => setQ(e.target.value)} readOnly={busy} />{/* read-only, not disabled: keyboard focus stays */}
         <button type="submit" className="btn-primary" disabled={busy || !q.trim()}>
           <Send aria-hidden className="h-4 w-4" /> {busy ? 'Analysing…' : 'Ask'}
         </button>

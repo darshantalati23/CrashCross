@@ -130,9 +130,11 @@ table{border-collapse:collapse;font-size:.85rem;margin:.5rem 0}th,td{border:1px 
 .tw{overflow-x:auto}.res{border:1px solid #e5e7eb;border-radius:8px;padding:.5rem 1rem;margin:1rem 0}.fig{min-height:300px}.fig svg{width:100%;height:auto}
 .tag{display:inline-block;background:#e7f0f7;color:#164766;border-radius:4px;padding:0 .4rem;font-size:.75rem;margin-right:.25rem}
 @media print{.fig{page-break-inside:avoid}}"""
+    # The drawing library is fetched only by reports that hold a chart; without it the static drawings remain.
     script = (f"<script src='{PLOTLY_CDN}'></script><script>(window.__figs||[]).forEach(function(f){{"
               "if(!window.Plotly)return;var box=document.getElementById(f[0]);box.textContent='';box.style.height='380px';"
-              "Plotly.newPlot(box,f[1].data,f[1].layout,{displaylogo:false,responsive:true});});</script>")
+              "Plotly.newPlot(box,f[1].data,f[1].layout,{displaylogo:false,responsive:true});});</script>"
+              if any(res.get("figure") for r in s.results for res in _bodies(r)) else "")
     return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>EDAgent report — {_esc(s.filename)}</title><style>{style}</style></head><body>{''.join(parts)}{script}</body></html>")
 

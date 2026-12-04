@@ -1,20 +1,24 @@
-# Handoff — EDAgent intelligence upgrade, 2026-12-04
+# Handoff — EDAgent Phase 2 (accuracy and production readiness), 2026-12-04
 
 ## Current state
 
-The EDAgent upgrade is on `feature/edagent-intelligence-and-analysis-upgrade`, for review by pull request into `main`.
-It is not merged or deployed. It changes only EDAgent (`api/`, `web/src/edagent/`, their tests, dependencies of the
-deployment settings and these documents); research pages, data and notebooks are untouched. See [EDAgent](EDAGENT.md)
-for behaviour and limits and [VALIDATION](VALIDATION.md) for what was measured.
+Phase 1 (the EDAgent upgrade) is merged into `main`. Phase 2 is on `feature/edagent-production-hardening`, for review
+by pull request into `main`; it is not merged or deployed. It changes only EDAgent (`api/`, `web/src/edagent/`, their
+tests and these documents); research pages, data and notebooks are untouched. See [EDAgent](EDAGENT.md) for behaviour
+and limits and [VALIDATION](VALIDATION.md) for what was measured.
 
 Next steps:
 
 1. Review and merge the pull request.
-2. Deploy the API first, then the web app, following “After merging the EDAgent upgrade” in
-   [DEPLOYMENT](DEPLOYMENT.md). Set `GROQ_API_KEY` only in the Render dashboard.
-3. Measure upload time and memory on the Render free instance; local figures are from Windows.
-4. Treat local chat accuracy on unfamiliar wording as unproven: first runs of two independent question sets scored
-   about 72–73%. Write a new unseen set before claiming more, and keep AI planning available for the rest.
+2. Deploy and run the smoke checklist under “After merging EDAgent Phase 2” in [DEPLOYMENT](DEPLOYMENT.md). Nothing in
+   this branch has run on Linux or Render; record upload times and memory there.
+3. **Chat accuracy on unfamiliar wording is low and the targets were not met.** Without AI the local planner answered
+   31% of supported turns on one sealed set and 3% on another; with Groq, 40% and 29% on random samples of each. Wrong
+   answers that do not say so were observed in every configuration. Keep AI planning offered, keep each answer's plan
+   visible, and do not claim accuracy beyond the figures in VALIDATION.
+4. Larger improvements to try next: reduce unnecessary declines and clarifications, including the over-cautious plan
+   checks listed under “Groq models”; strengthen the check on AI plans, where the last wrong answers came from; measure
+   on new sealed sets with enough Groq quota; select columns and rows in the browser for large files.
 
 CrashCross uses the final 68-page report for the Overview, six chapters, Appendices A–H, 25 figure
 captions and 46 tables. All 25 analytical figures have interactive Plotly renderings. The fixed-grid

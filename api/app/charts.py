@@ -152,7 +152,7 @@ def _histogram(c: _Chart):
     _need(c.df, c.x, {"numeric"}, "X", "histogram")
     spec = dict(c.spec)
     if not banding.requested(spec):
-        spec["bins"] = 30
+        spec.update(banding.suggested(c.df[c.x]))
     if spec.get("bins") is not None and not (spec.get("bin_width") or spec.get("bin_edges")) and not 5 <= int(spec["bins"]) <= 100:
         raise ChartError("Bins must be between 5 and 100.")
     bands = banding.make(c.df[c.x], spec)

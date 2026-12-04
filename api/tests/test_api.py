@@ -147,7 +147,7 @@ def test_charts_valid_and_invalid():
 
 def test_chat_disabled_without_configuration(monkeypatch):
     sid = upload().json()["session_id"]
-    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region contributed the most units in July?"})
+    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region is trending upward?"})
     assert r.status_code == 503 and r.json()["error"]["code"] == "ai_unavailable"
 
 
@@ -171,6 +171,7 @@ class FakeClient:
 def _fake(monkeypatch, replies):
     fake = FakeClient(replies)
     monkeypatch.setattr(type(chat_mod.settings), "server_key", lambda self, p: "test-server-key" if p == "anthropic" else "")
+    monkeypatch.setitem(chat_mod.settings.__dict__, "default_provider", "anthropic")
     monkeypatch.setattr(providers, "anthropic_client", lambda key: fake)
     return fake
 

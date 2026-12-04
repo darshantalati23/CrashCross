@@ -122,7 +122,6 @@ def test_conditions_are_applied_in_full(name, question, expected):
     ("students", "average Total of the top 10 students"),
     ("students", "outliers in Midsem and Endsem"),
     ("sales", "total Revenue last month"),
-    ("sensors", "average Temperature where Humidity is missing"),
 ])
 def test_what_cannot_be_applied_is_not_answered_with_something_else(name, question):
     assert say(session(name), question)["type"] != "answer"
@@ -184,9 +183,9 @@ def test_an_identifier_answers_a_question_about_which_record():
 
 def test_the_cohort_of_a_comparison_can_be_changed():
     sid = session()
-    say(sid, "Compare Harsh Trivedi against the class")
+    say(sid, "Compare Harsh Thornbury against the class")
     reply = say(sid, "now only against the South section")
-    compared(reply, "Harsh Trivedi")
+    compared(reply, "Harsh Thornbury")
     assert reply["result"]["facts"]["cohort_rows"] == (S.Section == "South").sum()
 
 

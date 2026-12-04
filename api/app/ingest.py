@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import json
 import re
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -22,10 +24,17 @@ from openpyxl.utils.cell import column_index_from_string
 from .config import settings
 
 SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".txt", ".json", ".jsonl", ".ndjson", ".xlsx"}
-MAX_XLSX_UNCOMPRESSED = 150 * 1024 * 1024
+# A workbook is compressed text. openpyxl holds all its shared strings at once (about three times their size at the
+# peak) and reads sheets cell by cell, so the expanded size bounds both memory and time. A 1 MB file that expanded
+# to 146 MB peaked at 535 MB, more than the whole free server has.
+MAX_XLSX_UNCOMPRESSED = 50 * 1024 * 1024
+_FORMULA = re.compile(rb"<(?:\w+:)?f[ />]")  # a formula element, with or without a namespace prefix
+_NOTE_LABEL = re.compile(r"(?i)^(?:notes?|source|updated|prepared by)\b")
+_NOTE_REASON = "Sparse text near the end resembles a note or footer."
 _CROSS_ROW = re.compile(r"\b(?:AVERAGE|SUM|COUNT|COUNTA|MEDIAN|MIN|MAX|STDEV\.?S?)\s*\(\$?[A-Z]+\$?(\d+):\$?[A-Z]+\$?(\d+)\)", re.I)
 _ROW_SUM = re.compile(r"=\s*\$?([A-Z]+)\$?(\d+)\s*\+\s*\$?([A-Z]+)\$?(\d+)\s*", re.I)
 MAX_SAFE_INTEGER = 2**53 - 1
+MAX_COLUMN_NAME = 200
 
 
 class IngestError(ValueError):
@@ -55,23 +64,60 @@ def _decode(raw: bytes) -> tuple[str, str]:
     return raw.decode("cp1252", errors="replace"), "cp1252 (fallback)"
 
 
+def _delimiter(text: str) -> str:
+    """The delimiter that splits the first lines most consistently, preferring one that also splits the header.
+
+    csv.Sniffer is not used: its patterns backtrack badly on unbalanced quotes, and a file of under
+    100 KB could hold the parser for more than a minute.
+    """
+    sample = text[:65536]
+    best, score = ",", (False, 0.0, 0)
+    for sep in ",;\t|":
+        try:
+            widths = [len(row) for row in itertools.islice(csv.reader(io.StringIO(sample), delimiter=sep), 200) if row]
+        except csv.Error:  # for example an unterminated quote that swallows the whole sample
+            continue
+        if widths:
+            usual, count = Counter(widths).most_common(1)[0]
+            if usual > 1 and (found := (widths[0] == usual, count / len(widths), usual)) > score:
+                best, score = sep, found
+    return best
+
+
+def _header_width(text: str, sep: str) -> int | None:
+    """Refuse a header too wide to name, and rows holding more values than it names. Left to itself, pandas reads the
+    surplus as row labels, which silently moves every value into the wrong column. Returns the number of columns, or
+    None when the rows could not be split here; pandas then reports what is wrong with them."""
+    try:
+        rows = (row for row in csv.reader(io.StringIO(text), delimiter=sep) if len(row) > 1 or "".join(row).strip())
+        width = len(next(rows, []))
+        if width > settings.max_columns:  # before pandas spends seconds naming the columns
+            raise IngestError(f"The file has {width:,} columns; the limit is {settings.max_columns}.")
+        for number, row in enumerate(itertools.islice(rows, settings.max_rows + 1), 1):
+            if len(row) > width and any(cell.strip() for cell in row[width:]):  # an empty surplus is harmless
+                raise IngestError(f"Data row {number:,} has more values than the header names. "
+                                  "Check the delimiter, or add a name for the extra column.")
+    except csv.Error:
+        return None
+    return width
+
+
 def _parse_delimited(raw: bytes, ext: str) -> Parsed:
     text, enc = _decode(raw)
     if not text.strip():
         raise IngestError("The file is empty.")
-    sample = text[:65536]
-    if ext == ".tsv":
-        sep = "\t"
-    else:
-        try:
-            sep = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
-        except csv.Error:
-            sep = ","
+    sep = "\t" if ext == ".tsv" else _delimiter(text)
+    width = _header_width(text, sep)
     try:
         # Read every cell as text; _tidy() converts columns only when it is lossless (keeps leading zeros).
-        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1)
+        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1,
+                         usecols=None if width is None else range(width))  # the named columns only, never surplus as labels
     except (pd.errors.ParserError, ValueError) as e:
+        if "out of memory" in str(e):  # pandas reports a failed allocation as a parsing error
+            raise MemoryError from None
         raise IngestError(f"Could not parse the file as delimited text: {str(e)[:200]}") from None
+    if not isinstance(df.index, pd.RangeIndex):
+        raise IngestError("Some rows have more values than the header names. Check the delimiter, or add a name for the extra column.")
     names = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
     return Parsed(df, "TSV" if sep == "\t" else "CSV", {"delimiter": names.get(sep, sep), "encoding": enc})
 
@@ -123,12 +169,21 @@ def _records_from_json(obj) -> tuple[pd.DataFrame, str]:
     )
 
 
+def _load_json(text: str, where: str = ""):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        place = where or f" (line {e.lineno}, column {e.colno})"
+        raise IngestError(f"Invalid JSON: {e.msg}{place}.") from None
+    except RecursionError:
+        raise IngestError(f"Invalid JSON{where}: it is nested too deeply to read.") from None
+    except ValueError:  # Python refuses to convert integers of several thousand digits
+        raise IngestError(f"Invalid JSON{where}: it holds a number too long to read.") from None
+
+
 def _parse_json(raw: bytes) -> Parsed:
     text, _ = _decode(raw)
-    try:
-        obj = json.loads(text)
-    except json.JSONDecodeError as e:
-        raise IngestError(f"Invalid JSON: {e.msg} (line {e.lineno}, column {e.colno}).") from None
+    obj = _load_json(text)
     df, layout = _records_from_json(obj)
     return Parsed(df, "JSON", {"layout": layout})
 
@@ -139,10 +194,7 @@ def _parse_jsonl(raw: bytes) -> Parsed:
     for i, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
-        try:
-            r = json.loads(line)
-        except json.JSONDecodeError as e:
-            raise IngestError(f"Invalid JSON on line {i}: {e.msg}.") from None
+        r = _load_json(line, f" on line {i}")
         if not isinstance(r, dict):
             raise IngestError(f"Line {i} is not a JSON object.")
         rows.append(r)
@@ -157,18 +209,21 @@ def _parse_xlsx(raw: bytes, sheet: str | None) -> Parsed:
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             if sum(i.file_size for i in z.infolist()) > MAX_XLSX_UNCOMPRESSED:
-                raise IngestError("The workbook expands to more than 150 MB and was rejected.")
+                raise IngestError(f"The workbook expands to more than {MAX_XLSX_UNCOMPRESSED >> 20} MB and was rejected. "
+                                  "Save the sheet as a CSV file, which needs far less memory to read.")
     except zipfile.BadZipFile:
         raise IngestError("The file is not a valid .xlsx workbook.") from None
     try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            formulas = any(_FORMULA.search(z.read(name)) for name in z.namelist() if name.lower().endswith(".xml"))
         with pd.ExcelFile(io.BytesIO(raw), engine="openpyxl") as xl:
             sheets = xl.sheet_names
             if sheet is not None and sheet not in sheets:
                 raise IngestError(f'Excel sheet "{sheet}" does not exist.')
             chosen = sheet if sheet is not None else sheets[0]
             df = xl.parse(chosen, dtype=object, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1)
-        audit = _audit_excel(raw, chosen, df)
-    except IngestError:
+        audit = _audit_excel(raw, chosen, df, formulas)
+    except (IngestError, MemoryError):
         raise
     except Exception as e:  # openpyxl raises a variety of errors on malformed files
         raise IngestError(f"Could not open the workbook: {str(e)[:200]}") from None
@@ -176,8 +231,22 @@ def _parse_xlsx(raw: bytes, sheet: str | None) -> Parsed:
     return Parsed(df, "Excel (.xlsx)", {"sheet": chosen, "sheets": sheets, "structure": audit}, notes)
 
 
-def _audit_excel(raw: bytes, sheet: str, df: pd.DataFrame) -> dict:
-    """Inspect formula text only. openpyxl does not evaluate formulas."""
+def _is_note(values: list) -> bool:
+    """One or two filled cells, one of them starting like a footnote."""
+    return len(values) <= 2 and any(isinstance(value, str) and _NOTE_LABEL.match(value.strip()) for value in values)
+
+
+def _audit_excel(raw: bytes, sheet: str, df: pd.DataFrame, formulas: bool) -> dict:
+    """Inspect formula text only. openpyxl does not evaluate formulas.
+
+    Without formulas there is only the last rows to check for notes, and the table already holds them, so the
+    workbook is not read a second time (which would double the time a large one takes).
+    """
+    if not formulas:
+        review = [{"row": k + 2, "reason": _NOTE_REASON} for k in range(max(0, len(df) - 12), len(df))
+                  if _is_note([value for value in df.iloc[k] if pd.notna(value)])]
+        return {"excluded_rows": [], "rows_to_review": review, "derived_missing_cells": [],
+                "formula_without_cached_value": 0, "row_sum_formulas": []}
     workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
     summaries, review, derived_missing, relationships, formula_without_cache = [], [], [], {}, 0
     try:
@@ -195,8 +264,8 @@ def _audit_excel(raw: bytes, sheet: str, df: pd.DataFrame) -> dict:
                         item = {"row": i, "reason": "Sparse row contains a formula aggregating earlier rows."}
                         (summaries if len(populated) == 1 or summary_label else review).append(item)
                         break
-                if i >= len(df) - 10 and any(re.match(r"(?i)^(?:notes?|source|updated|prepared by)\b", label) for label in labels):
-                    review.append({"row": i, "reason": "Sparse text near the end resembles a note or footer."})
+                if i >= len(df) - 10 and _is_note(labels):
+                    review.append({"row": i, "reason": _NOTE_REASON})
             for cell in row:
                 if cell.data_type != "f" or not isinstance(cell.value, str):
                     continue
@@ -226,7 +295,7 @@ def _tidy(p: Parsed) -> Parsed:
     seen: set[str] = set()
     cols = []
     for i, c in enumerate(df.columns):
-        name = str(c).strip() if c is not None and str(c).strip() and not str(c).startswith("Unnamed:") else f"column_{i + 1}"
+        name = str(c).strip()[:MAX_COLUMN_NAME] if c is not None and str(c).strip() and not str(c).startswith("Unnamed:") else f"column_{i + 1}"
         base, suffix = name, 1
         while name in seen:
             name = f"{base}_{suffix}"
@@ -251,6 +320,8 @@ def _tidy(p: Parsed) -> Parsed:
     structure = p.details.setdefault("structure", {"excluded_rows": [], "derived_missing_cells": []})
     structure["excluded_rows"].extend({"row": int(i) + 2, "reason": "Repeated column headers suggest a new table block."} for i in df.index[repeated.fillna(False)])
     keep = df.notna().any(axis=1)
+    if blank := int((~keep).sum()):
+        p.notes.append(f"{blank:,} entirely blank row{'s were' if blank > 1 else ' was'} left out.")
     df = df.loc[keep].copy()
     if df.empty or len(df.columns) == 0:
         raise IngestError("No data rows were found in the file.")

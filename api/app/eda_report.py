@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
+from . import bins as banding
 from .charts import ChartError, build_chart
 from .eda import analyse, unusual_values
 from .ingest import DATE_FORMATS, analysis_view
@@ -98,13 +99,6 @@ def _finding_html(finding: dict, figures: _Figures, charted: set[str]) -> str:
 
 
 # ---- charts and descriptive tables ----------------------------------------------------------------
-def _histogram(values: pd.Series, name: str) -> dict:
-    """Bins that suit the column: one per value for a short integer range, otherwise about √n."""
-    x = pd.to_numeric(values, errors="coerce").dropna()
-    if len(x) and (x == x.round()).all() and x.max() - x.min() <= 30:
-        return {"chart_type": "histogram", "x": name, "bin_width": 1}
-    return {"chart_type": "histogram", "x": name, "bins": min(30, max(5, round(len(x) ** .5)))}
-
 def _numeric_rows(view: pd.DataFrame, ov: dict) -> tuple[list[dict], list[dict]]:
     """Summary statistics and unusual-value counts for every numeric column."""
     summary, unusual = [], []
@@ -129,9 +123,9 @@ def _category_rows(view: pd.DataFrame, ov: dict) -> list[dict]:
         counts = view[c["name"]].value_counts()
         if not len(counts):
             continue
-        repeats = counts.iloc[0] > 1  # with all-distinct labels, naming a "most frequent" one says nothing
+        repeats = c["unique"] <= counts.sum() / 2  # with nearly distinct labels, naming a "most frequent" one says nothing
         rows.append({"column": c["name"], "distinct": c["unique"], "missing": c["missing"],
-                     "most frequent": str(counts.index[0]) if repeats else "every value is different",
+                     "most frequent": str(counts.index[0]) if repeats else "mostly different values",
                      "count": int(counts.iloc[0]) if repeats else None,
                      "share %": 100 * counts.iloc[0] / counts.sum() if repeats else None})
     return clean(rows)
@@ -145,8 +139,13 @@ def _executive(ov: dict, report: dict, scope: dict | None, objective: str | None
              _esc(f"{100 * ov['missing_cells'] / cells if cells else 0:.1f}% of cells are empty and "
                   f"{ov['duplicate_rows']:,} rows are exact duplicates.")]
     if objective:
-        focus = (f"findings involving {', '.join(report['focus'])} are ranked first" if report["focus"]
-                 else "it names no column of this file, so findings are ranked by strength only")
+        named = ", ".join(report["focus"])
+        if not named:
+            focus = "it names no column of this file, so findings are ranked by strength only"
+        elif any(set(report["focus"]) & set(f["columns"]) for f in report["findings"]):
+            focus = f"findings involving {named} are ranked first"
+        else:
+            focus = f"no finding involving {named} passed the reporting thresholds"
         items.append(_esc(f"Objective: “{objective}” — {focus}."))
     top = report["findings"][:3]
     items += [f"<b>{_esc(f['title'])}.</b> {_esc(f['summary'])} ({_link(f)})" for f in top]
@@ -220,7 +219,7 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
         body["distributions"].append("<h3>Categories</h3>" + _table(list(categories[0]), categories, 60, rest=_NOWHERE_ELSE))
     # Columns the objective names are charted first.
     first = lambda names: sorted(names, key=lambda name: name not in report["focus"])
-    body["distributions"] += [figures.draw(_histogram(view[name], name))
+    body["distributions"] += [figures.draw({"chart_type": "histogram", "x": name, **banding.suggested(view[name])})
                               for name in first([row["column"] for row in summary])[:histograms]]
     small = [row["column"] for row in categories if 1 < row["distinct"] <= 20]
     body["distributions"] += [figures.draw({"chart_type": "bar", "x": name}) for name in first(small)[:bars]]
@@ -238,8 +237,9 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
     add_findings("outliers")
 
     tested = [f for f in findings if f["section"] in ("relationship", "group", "temporal")]
-    body["statistics"].append(f"<p>{report['tests']:,} column pairs were tested. Pairs are reported only when the effect is "
-                              "material and, where a p-value applies, it survives adjustment for the number of tests.</p>")
+    body["statistics"].append(f"<p>{report['tests']:,} tests were run across column pairs, group comparisons and trends. A result is "
+                              "reported only when its effect is material and, where a p-value applies, it survives adjustment for "
+                              "all of those tests.</p>")
     if tested:
         body["statistics"].append(_table(["finding", "columns", "method", "result", "adjusted p", "based on"], [
             {"finding": f["id"], "columns": " × ".join(f["columns"]), "method": f["method"], "result": f["summary"],
@@ -271,8 +271,8 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
         body["reproducibility"].append("<p>Chart specifications, in figure order:</p>" + _list(
             [f"<code>{_esc(json.dumps(spec, ensure_ascii=False, default=str))}</code>" for spec in figures.specs], "ol"))
 
-    empty = {"relationships": "No strong relationship between columns was found.",
-             "groups": "No numeric column differed materially between categories.",
+    empty = {"relationships": "No relationship between columns was both strong and clear of chance after adjustment.",
+             "groups": "No difference between categories was both material and clear of chance after adjustment.",
              "trends": "No consistent trend over time was found, or the file has no date column.",
              "outliers": "There is no numeric column to check for unusual values.",
              "distributions": "There is no numeric or categorical column to summarise."}

@@ -44,6 +44,8 @@ class Settings:
     max_results_per_session: int = _int("MAX_RESULTS_PER_SESSION", 100)
     # Simple per-client-IP rate limits (requests per minute).
     upload_rate_per_min: int = _int("UPLOAD_RATE_PER_MIN", 10)
+    # All clients together: the per-client address comes from a proxy header that a client can pad.
+    upload_rate_total_per_min: int = _int("UPLOAD_RATE_TOTAL_PER_MIN", 3 * _int("UPLOAD_RATE_PER_MIN", 10))
     chat_rate_per_min: int = _int("CHAT_RATE_PER_MIN", 12)
     provider_rate_per_min: int = _int("PROVIDER_RATE_PER_MIN", 30)
     report_rate_per_min: int = _int("REPORT_RATE_PER_MIN", 6)  # per session; repeats of the same report are cached

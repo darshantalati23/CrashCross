@@ -29,6 +29,7 @@ performing performance doing stand stands standing fare fares score scores score
 get obtain obtained earn earns earned sold bought place placed contributed statistics statistic feel which appropriate
 well good bad strong weak improve improvement where area areas rank ranks ranked ranking position percentile
 find search display print view present detail details information info summary
+transaction transactions sale sales response responses sample samples case cases ones everything take takes taken took spent
 across among amongst ever recorded reading readings measurement measurements observed take taking consider keep
 bring brings brought altogether
 actually anybody anyone somebody someone else came come comes whats hows whos showing shows strongly closely
@@ -50,7 +51,7 @@ associated factor factors outlier outliers anomaly anomalies unusual overview su
 missingness columns column shape graphically visualise visualize visualisation visualization draw create generate
 monthly weekly daily yearly quarterly annually month week day year quarter time changed change changes changing
 bin bins interval intervals band bands bucket buckets range ranges width wide point points unit stacked stack grouped
-group percent percentage proportion share trendline regression fit sorted sort ascending descending order colour color
+group percent percentage percentages proportion fraction share trendline regression fit sorted sort ascending descending order colour color
 title titled label labelled quartile instead split splits breakdown broken numeric categorical category
 insight insights interesting findings finding explore analyse analyze analysis key important pattern patterns
 distinguish distinguishes differ differs difference differences
@@ -64,7 +65,10 @@ _NUMBER = re.compile(r"-?\d+(?:\.\d+)?%?")
 _GENDER = (("m", "male"), ("male", "male"), ("f", "female"), ("female", "female"))
 _SYNONYMS = {"male": "male", "males": "male", "men": "male", "boys": "male", "boy": "male",
              "female": "female", "females": "female", "women": "female", "girls": "female", "girl": "female"}
-_PERSON = re.compile(r"(?<![a-z])(name|student|employee|patient|person|member|author|player)s?(?![a-z])", re.I)
+PERSON = re.compile(r"(?<![a-z])(name|student|employee|patient|person|member|author|player)s?(?![a-z])", re.I)
+# Short words that change a question's logic. They only name a column or value when written out in full or beside it.
+_LOGIC = {"no", "not", "yes"}
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 
 
 @dataclass
@@ -86,6 +90,12 @@ def split(text: str) -> list[Word]:
     return words
 
 
+def plurals(column: str) -> tuple[str, ...]:
+    """How a question may name the whole column: "regions", "classes", "cities"."""
+    name = fold(column)
+    return (name + "s", name + "es", *([name[:-1] + "ies"] if name.endswith("y") else []))
+
+
 class Schema:
     """Column roles and the category values of one dataset."""
 
@@ -99,8 +109,9 @@ class Schema:
         self.identifiers = list(kinds.get("identifier", []))
         self.categories = [c["name"] for c in info if c["kind"] in ("categorical", "boolean") and c.get("unique", 0) <= 50]
         self.names = [c["name"] for c in info if c["kind"] in ("categorical", "text")
-                      and (c.get("role") == "entity" or _PERSON.search(c["name"]) or c.get("unique", 0) > 50)]
+                      and (c.get("role") == "entity" or PERSON.search(c["name"]) or c.get("unique", 0) > 50)]
         self._values: dict | None = None
+        self.found: dict = {}  # name searches already done; see Reading.find_name
 
     @property
     def values(self) -> dict[str, list[tuple[str, object]]]:
@@ -108,7 +119,7 @@ class Schema:
         if self._values is None:
             self._values = {}
             for column in self.categories:
-                if column in self.names and _PERSON.search(column):
+                if column in self.names and PERSON.search(column):
                     continue
                 distinct = self.df[column].dropna().unique()[:60]
                 folded = [" ".join(tokens(str(v))) for v in distinct]
@@ -124,15 +135,19 @@ class Reading:
     """The slots found in a question. Each word is consumed at most once."""
 
     def __init__(self, text: str, schema: Schema):
-        self.text, self.schema = text.strip(), schema
+        self.text, self.schema = _THOUSANDS.sub("", text.strip()), schema
         self.words = split(self.text)
         self.used = [False] * len(self.words)
         self.columns: list[tuple[int, str]] = []
         self.values: list[tuple[int, str, object]] = []
+        self.spans: dict[int, int] = {}     # where a column or value mention starts -> the word after it
         self.entity: dict | None = None     # {"column", "value", "status", "at"}
         self.records: list[dict] = []       # exact identifier filters
+        self.record_positions: list[int] = []
+        self.restriction = None             # set by conditions.restrict
         self.notes: list[str] = []
         self.low = " ".join(w.key for w in self.words)
+        self._row_nouns()
         self._columns(multiword=True)
         self._identifiers()
         self._names(strict=True)
@@ -144,7 +159,8 @@ class Reading:
         """An independent set of consumption marks over the same words and schema."""
         clone = object.__new__(Reading)
         clone.__dict__ = {**self.__dict__, "used": list(self.used), "columns": list(self.columns), "values": list(self.values),
-                          "records": list(self.records), "notes": list(self.notes),
+                          "spans": dict(self.spans), "records": list(self.records),
+                          "record_positions": list(self.record_positions), "notes": list(self.notes),
                           "entity": dict(self.entity) if self.entity else None}
         return clone
 
@@ -177,6 +193,14 @@ class Reading:
                 and w.text not in ("=", "<", ">", "<=", ">=", "-", "–", "&", "%", "vs.")]
 
     # ---- slot finding -------------------------------------------------------------------------
+    def _row_nouns(self) -> None:
+        """In a file with an "Order ID" column, "orders" means the rows, not the column of identifiers."""
+        heads = {tokens(c)[0] + "s" for c in self.schema.identifiers
+                 if len(tokens(c)) > 1 and tokens(c)[-1] in ("id", "no", "number", "code")}
+        for i, word in enumerate(self.words):
+            if word.key in heads:
+                self.used[i] = True
+
     def _columns(self, *, multiword: bool) -> None:
         columns = self.schema.columns
         sizes = range(min(5, len(self.words)), 1, -1) if multiword else (1,)
@@ -187,12 +211,15 @@ class Reading:
                     continue
                 keys = [w.key for w in part]
                 column, corrected = match_column(self.span(i, i + n), columns)
+                # "customers" or "cities" names the whole column of labels, just in the plural.
+                labelled = self.schema.categories + self.schema.names
+                whole = next((c for c in labelled if keys[0] in plurals(c)), None) if n == 1 else None
+                if not column and whole:
+                    column, corrected = whole, False
                 if not column:
                     continue
                 typed, named = tokens(self.span(i, i + n)), tokens(column)
-                # "customers" or "regions" names the whole column of labels, just in the plural.
-                plural = (n == 1 and column in self.schema.categories + self.schema.names
-                          and keys[0] in (fold(column) + "s", fold(column) + "es"))
+                plural = column == whole
                 exact = typed == named or plural
                 if not exact:
                     # Partial names and corrected spellings must not swallow ordinary words,
@@ -202,13 +229,14 @@ class Reading:
                     if corrected and (any(len(k) < 4 or k in FILLER | KEYWORDS for k in slips)
                                       or (n == 1 and keys[0] in (fold(column) + "d", fold(column) + "ed"))):
                         continue
-                    if n == 1 and keys[0] in FILLER | KEYWORDS and keys[0] not in ("marks", "mark", "student"):
+                    if n == 1 and keys[0] in FILLER | KEYWORDS | _LOGIC and keys[0] not in ("marks", "mark", "student"):
                         continue
                     if n > 1 and all(k in FILLER | KEYWORDS for k in keys):
                         continue
                 elif n == 1 and keys[0] in ("a", "i", "in", "of", "the", "is", "or", "by"):
                     continue
                 self.columns.append((i, column))
+                self.spans[i] = i + n
                 self.consume(i, i + n)
                 if corrected:
                     self.notes.append(f'Read "{self.span(i, i + n)}" as the column "{column}".')
@@ -240,6 +268,7 @@ class Reading:
                 column = next((c for c, values in known.items() if any(re.sub(r"\d", "9", v) == shape for v in list(values)[:50])), None)
             if column:
                 self.records.append({"column": column, "op": "eq", "value": word.text})
+                self.record_positions.append(i)
                 self.consume(i, i + 1)
 
     def _name_spans(self, strict: bool) -> list[tuple[int, int]]:
@@ -277,9 +306,16 @@ class Reading:
             return
 
     def find_name(self, phrase: str, columns: list[str] | None = None) -> dict | None:
+        """The best record name for a phrase. Remembered: one question tries the same phrase many times."""
+        wanted = tuple((columns or self.schema.names)[:4])
+        if (phrase, wanted) not in self.schema.found:
+            self.schema.found[phrase, wanted] = self._match_name(phrase, wanted)
+        return self.schema.found[phrase, wanted]
+
+    def _match_name(self, phrase: str, columns: tuple[str, ...]) -> dict | None:
         order = {"matched": 0, "ambiguous": 1, "suggestions": 2}
         best = None
-        for column in (columns or self.schema.names)[:4]:
+        for column in columns:
             if column not in self.schema.df:
                 continue
             _, found = match_entity(self.schema.df[column], phrase, apply_at=APPLY_NAME)
@@ -303,7 +339,7 @@ class Reading:
                 key = " ".join(t for w in self.words[i:i + n] for t in tokens(w.text))
                 near = {c for at, c in self.columns if i - 3 <= at <= i + n + 1}
                 hit = values.get(key) or values.get(_SYNONYMS.get(key, "")) or (key.endswith("s") and values.get(key[:-1])) or None
-                if hit and (len(key) == 1 or key in FILLER | KEYWORDS):
+                if hit and (len(key) == 1 or key in FILLER | KEYWORDS | _LOGIC):
                     # "A" or "No" is only a value when its column is named next to it.
                     hit = [h for h in hit if h[0] in near] or None
                     if not hit and len(key) == 1 and self.words[i].text.isupper() and key not in ("a", "i"):
@@ -314,6 +350,7 @@ class Reading:
                     continue
                 column, value = next((h for h in hit if h[0] in near), hit[0])
                 self.values.append((i, column, value))
+                self.spans[i] = i + n
                 self.consume(i, i + n)
 
     def unknown_value(self) -> tuple[str, Word] | None:
@@ -331,7 +368,7 @@ class Reading:
     def _misspelled_value(self, key: str) -> list | None:
         found = []
         for column in self.schema.categories:
-            if column not in self.schema.df or (column in self.schema.names and _PERSON.search(column)):
+            if column not in self.schema.df or (column in self.schema.names and PERSON.search(column)):
                 continue
             distinct = pd.Series(self.schema.df[column].dropna().unique(), dtype=object)
             if len(distinct) > 50:

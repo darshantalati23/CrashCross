@@ -40,7 +40,8 @@ changed in Chat.
 **Bins are explicit.** `bin_width: 10` (“intervals of 10”) gives bands ten units wide; `bins: 10` gives ten equal bands;
 `bin_edges` (“0-40, 40-60, 60-100”) gives exactly those bands. A band includes its lower edge and excludes its upper one,
 except the last, which includes both. Values that are missing or outside the bands are counted and reported. Histograms,
-banded bar and pie charts, band tables and Chat share this definition (`api/app/bins.py`).
+banded bar and pie charts, band tables and Chat share this definition (`api/app/bins.py`). A histogram with no binning
+requested gets one bar per value over a small range of whole numbers, and otherwise about √n bars, between 5 and 30.
 
 Colour groups are limited to 8. Scatter plots draw a seeded sample of at most 5,000 points, and violin outlines and long
 ECDF curves are thinned to 1,000 points; each chart says so, and its statistics and table use every value. “Values plotted
@@ -59,6 +60,12 @@ The planner answers only when the whole question is carried into the plan: every
 named column, value, name and identifier used, and no qualifier dropped (a share such as “top 10 percent”, a period such
 as “last month”, a comparison with an average or another column). Otherwise it asks, or hands the question to AI
 planning when that is allowed. This lowers, but cannot rule out, a misread; each result shows the plan and filters it ran.
+
+Which rows a question speaks of (negation, bounds and ranges, periods, missing values, thresholds on group totals, “and”
+or “or”) is read in one place, `conditions.py`, for every kind of request; logic it cannot express is reported, never
+dropped. The planner is `intent.py` (tables), `intent_charts.py` and `intent_compare.py`, with shared readings in
+`intent_slots.py`. An AI-written plan must also pass `verify.py`: it is checked against the question and the data for the
+rows analysed, invented conditions, and a missing ranking, threshold, summary or grouping.
 
 Column names, category values and names are resolved in one place (`entities.py`, `reading.py`): exact, then same words
 ignoring case and accents, words in order, initials, any order, and finally spelling. A spelling correction is applied
@@ -79,6 +86,11 @@ list, or “their” after grouped results). A new subject replaces the old one.
 a deleted session clears everything, and a role change drops state that used that column. Nothing is shared between
 sessions.
 
+A word that points elsewhere is never ignored. “His”, “her” or “its” must lead to a particular record or to the leading
+group of the question before it in the same message; “them” or “those” need something earlier to refer to. After a
+message that got no answer, such words are not read as older context; a follow-up that does build on the earlier answer
+says so and names the message it skipped.
+
 A clarification can be answered by clicking an option or in words (“yes”, “the second one”, “the one in East”, “the
 male one”, or just the identifier). An
 unanswered question is repeated once; after that the first option is used and the assumption stated. Unsupported requests
@@ -97,14 +109,21 @@ a request that names none, on a server without a Groq key, goes to the first pro
 xAI remain selectable when their server keys are set. The interface shows each provider as not configured,
 configured, working, rate limited, invalid model, authentication failed, timed out or unavailable.
 
-**What is sent for planning:** the question with record names and identifiers replaced by `ENTITY_n`, column names
-(shortened and stripped of markup) and roles, the row count, and the operation and column names of the previous step. No
-filename, rows, cell values, earlier questions or results. A provider's reply is only a plan: it must name approved
-operations with valid parameters, and the server runs it. Model output is never executed as code or SQL.
+**What is sent for planning:** the question, column names (shortened and stripped of markup) and roles, the row count,
+and the operation and column names of the previous step. No filename, rows, cell values, earlier questions or results.
+Before it is sent, record names and identifiers found in the file (including recognised misspellings), email addresses
+and numbers of ten or more digits in the question are replaced by `ENTITY_n`. **Anything else typed is sent as written**,
+including a name that is not in the file or a free-text detail, and column names and category values can themselves be
+revealing. A provider's reply is only a plan: it must name approved operations with valid parameters, and the server runs
+it. Model output is never executed as code or SQL.
 
-**AI interpretation** is a separate switch. It sends summary statistics of one result (never record listings; labels
-replaced by placeholders). The reply is shown beside the computed findings and is withheld if it quotes a number that is
-not in the evidence or claims causes, predictions or significance.
+**AI interpretation** is a separate switch. It sends the computed figures of the results (never record listings, but
+including those of a record being compared) and category labels, with record names and the values of private columns
+(names, identifiers, contact details, free text) replaced by `ITEM_n`. The reply is shown beside the computed findings
+only if `grounding.py` accepts it: each number must belong to the group, column and statistic the sentence gives it, and
+rankings, comparisons, signs and strength words must be true of the evidence; claims of causes, predictions or
+significance are refused. The check is a strict filter on common mistakes, not a proof, and it withholds some correct
+replies.
 
 Keys live in backend environment variables; `api/.env` is ignored by Git. Bring-your-own-key is off by default; when
 enabled, a key must name its provider, is used for one request and is never stored or logged. When AI fails, local
@@ -152,12 +171,17 @@ deleted from the upload page or Reports. Anyone using the same browser profile c
 
 ## Limits on the free tier
 
-Defaults: 10 MB, 200,000 rows and 300 columns per upload; 8 sessions within a 240 MB data budget; 100 saved results,
-2 MB each and 8 MB encoded per session. One upload is parsed at a time, analyses run on 2 worker threads with at most 24
-queued (then `429 server_busy`), request bodies over twice the upload limit are refused before being received, and
-uploads, chat, provider calls and reports are rate limited. Production must use one API process. A file such as the
-research extract (248,810 × 191) exceeds these limits and is not supported. Measured times and memory are in
-[VALIDATION.md](VALIDATION.md).
+Defaults: 10 MB, 200,000 rows and 300 columns per upload, and a workbook may expand to at most 50 MB; 8 sessions within
+a 240 MB data budget; 100 saved results, 2 MB each and 8 MB encoded per session. One upload is parsed at a time, and
+before it is read the sessions idle longest are dropped until at most half the budget is held. Analyses run on 2 worker
+threads with at most 24 queued (then `429 server_busy`), and NumPy uses one maths thread. Request bodies over twice the
+upload limit (2 MB for other requests) are refused as they arrive, uploads are rate limited per client and in total, and
+chat, provider calls and reports are rate limited. Production must use one API process. On a free server a large file
+takes minutes to read, especially a large workbook; the page waits up to six minutes.
+
+A file such as one of 248,810 rows × 191 columns is far beyond these limits and is not supported: reading all of it needs
+about 1 GB. Keep only the columns and rows needed and upload that extract. [VALIDATION.md](VALIDATION.md) gives the
+measurements behind these limits and the options considered for larger files.
 
 ## API
 
@@ -193,8 +217,9 @@ node --test web/scripts/test-api-timeout.mjs
 npm.cmd --prefix web run build
 ```
 
-`api/tests/datasets.py` builds synthetic students, sales, sensors and flowers tables; expected answers are computed with
-pandas, independently of the application. `benchmark.py` is the development question set. `holdout.py` and `holdout2.py`
-were written without reading the application; `measure_memory.py` times a session on files near the limits. Two opt-in
-scripts call Groq with synthetic data using the key in `api/.env`: `live_groq_smoke.py` and `live_groq_benchmark.py`
-(compares models). Results are recorded in [VALIDATION.md](VALIDATION.md).
+`api/tests/datasets.py` builds synthetic tables (students, sales, sensors, flowers and others); expected answers are
+computed with pandas, independently of the application. `benchmark.py`, `holdout.py`, `holdout2.py` and `devset.py` are
+question sets that have all been inspected during development, so they measure regressions, not generalisation.
+`measure_memory.py` times a session on files near the limits and `measure_large.py` the options for a much larger table.
+Two opt-in scripts call Groq with synthetic data using the key in `api/.env`: `live_groq_smoke.py` and
+`live_groq_benchmark.py` (compares models). Results are recorded in [VALIDATION.md](VALIDATION.md).

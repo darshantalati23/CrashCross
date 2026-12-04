@@ -45,15 +45,17 @@
 
 `main.py` routes and error shape (`{"error": {"code", "message"}}`) · `ingest.py` parsing + limits ·
 `profile.py` analytical roles and quality checks · `filters.py` and `scope.py` filtering and global filters ·
-`entities.py` name, value and column resolution · `reading.py` the slots in a question · `intent.py` local plans and
-follow-ups · `memory.py` conversation state and clarifications · `plans.py` bounded multi-step plans ·
+`entities.py` name, value and column resolution · `reading.py` the slots in a question · `conditions.py` which rows it
+speaks of · `intent.py` local table plans and follow-ups, with `intent_charts.py`, `intent_compare.py` and the shared
+`intent_slots.py` · `verify.py` the check every AI-written plan must pass · `grounding.py` the check on AI
+interpretations · `memory.py` conversation state and clarifications · `plans.py` bounded multi-step plans ·
 `operations.py` validated calculations · `statistics.py` aggregation conventions · `inference.py` tests and effect
 sizes · `eda.py` automatic findings · `bins.py` value bands · `charts.py` chart evidence · `chat.py` optional provider
 planning · `privacy.py` what a provider may see · `narrate.py` computed wording and checked AI interpretation ·
 `eda_report.py`, `report.py` and `svg.py` reports and exports · `sessions.py` retention · `config.py` env settings ·
 `util.py` JSON cleaning, bounded workers, rate limiter.
 
-A question flows `reading` → `intent` (or, with consent, `privacy` → provider → validated plan) → `plans` →
+A question flows `reading` → `intent` (or, with consent, `privacy` → provider → `verify`) → `plans` →
 `operations` / `charts` / `eda` → `narrate`. The model never computes or states a number that is shown as a finding.
 
 ## Data flow for a research figure

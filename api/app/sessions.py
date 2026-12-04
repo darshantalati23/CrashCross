@@ -109,16 +109,19 @@ class SessionStore:
         with self._lock:
             return sum(s.frame_bytes + sum(s.result_sizes) + (len(s.report[1]) if s.report else 0) for s in self._s.values()) / 1e6
 
+    def trim(self, limit_mb: float, max_sessions: int | None = None) -> None:
+        """Drop the sessions idle longest until what is held fits the limits."""
+        with self._lock:
+            while self._s and (self.memory_mb() > limit_mb or max_sessions is not None and len(self._s) > max_sessions):
+                del self._s[min(self._s.values(), key=lambda s: s.last_access).id]
+
     def create(self, **kw) -> Session:
         self.cleanup()
         need = self._mb(kw["df"])
         if need > settings.session_memory_budget_mb:
             raise MemoryError(f"This dataset needs about {need:.0f} MB in memory, more than this server allows per session.")
         with self._lock:
-            # Evict least-recently-used sessions until both the count and the memory budget fit.
-            while self._s and (len(self._s) >= settings.max_sessions or self.memory_mb() + need > settings.session_memory_budget_mb):
-                oldest = min(self._s.values(), key=lambda s: s.last_access)
-                del self._s[oldest.id]
+            self.trim(settings.session_memory_budget_mb - need, settings.max_sessions - 1)
             sid = secrets.token_urlsafe(24)
             s = Session(id=sid, frame_bytes=round(need * 1e6), **kw)
             self._s[sid] = s

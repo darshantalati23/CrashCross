@@ -65,6 +65,8 @@ Environment variables:
 | `MAX_SESSIONS` | `8` |
 | `SESSION_MEMORY_BUDGET_MB` | `240` |
 | `SESSION_TTL_MINUTES` | `60` |
+| `UPLOAD_RATE_PER_MIN` / `UPLOAD_RATE_TOTAL_PER_MIN` | *(optional)* 10 per client address and 30 for all visitors together |
+| `OPENBLAS_NUM_THREADS` | Not needed: the API sets one maths thread itself unless the host sets a value |
 | `CHAT_RATE_PER_MIN` / `PROVIDER_RATE_PER_MIN` | Defaults are 12 per IP and session, and 30 shared AI workflows per API process per minute |
 | `REPORT_RATE_PER_MIN` | Default 6 new reports per session per minute |
 | `DEFAULT_PROVIDER` / `GROQ_MODEL` | `groq` / `openai/gpt-oss-120b` (the defaults) |
@@ -128,6 +130,34 @@ No new dependencies, database or paid service. The API remains compatible with t
 4. On the live `/edagent`: upload a small CSV; ask “key insights” and a chart follow-up; generate a report and open the
    print dialog; save a copy, delete the session and resume it; with a key, allow AI planning and ask one unusual
    question. Check that `/` and one research chapter look as before.
+
+## After merging EDAgent Phase 2 (accuracy and production readiness)
+
+No new dependencies, services or required settings, and no data to migrate. **Not verified:** nothing from this change
+has run on Render, Vercel or Linux; memory and timing figures come from Windows, partly under a simulated 512 MB and
+0.1 CPU limit (see [VALIDATION.md](VALIDATION.md)).
+
+Behaviour that changes on upgrade: Excel workbooks that expand past 50 MB are refused (previously 150 MB); delimited
+files with more values in a row than the header names are refused with the row number (previously they could be read
+with values in the wrong columns); the web page waits up to six minutes for an upload; an unrecognised or incomplete
+question is more often declined or sent to AI planning instead of being half-answered.
+
+Smoke checklist, in order:
+
+1. API: `/api/health` returns `status: ok`; Groq reads `configured` (or `not_configured` without a key).
+2. Web: `/` and one research chapter look as before; `/edagent` shows **API connected**.
+3. **Try sample dataset**; move between the section tabs with the arrow keys.
+4. Chat: “average Total by Section”, then “make it a pie chart”; “compare Maya with the class”; “histogram of Total”.
+5. Upload a CSV whose rows end in a comma: columns line up. Add one extra value to a row: refused, naming the row.
+6. Generate a quick and a detailed report and open the print dialog.
+7. With a key: allow AI planning and ask one unusual question; then also allow AI interpretation. The interpretation
+   appears, or a note says why it was withheld.
+8. Upload a file near 10 MB and a medium Excel workbook; record how long each takes, and watch the Render memory graph
+   for restarts. These are the figures not yet measured on the real host.
+
+Rollback: revert the merge commit on `main` (`git revert -m 1 <merge commit>`) and push; both hosts rebuild from `main`.
+Either dashboard can also redeploy an earlier build. A restart clears open sessions; saved browser copies remain and can
+be resumed.
 
 ## Order of steps (first deployment)
 

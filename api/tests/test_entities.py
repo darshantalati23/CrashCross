@@ -13,11 +13,11 @@ STUDENTS, SALES = students(), sales()
 
 
 @pytest.mark.parametrize("typed,expected,method", [
-    ("Vishesh Shah", "VISHESH KUMAR SHAH", "ordered_tokens"),      # omitted middle name
-    ("vishesh  kumar shah", "VISHESH KUMAR SHAH", "exact"),
-    ("Vishsh Shah", "VISHESH KUMAR SHAH", "fuzzy_corrected"),      # dropped letter
-    ("Shah Vishesh", "VISHESH KUMAR SHAH", "reordered_tokens"),
-    ("Vishsh", "VISHESH KUMAR SHAH", "fuzzy_corrected"),
+    ("Velora Fenwick", "VELORA KUMAR FENWICK", "ordered_tokens"),      # omitted middle name
+    ("velora  kumar fenwick", "VELORA KUMAR FENWICK", "exact"),
+    ("Velra Fenwick", "VELORA KUMAR FENWICK", "fuzzy_corrected"),      # dropped letter
+    ("Fenwick Velora", "VELORA KUMAR FENWICK", "reordered_tokens"),
+    ("Velra", "VELORA KUMAR FENWICK", "fuzzy_corrected"),
     ("Jose Alvarez", "José Álvarez", "contiguous_tokens"),          # accents
     ("Riya Dsouza", "Riya D'Souza", "contiguous_tokens"),           # apostrophe
     ("Riya D Souza", "Riya D'Souza", "compact"),
@@ -32,8 +32,8 @@ def test_a_clearly_intended_name_resolves(typed, expected, method):
 
 
 @pytest.mark.parametrize("typed,candidates", [
-    ("V. Shah", ["VISHESH KUMAR SHAH", "Vishwa Shah"]),
-    ("Shah", ["VISHESH KUMAR SHAH", "Vishwa Shah"]),
+    ("V. Fenwick", ["VELORA KUMAR FENWICK", "Vidya Fenwick"]),
+    ("Fenwick", ["VELORA KUMAR FENWICK", "Vidya Fenwick"]),
     ("Nair", ["Priya Nair", "Priyanka Nair"]),
 ])
 def test_several_possible_people_are_listed_not_guessed(typed, candidates):
@@ -108,8 +108,8 @@ def test_exact_filters_and_ambiguous_values():
     literal = [{"column": "Section", "op": "eq", "value": "Nroth", "exact": True}]
     assert filter_rows(STUDENTS, resolve_filters(STUDENTS, ov, literal)[0]).empty
     with pytest.raises(NeedsChoice) as raised:
-        resolve_filters(STUDENTS, ov, [{"column": "Student Name", "op": "eq", "value": "Shah"}])
-    assert raised.value.candidates == ["VISHESH KUMAR SHAH", "Vishwa Shah"]
+        resolve_filters(STUDENTS, ov, [{"column": "Student Name", "op": "eq", "value": "Fenwick"}])
+    assert raised.value.candidates == ["VELORA KUMAR FENWICK", "Vidya Fenwick"]
 
 
 def test_large_vocabularies_skip_approximation_and_say_so():

@@ -233,12 +233,14 @@ def test_provider_failures_leave_local_operations_and_no_private_examples(monkey
     payload = upload("private-filename.csv", b"Name,Amount\nVery Private Entity,5\nAnother,8\n").json()
     path = f"/api/sessions/{payload['session_id']}"
     bad = {"type": "lookup_rows", "params": {"entity_column": "Name", "entity": "Very Private Entity"}}
-    fake = _fake(monkeypatch, [json.dumps(bad)])
+    fake = _fake(monkeypatch, [json.dumps(bad), json.dumps(bad)])
     request = "How does the named record rank relative to its peers by amount?"
     reply = post_chat(path, request, allow_ai=True)
     assert reply["type"] == "decline" and "reference distribution" in reply["message"]
-    submitted = fake.messages.calls[0]["messages"][0]["content"]
-    assert "Very Private Entity" not in submitted and "private-filename.csv" not in submitted
+    assert len(fake.messages.calls) == 2  # one correction is requested, and it repeats no data either
+    for call in fake.messages.calls:
+        submitted = call["messages"][0]["content"]
+        assert "Very Private Entity" not in submitted and "private-filename.csv" not in submitted
     monkeypatch.undo()
     assert post_chat(path, "Sum Amount")["explanation"] == "sum of Amount = 13."
 

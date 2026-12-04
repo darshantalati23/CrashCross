@@ -16,16 +16,18 @@ from .config import settings
 from .entities import MARGIN, fold, ratio
 from .filters import NeedsChoice
 from .ingest import analysis_view
-from .intent import answer_identifier, answer_open, comparison_requested, local_plan, plan as make_plan, step, steps_of
+from .intent import local_plan
+from .intent_compare import answer_identifier, answer_open, comparison_requested
 from .memory import MAX_REPEATS, Memory, interpret_reply
 from .narrate import INTERPRET_SYSTEM, checked_interpretation, evidence_for_ai, explain, grounded  # noqa: F401
 from .operations import OPERATIONS, OpError, run_operation
-from .plans import MAX_STEPS, TIME_BUDGET_SECONDS, StepError, check_steps, fill
-from .privacy import mask_question, restore, schema_for_provider
+from .plans import MAX_STEPS, TIME_BUDGET_SECONDS, StepError, check_steps, decline, fill, plan as make_plan, step, steps_of
+from .privacy import mask_question, private_columns, restore, schema_for_provider
 from .providers import (PROVIDERS, ChatProviderError, ChatUnavailable, Provider, get_provider, resolve_key,  # noqa: F401
                         resolve_model, GEMINI_DEFAULT_MODEL)
 from .reading import Schema
 from .util import calculate, limiter
+from .verify import review
 
 _verified_models: dict[tuple[str, str], tuple[float, dict]] = {}
 _provider_slots = asyncio.Semaphore(3)
@@ -116,8 +118,7 @@ class _Llm:
 async def _llm(provider: str | None, byok_key: str | None, model: str | None) -> _Llm:
     if byok_key and not provider and settings.allow_byok:
         raise ChatUnavailable("Select which provider your API key belongs to.")
-    if not provider and not byok_key and not settings.server_key(settings.default_provider):
-        provider = next(iter(settings.server_providers), None)  # the default has no key on this server
+    # Without a choice the default provider is used or nothing is: another one, possibly paid, is never substituted.
     p = get_provider(provider)
     key = resolve_key(p, byok_key)
     fallbacks: tuple = ()
@@ -277,6 +278,7 @@ def _pending_answer(question: str, df, overview: dict, memory: Memory) -> tuple[
 
 async def _ai_plan(question: str, df, overview: dict, memory: Memory, byok_key: str | None, provider: str | None,
                    model: str | None) -> tuple[dict, dict]:
+    """One planning call, and at most one more when the reply is unreadable or does not match the question."""
     ops = "\n".join(f"- {name}: {desc}" for name, (_, desc) in OPERATIONS.items())
     # Past filter values, entities and questions stay in the session. Follow-ups can use local state.
     last = memory.last
@@ -286,27 +288,38 @@ async def _ai_plan(question: str, df, overview: dict, memory: Memory, byok_key: 
         return {"type": "decline", "message": "The dataset schema is too large for AI planning. Try a local prompt or upload fewer columns."}, {}
     masked, labels = await calculate(mask_question, question, df, overview)
     user = f"<dataset>{schema}</dataset>\nPrevious operation metadata: {json.dumps(prior)}\nQuestion: {json.dumps(masked)}"
+    retry = ""
     async with provider_slot():
         llm = await _llm(provider, byok_key, model)
-        raw = await llm.complete(PLANNER_SYSTEM + ops, user, 1200, json_mode=True)
-        try:
-            plan = _parse_plan(raw)
-        except (ValueError, TypeError, AttributeError):
-            raw = await llm.complete(PLANNER_SYSTEM + ops, user + "\nRetry with exactly one supported JSON object.", 1200,
-                                     json_mode=True)
+        for _ in range(2):
+            raw = await llm.complete(PLANNER_SYSTEM + ops, user + retry, 1200, json_mode=True)
             try:
-                plan = _parse_plan(raw)
+                plan = restore(_parse_plan(raw), labels, renamed)
             except (ValueError, TypeError, AttributeError):
-                return {"type": "error", "message": "The AI could not produce a valid analysis plan. Try rephrasing."}, {}
-        return restore(plan, labels, renamed), {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
+                reply = {"type": "error", "message": "The AI could not produce a valid analysis plan. Try rephrasing."}
+                retry = "\nRetry with exactly one supported JSON object."
+                continue
+            if plan["type"] != "plan":
+                reply = plan
+                break
+            # An AI plan runs only if it applies what the question asks; the reasons name columns, never values.
+            found = await calculate(review, question, plan, df, overview, memory)
+            if found.refusal:
+                reply = decline(found.refusal)
+                break
+            if not found.problems:
+                reply = {**found.plan, **({"notes": found.notes} if found.notes else {})}
+                break
+            faults = "; it ".join(found.problems)
+            reply = decline(f"The AI's plan was not run because it {faults}. Try naming the columns and conditions directly.")
+            retry = f"\nYour previous plan was rejected: it {faults}. Return a corrected JSON object."
+    return reply, {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
 
 
 async def _interpretation(results: list[dict], df, overview: dict, byok_key: str | None, provider: str | None,
                           model: str | None) -> tuple[dict, str | None]:
     """An optional AI reading of the computed results. Returns (fields to add, note if there is none)."""
-    schema = Schema(df, overview)
-    text_columns = [c["name"] for c in overview["column_info"] if c["kind"] in ("text", "identifier")]
-    evidence, labels = evidence_for_ai(results, set(schema.names) | set(schema.identifiers) | set(text_columns))
+    evidence, labels = evidence_for_ai(results, await calculate(private_columns, df, overview))
     if evidence is None:
         return {}, "No AI interpretation: this result lists records or labels, which are not sent to a provider."
     try:
@@ -437,6 +450,15 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
                  interpret: bool = False, chosen_plan: dict | None = None) -> dict:
     """Answer one message. `memory` is updated in place; the caller keeps it only if this returns."""
     memory = memory or Memory()
+    reply = await _answer(question, df, overview, memory, byok_key, provider, model, allow_ai=allow_ai, interpret=interpret,
+                          chosen_plan=chosen_plan)
+    if reply["type"] in ("decline", "clarify", "error"):
+        memory.unanswered = question[:200]
+    return reply
+
+
+async def _answer(question: str, df, overview: dict, memory: Memory, byok_key: str | None, provider: str | None,
+                  model: str | None, *, allow_ai: bool = True, interpret: bool = False, chosen_plan: dict | None = None) -> dict:
     view = analysis_view(df)
     if chosen_plan:
         plan, memory.pending = chosen_plan, None
@@ -457,10 +479,6 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
             plan = {**plan, "kind": "ai"}
             if comparison_requested(question):
                 plan["message"], plan["options"] = "Which column identifies the entity, and which dataset rows form the reference cohort?", []
-        elif plan["type"] == "plan" and comparison_requested(question) \
-                and all(item["operation"] != "compare_entity" for item in steps_of(plan)):
-            # A lookup is not a comparison: the answer must include a reference distribution.
-            plan = {"type": "decline", "message": "The plan lacks a reference distribution. Specify the entity, comparison population and metric."}
     if plan["type"] != "plan":
         return {"question": question, **_reply(plan, question, memory)}
     try:
@@ -471,6 +489,8 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
     if needs:
         return {"question": question, **_reply(needs, question, memory)}
     results[0]["notes"][:0] = [*plan.get("notes", []), *notes]
+    if provider_used and memory.unanswered and memory.turns:  # an AI plan sees only the last answered step
+        results[0]["notes"].insert(0, memory.skipped())
     reply = {"question": question, "type": "answer", **computed(steps, executed, results),
              **(provider_used or {"provider": "local", "model": None})}
     memory.record(question, [_remembered(item, result) for item, result in zip(executed, results)], reply["explanation"])

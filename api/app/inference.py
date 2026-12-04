@@ -60,6 +60,14 @@ def correlation_p(r: float, n: int) -> float | None:
     return 2 * normal_sf(abs(math.atanh(r)) * math.sqrt(n - 3))
 
 
+def correlation_interval(r: float, n: int, z: float = 1.959964) -> tuple[float, float] | None:
+    """A 95% confidence interval for Pearson r, by the same transformation."""
+    if r is None or n < 10 or abs(r) >= 1:
+        return None
+    centre, spread = math.atanh(r), z / math.sqrt(n - 3)
+    return math.tanh(centre - spread), math.tanh(centre + spread)
+
+
 def kruskal(groups: list[np.ndarray]) -> dict | None:
     """Kruskal-Wallis H with tie correction; epsilon-squared is the share of rank variation between groups.
 

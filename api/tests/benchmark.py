@@ -25,7 +25,7 @@ from app.main import app
 from datasets import csv_bytes, flowers, sales, sensors, students
 
 S, SA, SE, FL = students(), sales(), sensors(), flowers()
-V = "VISHESH KUMAR SHAH"
+V = "VELORA KUMAR FENWICK"
 
 
 def mean(frame, column, **where):
@@ -82,12 +82,12 @@ CASES = [
     C("numeric", "students", T("average Total of the South section", type="answer", number=metric(mean(S, "Total", Section="South")))),
 
     # --- entity spelling and identity resolution ----------------------------------------------
-    C("entity", "students", compare("Compare Vishesh Shah with his classmates")),
-    C("entity", "students", compare("Compare Vishsh Shah with his classmates")),
-    C("entity", "students", compare("Compare Shah Vishesh with the class")),
-    C("entity", "students", compare("Compare Vishesh Kumar with peers")),
-    C("entity", "students", compare("Compare VISHESH KUMAR SHAH with the rest of the class")),
-    C("entity", "students", compare("how is vishesh shah performing compared to classmates")),
+    C("entity", "students", compare("Compare Velora Fenwick with his classmates")),
+    C("entity", "students", compare("Compare Velra Fenwick with his classmates")),
+    C("entity", "students", compare("Compare Fenwick Velora with the class")),
+    C("entity", "students", compare("Compare Velora Kumar with peers")),
+    C("entity", "students", compare("Compare VELORA KUMAR FENWICK with the rest of the class")),
+    C("entity", "students", compare("how is velora fenwick performing compared to classmates")),
     C("entity", "students", compare("Compare Priya Nair with classmates", "Priya Nair")),
     C("entity", "students", compare("Compare Mohammed Qureshi with classmates", "Mohammed Irfan Qureshi")),
     C("entity", "students", compare("Compare Jose Alvarez with classmates", "José Álvarez")),
@@ -96,11 +96,11 @@ CASES = [
     C("entity", "students", compare("Compare Ananya Iyr with classmates", "Ananya Iyer")),
     C("entity", "students", compare("Compare Sidharth Rao with classmates", "Siddharth Rao")),
     C("entity", "students", compare("Compare Lavanya Krishnann with classmates", "Lavanya Krishnan")),
-    C("entity", "students", T("Compare V. Shah with classmates", type="clarify", options=[V, "Vishwa Shah"])),
+    C("entity", "students", T("Compare V. Fenwick with classmates", type="clarify", options=[V, "Vidya Fenwick"])),
     C("entity", "students", T("Compare Aarav Mehta with classmates", type="clarify")),
     C("entity", "students", T("Compare Kiran Patil with classmates", type="clarify", options=["Kiran Patel"])),
     C("entity", "students", T("Compare Zephyr Quill with classmates", not_type="answer")),
-    C("entity", "students", T("What is the Total of Vishsh Shah?", type="answer", number=metric(71, **{"Student Name": V}))),
+    C("entity", "students", T("What is the Total of Velra Fenwick?", type="answer", number=metric(71, **{"Student Name": V}))),
     C("entity", "students", T("Show the record for roll no 21CS999", type="answer", matches=0)),
     C("entity", "students", T("Show the record for roll no 21CS012", type="answer", matches=1, contains="Ananya Iyer")),
     C("entity", "students", T("What did Priyanka Nair score in Project?", type="answer", number=metric(int(S.Project[5]), **{"Student Name": "Priyanka Nair"}))),
@@ -122,14 +122,14 @@ CASES = [
     C("column", "students", chart("histogram of endsemm", chart_type="histogram", x="Endsem")),
 
     # --- multi-turn context -----------------------------------------------------------------------
-    C("context", "students", compare("Compare Vishesh Shah with his classmates"), T("Dataset overview", type="answer", op="overview"),
+    C("context", "students", compare("Compare Velora Fenwick with his classmates"), T("Dataset overview", type="answer", op="overview"),
       compare("How did he perform in the project?", columns=["Project"])),
-    C("context", "students", compare("Compare Vishesh Shah with classmates"), compare("What about his midsem?", columns=["Midsem"])),
-    C("context", "students", compare("Compare Vishesh Shah with classmates"), T("Show missing values", type="answer"),
+    C("context", "students", compare("Compare Velora Fenwick with classmates"), compare("What about his midsem?", columns=["Midsem"])),
+    C("context", "students", compare("Compare Velora Fenwick with classmates"), T("Show missing values", type="answer"),
       compare("and in quiz?", columns=["Quiz"])),
     C("context", "students", compare("Compare Priya Nair with classmates", "Priya Nair"), compare("Do the same for Rohan Das", "Rohan Das")),
     C("context", "students", compare("Compare Priya Nair with classmates", "Priya Nair"), T("Show this graphically", type="answer", figure=True)),
-    C("context", "students", compare("Compare Vishesh Shah with classmates"), compare("Where can he improve?", explain="Project")),
+    C("context", "students", compare("Compare Velora Fenwick with classmates"), compare("Where can he improve?", explain="Project")),
     C("context", "students", chart("Show a histogram of Total", chart_type="histogram", x="Total"), chart("Change its colour to red", x="Total", colour="red")),
     C("context", "students", chart("Show a histogram of Total", x="Total"), chart("Make it intervals of 10", x="Total", bin_width=10)),
     C("context", "students", chart("Show a bar chart of Section", chart_type="bar", x="Section"), chart("Make it a pie chart", chart_type="pie", x="Section")),
@@ -137,33 +137,33 @@ CASES = [
     C("context", "students", chart("Show a histogram of Midsem", x="Midsem"), chart("Now use Endsem instead", chart_type="histogram", x="Endsem")),
     C("context", "students", T("Average Total by Section", type="answer"), T("What about Quiz?", type="answer", number=metric(mean(S, "Quiz", Section="North"), group="North"))),
     C("context", "students", T("Average Total by Section", type="answer"), T("Now by Gender", type="answer", number=metric(mean(S, "Total", Gender="F"), group="F"))),
-    C("context", "students", compare("Compare Vishesh Shah with classmates"), T("Dataset overview", type="answer"),
+    C("context", "students", compare("Compare Velora Fenwick with classmates"), T("Dataset overview", type="answer"),
       T("What is the average Total?", type="answer"), compare("How does he rank in endsem?", columns=["Endsem"])),
     C("context", "students", chart("Show a bar chart of Gender", x="Gender"), chart("Group it by Section", x="Gender", color="Section")),
     C("context", "sales", T("total Revenue by Region", type="answer"), T("only for Widget", type="answer", number=metric(total(SA, "Revenue", Region="East", Product="Widget"), group="East"))),
     C("context", "sales", chart("Show a bar chart of Product", x="Product"), chart("Make it a donut", chart_type="donut", x="Product")),
-    C("context", "students", compare("Compare Vishesh Shah with classmates"), compare("How about Karan Patel?", "Karan Patel")),
-    C("context", "students", compare("Compare Vishesh Shah with classmates"), T("reset", not_type="error"), T("How did he do in project?", not_type="answer")),
+    C("context", "students", compare("Compare Velora Fenwick with classmates"), compare("How about Karan Patel?", "Karan Patel")),
+    C("context", "students", compare("Compare Velora Fenwick with classmates"), T("reset", not_type="error"), T("How did he do in project?", not_type="answer")),
     C("context", "students", chart("Show a histogram of Total", x="Total"), T("Dataset overview", type="answer"), chart("make the chart a box plot", chart_type="box", y="Total")),
 
     # --- clarification replies ----------------------------------------------------------------------
-    C("clarify", "students", T("Compare V. Shah with classmates", type="clarify"), compare("Vishesh")),
-    C("clarify", "students", T("Compare V. Shah with classmates", type="clarify"), compare("Vishwa", "Vishwa Shah")),
-    C("clarify", "students", T("Compare V. Shah with classmates", type="clarify"), compare("the first one")),
-    C("clarify", "students", T("Compare V. Shah with classmates", type="clarify"), compare("I mean Vishesh Kumar Shah")),
+    C("clarify", "students", T("Compare V. Fenwick with classmates", type="clarify"), compare("Velora")),
+    C("clarify", "students", T("Compare V. Fenwick with classmates", type="clarify"), compare("Vidya", "Vidya Fenwick")),
+    C("clarify", "students", T("Compare V. Fenwick with classmates", type="clarify"), compare("the first one")),
+    C("clarify", "students", T("Compare V. Fenwick with classmates", type="clarify"), compare("I mean Velora Kumar Fenwick")),
     C("clarify", "students", T("Compare Kiran Patil with classmates", type="clarify"), compare("Yes", "Kiran Patel")),
     C("clarify", "students", T("Compare Kiran Patil with classmates", type="clarify"), compare("yes, use that instead", "Kiran Patel")),
     C("clarify", "students", T("Compare Aarav Mehta with classmates", type="clarify"), compare("21CS004", "Aarav Mehta", number=metric(int(S.Quiz[3]), metric="Quiz", field="target"))),
     C("clarify", "students", T("Compare Aarav Mehta with classmates", type="clarify"), compare("roll no 21CS003", "Aarav Mehta", number=metric(int(S.Quiz[2]), metric="Quiz", field="target"))),
     C("clarify", "sales", T("Predict next year's Revenue", type="clarify"), T("yes", type="answer", figure=True)),
     C("clarify", "sales", T("Predict next year's Revenue", type="clarify"), T("no", type="decline")),
-    C("clarify", "students", T("Compare V. Shah with classmates", type="clarify"), T("Dataset overview", type="answer", op="overview")),
+    C("clarify", "students", T("Compare V. Fenwick with classmates", type="clarify"), T("Dataset overview", type="answer", op="overview")),
     C("clarify", "sales", T("Predict next year's Revenue", type="clarify"), T("Yes, use that instead", type="answer", figure=True)),
 
     # --- complex analytical intentions ------------------------------------------------------------------
-    C("complex", "students", compare("How is Vishesh performing compared with the rest of the class, and where can he improve?", explain="Project")),
-    C("complex", "students", compare("Is Vishsh Shah doing well relative to classmates?")),
-    C("complex", "students", compare("Compare Vishesh Shah with the other students in the South section", cohort=int((S.Section == "South").sum()))),
+    C("complex", "students", compare("How is Velora performing compared with the rest of the class, and where can he improve?", explain="Project")),
+    C("complex", "students", compare("Is Velra Fenwick doing well relative to classmates?")),
+    C("complex", "students", compare("Compare Velora Fenwick with the other students in the South section", cohort=int((S.Section == "South").sum()))),
     C("complex", "students", chart("Show the distribution of Total in intervals of 10", x="Total", bin_width=10)),
     C("complex", "students", T("How many students are in each 10 mark band of Total?", type="answer", band_total=int(S.Total.notna().sum()))),
     C("complex", "students", chart("Pie chart of Section", chart_type="pie", x="Section")),
@@ -200,10 +200,10 @@ CASES = [
     C("chart", "students", chart("grouped bar chart of average Total by Section and Gender", chart_type="bar", x="Section", y="Total", color="Gender", barmode="group")),
 
     # --- unsupported requests -------------------------------------------------------------------------------------
-    C("unsupported", "students", T("Predict Vishesh's marks next semester", not_type="answer")),
+    C("unsupported", "students", T("Predict Velora's marks next semester", not_type="answer")),
     C("unsupported", "students", T("Write python code to train a model", type="decline")),
     C("unsupported", "students", T("Delete the rows with missing Project", type="decline")),
-    C("unsupported", "students", T("Why did Vishesh score low in Project?", not_type="answer")),
+    C("unsupported", "students", T("Why did Velora score low in Project?", not_type="answer")),
     C("unsupported", "students", T("Email these results to the class", type="decline")),
 ]
 

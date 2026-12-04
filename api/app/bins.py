@@ -140,3 +140,12 @@ def make(values: pd.Series, spec: dict) -> Bins:
             right = "]" if closed == "right" or i == len(edges) - 2 else ")"
             labels.append(f"{left}{_show(low)}, {_show(high)}{right}")
     return Bins(tuple(edges), closed, tuple(labels))
+
+
+def suggested(values: pd.Series) -> dict:
+    """Bins for a histogram when none are asked for: one per value over an integer range the rows can fill,
+    otherwise about √n of them, between 5 and 30."""
+    x = pd.to_numeric(values, errors="coerce").dropna()
+    if len(x) and (x == x.round()).all() and x.max() - x.min() <= min(30, max(10, 2 * len(x) ** .5)):
+        return {"bin_edges": list(range(int(x.min()), int(x.max()) + 2))}  # [v, v+1) for each v, the largest too
+    return {"bins": min(30, max(5, round(len(x) ** .5)))}

@@ -4,13 +4,17 @@ import io
 import re
 import zipfile
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from app import main
 from app.charts import CHART_TYPES, build_chart
+from app.eda import analyse
 from app.eda_report import SECTIONS
+from app.profile import build_overview
 from app.svg import render
-from datasets import sales, students
+from datasets import DATASETS, sales, students
 from test_api import client, upload
 from test_charts import draw
 from test_plans import session
@@ -61,11 +65,11 @@ def test_figures_are_numbered_in_reading_order():
 
 
 def test_objective_ranks_named_columns_first():
-    sid = session("students")
-    document = report(sid, objective="What relates to Attendance?").text
-    assert "findings involving Attendance are ranked first" in document
-    first = re.search(r"id='F1'><h3>.*?</h3>", document).group(0)
-    assert "Attendance" in first
+    document = report(session("flowers"), objective="What relates to sepal_length?").text
+    assert "findings involving sepal_length are ranked first" in document
+    assert "sepal_length" in re.search(r"id='F1'><h3>.*?</h3>", document).group(0)
+    sid = session("students")  # 30 rows: nothing about Attendance survives adjustment, and the report says so
+    assert "no finding involving Attendance passed" in report(sid, objective="What relates to Attendance?").text
     assert "names no column of this file" in report(sid, objective="Is anything odd?").text
 
 
@@ -139,3 +143,26 @@ def test_session_export_works_offline_and_records_filters():
     assert client.get(f"/api/sessions/{sid}/export/results.json").json()["global_filters"]["rows"] == int((S.Section == "South").sum())
     bundle = zipfile.ZipFile(io.BytesIO(client.get(f"/api/sessions/{sid}/export/bundle.zip").content))
     assert "<svg" in bundle.read("report.html").decode()
+
+
+def test_p_values_are_adjusted_for_every_test_run_not_only_the_promising_ones():
+    """Pure noise: some of 190 pairs look strong by chance, and none may be reported."""
+    rng = np.random.default_rng(6)
+    noise = pd.DataFrame(rng.normal(size=(25, 20)).round(4), columns=[f"v{i}" for i in range(20)])
+    by_chance = noise.corr().abs().to_numpy()
+    assert (by_chance[np.triu_indices(20, 1)] >= .4).sum() >= 3  # the screen alone would report these
+    report_ = analyse(noise, build_overview(noise), depth="detailed")
+    assert report_["tests"] == 190 and not [f for f in report_["findings"] if f["section"] == "relationship"]
+
+
+def test_a_reported_correlation_carries_its_interval_and_adjusted_p():
+    report_ = analyse(DATASETS["flowers"](), build_overview(DATASETS["flowers"]()), depth="detailed")
+    top = next(f for f in report_["findings"] if f["columns"] == ["petal_length", "petal_width"])
+    assert re.search(r"Pearson r = 0\.99 \(95% CI 0\.9\d to 0\.99\)", top["summary"]) and top["p_adjusted"] < .001
+
+
+def test_columns_with_gaps_share_one_finding_and_blank_rows_are_disclosed():
+    text = "a,b,c\n" + "".join(f"{i},{'' if i % 2 else i},{'' if i % 3 else i}\n" for i in range(30)) + ",,\n"
+    sid = upload("gaps.csv", text.encode()).json()["session_id"]
+    document = report(sid).text
+    assert "2 columns have missing values" in document and "1 entirely blank row was left out." in document
