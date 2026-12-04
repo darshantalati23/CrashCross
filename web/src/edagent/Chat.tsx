@@ -132,7 +132,7 @@ export function Chat({ session, health, onResultsChange }: {
         onResultsChange([...session.results.filter((r) => retained.has(r.id)), res as ChatRecord & { id: string; created: string }]);
       }
       else setTransient((t) => [...t, { ...res, _t: new Date().toISOString() } as ChatRecord]);
-      if (res.type === 'answer' || res.type === 'clarify') setQ('');
+      if (res.type === 'answer' || res.type === 'clarify' || res.type === 'note') setQ('');
       setReset(false);
       setTimeout(() => endRef.current?.scrollIntoView({ block: 'end' }), 50);
     } catch (e) {
@@ -231,6 +231,7 @@ export function Chat({ session, health, onResultsChange }: {
                 {m.type === 'clarify' && <Badge tone="accent">Needs clarification</Badge>}
                 {m.type === 'decline' && <Badge tone="warn">Not answered</Badge>}
                 {m.type === 'error' && <Badge tone="warn">Could not interpret</Badge>}
+                {m.type === 'note' && <Badge tone="neutral">Conversation</Badge>}
               </p>
               {m.type === 'answer' ? (
                 <>
@@ -251,15 +252,13 @@ export function Chat({ session, health, onResultsChange }: {
               ) : (
                 <>
                   <p className="text-ink">{m.message}</p>
-                  {m.clarification_id && m.options && m.options.length > 0 && (
+                  {m.options && m.options.length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
+                      {/* Prepared choices run directly; choices suggested by the AI are sent back as a typed answer. */}
                       {m.options.map((o, index) => <button key={o} type="button" className="btn-secondary"
                         disabled={busy}
-                        onClick={() => ask(m.question, { clarificationId: m.clarification_id, choice: index })}>{o}</button>)}
+                        onClick={() => (m.clarification_id ? ask(m.question, { clarificationId: m.clarification_id, choice: index }) : ask(o))}>{o}</button>)}
                     </div>
-                  )}
-                  {!m.clarification_id && Boolean(m.options?.length) && (
-                    <ul className="mt-2 list-disc pl-5 text-sm">{m.options?.map((option) => <li key={option}>{option}</li>)}</ul>
                   )}
                 </>
               )}

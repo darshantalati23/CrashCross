@@ -216,7 +216,7 @@ def test_chat_uses_provider_and_keeps_grounding(monkeypatch, provider, key, mode
     def handler(req):
         return httpx.Response(200, json=reply(next(texts)))
     calls = mock(monkeypatch, handler)
-    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region sold the most units?"}, headers=hdr(provider, key, model))
+    r = client.post(f"/api/sessions/{sid}/chat", json=QUESTION, headers=hdr(provider, key, model))
     b = r.json()
     assert r.status_code == 200, r.text
     assert b["type"] == "answer" and b["provider"] == provider and b["model"] == model
@@ -226,7 +226,7 @@ def test_chat_uses_provider_and_keeps_grounding(monkeypatch, provider, key, mode
 
 
 # --- Groq as the default provider ---------------------------------------------------------------
-QUESTION = {"question": "Which region sold the most units?"}
+QUESTION = {"question": "Which region would you invest in next, judging by units?"}  # needs judgement, so the local planner defers
 PLAN = json.dumps({"type": "plan", "operation": "group_aggregate", "params": {"group_by": "region", "target": "units", "agg": "sum"}})
 
 

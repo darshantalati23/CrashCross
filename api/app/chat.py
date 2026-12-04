@@ -1,4 +1,9 @@
-"""Dataset-grounded chat with validated plans and deterministic findings."""
+"""Dataset-grounded chat: a question becomes a validated plan, Python computes it, and the
+findings are written from the computed fields.
+
+The order is always: an answer to an open clarification, then the local planner, then (only when
+enabled) one AI planning call. Whatever produced the plan, `run_operation` validates it.
+"""
 
 from __future__ import annotations
 
@@ -7,10 +12,12 @@ import json
 from contextlib import asynccontextmanager
 from time import monotonic
 
-
-
 from .config import settings
-from .intent import comparison_requested, local_plan
+from .entities import MARGIN, fold, ratio
+from .filters import NeedsChoice
+from .ingest import analysis_view
+from .intent import answer_open, comparison_requested, local_plan, plan as make_plan, step, steps_of
+from .memory import MAX_REPEATS, Memory, interpret_reply
 from .operations import OPERATIONS, OpError, run_operation
 from .providers import (PROVIDERS, ChatProviderError, ChatUnavailable, Provider, get_provider, resolve_key,  # noqa: F401
                         resolve_model, GEMINI_DEFAULT_MODEL)
@@ -171,6 +178,9 @@ For an executable plan the type is always "plan". Put the operation name in "ope
 Approved operations:
 """
 
+# Only these parameters of the previous step are shared with a provider: never filter values or entities.
+_SHAREABLE = {"column", "columns", "group_by", "entity_column", "target", "agg", "chart_type", "x", "y", "color"}
+
 
 def _parse_plan(text: str) -> dict:
     text = text.strip()
@@ -244,7 +254,8 @@ def grounded(result: dict) -> str:
         field = "value" if "value" in top else "value_1"
         groups = ", ".join(_fmt(v) for k, v in top.items() if k == "group" or k.startswith("group_"))
         if top[field] is not None:
-            header = f"Highest group value for {facts['metrics'].split(', ')[0]}: {groups}, {_fmt(top[field])}."
+            extreme = "Lowest" if result.get("params", {}).get("order") == "asc" else "Highest"
+            header = f"{extreme} group value for {facts['metrics'].split(', ')[0]}: {groups}, {_fmt(top[field])}."
             if evidence["output_truncated"]:
                 return header + f" The partial table shows {evidence['results_returned']} of {evidence['results_total']} groups."
             return header
@@ -262,65 +273,176 @@ def grounded(result: dict) -> str:
 template_summary = grounded
 
 
-async def answer(question: str, _filename: str, df, overview: dict, history: list[dict], byok_key: str | None,
-                 provider: str | None = None, model: str | None = None, *, allow_ai: bool = True,
-                 chosen_plan: dict | None = None) -> dict:
-    previous = history[-1].get("plan") if history else None
-    plan = chosen_plan or local_plan(question, overview, previous)
-    provider_used = None
-    if plan is None:
-        if not allow_ai:
-            return {"type": "decline", "message": "Try a supported local prompt or enable AI planning in Provider settings."}
-        ops = "\n".join(f"- {name}: {desc}" for name, (_, desc) in OPERATIONS.items())
-        # Past filter values, entities and questions stay in the session. Follow-ups can use local state.
-        prior = {"operation": previous["operation"], "params": {k: v for k, v in previous["params"].items()
-                 if k in {"column", "columns", "group_by", "entity_column", "target", "agg", "chart_type"}}} if previous else None
-        schema = _dataset_context(overview)
-        if len(schema) > 24_000:
-            return {"type": "decline", "message": "The dataset schema is too large for AI planning. Try a local prompt or upload fewer columns."}
-        user = f"<dataset>{schema}</dataset>\nPrevious operation metadata: {json.dumps(prior)}\nQuestion: {json.dumps(question)}"
-        async with provider_slot():
-            llm = await _llm(provider, byok_key, model)
-            provider_used = {"provider": llm.provider.name, "model": llm.model}
-            raw = await llm.complete(PLANNER_SYSTEM + ops, user, 1200, json_mode=True)
+def _reply(plan: dict, question: str, memory: Memory) -> dict:
+    """A planner reply that runs nothing: clarification, refusal or reset."""
+    if plan["type"] == "reset":
+        memory.__dict__.update(Memory().__dict__)
+        return {"type": "note", "message": "Started a new analysis. Earlier names, filters and charts are no longer assumed."}
+    if plan["type"] == "decline":
+        return {"type": "decline", "message": plan["message"][:500]}
+    pending = memory.ask(question, {**plan, "message": plan["message"][:500], "options": [o[:120] for o in plan.get("options", [])]})
+    return _asked(pending)
+
+
+def _asked(pending: dict) -> dict:
+    """The open question as shown to the browser. The prepared plans stay on the server."""
+    clickable = {"clarification_id": pending["id"]} if pending["plans"] else {}
+    return {"type": "clarify", "message": pending["message"], "options": pending["options"], **clickable}
+
+
+def _pending_answer(question: str, df, overview: dict, memory: Memory) -> tuple[dict | None, str]:
+    """Apply a typed message to the open clarification. Returns (plan or None, question to answer)."""
+    pending = memory.pending
+    if not pending:
+        return None, question
+    if pending["kind"] == "open":
+        filled = answer_open(pending, question, df, overview)
+        if filled:
+            memory.pending = None
+            return filled, pending["question"]
+    kind, index = interpret_reply(pending, question)
+    plans = pending["plans"]
+    if kind == "unclear":
+        pending["repeats"] += 1
+        index = next((i for i, plan in enumerate(plans) if plan), None)
+        if pending["repeats"] < MAX_REPEATS or index is None:
+            return {"type": "ask_again"}, pending["question"]
+        note = f"The question was still open, so “{pending['options'][index]}” was assumed."
+        plans = [{**plan, "notes": [note, *plan.get("notes", [])]} if plan else None for plan in plans]
+        kind = "choose"
+    memory.pending = None  # answered, cancelled, or replaced by a new question
+    if kind == "cancel":
+        return {"type": "decline", "message": "Okay, nothing was run."}, pending["question"]
+    if not any(plans) and pending["kind"] == "choice":  # the AI asked; give it the question with the answer
+        if kind == "choose" or len(question.split()) <= 4:
+            answered = pending["options"][index] if kind == "choose" else question
+            return None, f"{pending['question']} Clarification: {answered}"
+    if kind == "choose":
+        chosen = plans[index] if index < len(plans) else None
+        return chosen or {"type": "decline", "message": "Okay, nothing was run."}, pending["question"]
+    return None, question
+
+
+async def _ai_plan(question: str, overview: dict, memory: Memory, byok_key: str | None, provider: str | None,
+                   model: str | None) -> tuple[dict, dict]:
+    ops = "\n".join(f"- {name}: {desc}" for name, (_, desc) in OPERATIONS.items())
+    # Past filter values, entities and questions stay in the session. Follow-ups can use local state.
+    last = memory.last
+    prior = {"operation": last["operation"], "params": {k: v for k, v in last["params"].items() if k in _SHAREABLE}} if last else None
+    schema = _dataset_context(overview)
+    if len(schema) > 24_000:
+        return {"type": "decline", "message": "The dataset schema is too large for AI planning. Try a local prompt or upload fewer columns."}, {}
+    user = f"<dataset>{schema}</dataset>\nPrevious operation metadata: {json.dumps(prior)}\nQuestion: {json.dumps(question)}"
+    async with provider_slot():
+        llm = await _llm(provider, byok_key, model)
+        raw = await llm.complete(PLANNER_SYSTEM + ops, user, 1200, json_mode=True)
+        try:
+            plan = _parse_plan(raw)
+        except (ValueError, TypeError, AttributeError):
+            raw = await llm.complete(PLANNER_SYSTEM + ops, user + "\nRetry with exactly one supported JSON object.", 1200,
+                                     json_mode=True)
             try:
                 plan = _parse_plan(raw)
             except (ValueError, TypeError, AttributeError):
-                raw = await llm.complete(PLANNER_SYSTEM + ops, user + "\nRetry with exactly one supported JSON object.", 1200,
-                                         json_mode=True)
-                try:
-                    plan = _parse_plan(raw)
-                except (ValueError, TypeError, AttributeError):
-                    return {"type": "error", "message": "The AI could not produce a valid analysis plan. Try rephrasing."}
-            provider_used = {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
-    if plan["type"] != "plan":
-        if plan["type"] == "clarify" and comparison_requested(question):
-            return {"type": "clarify", "message": "Which column identifies the entity, and which dataset rows form the reference cohort?"}
-        return {"type": plan["type"], "message": plan["message"][:500], "options": [o[:120] for o in plan.get("options", [])]}
-    op, params = plan["operation"], plan["params"]
-    if comparison_requested(question) and op != "compare_entity":
-        return {"type": "decline", "message": "The plan lacks a reference distribution. Specify the entity, comparison population and metric."}
+                return {"type": "error", "message": "The AI could not produce a valid analysis plan. Try rephrasing."}, {}
+        return plan, {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
+
+
+def _choice(message: str, options: list[str], plans: list[dict]) -> dict:
+    return {"type": "clarify", "message": message, "options": options, "plans": plans, "kind": "choice"}
+
+
+def _unresolved(item: dict, resolution: dict) -> dict:
+    """Ask which record was meant, or say that none matches, keeping the rest of the request."""
+    params = item["params"]
+    labels = [str(v) for v in resolution["candidates"]][:4]
+    if resolution["status"] in ("ambiguous", "suggestions") and labels:
+        plans = [make_plan(step(item["operation"], **{**params, "entity": label, "match": "eq"})) for label in labels]
+        typed, spelled = fold(str(params["entity"])), [fold(label) for label in labels]
+        if resolution["status"] == "suggestions" and (len(labels) == 1 or ratio(typed, spelled[0]) - ratio(typed, spelled[1]) >= MARGIN):
+            question = f"No record is labelled “{params['entity']}” exactly. Did you mean “{labels[0]}”?"
+            return {**_choice(question, labels, plans), "kind": "offer"}  # one clear candidate, so "yes" accepts it
+        return _choice("Which of these labels identifies the record to analyse?", labels, plans)
+    if records := resolution.get("records"):  # one label shared by several records
+        options = [f"{r['column']} {r['value']}" for r in records][:4]
+        plans = [make_plan(step(item["operation"], **{**params, "target_filters": [{**r, "op": "eq"}]})) for r in records[:4]]
+        return _choice(f"{resolution['matched_rows']} records share the label “{params['entity']}”. Which one do you mean?",
+                       options, plans)
+    message = ("More than one record uses this label. Specify a record identifier or a filter." if resolution["matched_rows"]
+               else "No matching entity was found. Check the spelling or use the Rows tab.")
+    if resolution["method"] == "fuzzy_skipped":
+        message += " Spelling suggestions are limited to columns with 10,000 distinct labels or fewer."
+    return {"type": "clarify", "message": message}
+
+
+async def _execute(item: dict, df, overview: dict) -> tuple[dict | None, dict | None]:
+    """Run one step. Returns (result, None), or (None, a reply that needs the user)."""
+    operation, params = item["operation"], item["params"]
     try:
-        result = await calculate(run_operation, op, df, overview, params)
+        result = await calculate(run_operation, operation, df, overview, params)
+    except NeedsChoice as asked:  # a filter value could mean several labels
+        plans = []
+        for value in asked.candidates[:4]:
+            filters = [dict(f) for f in params[asked.key]]
+            filters[asked.index] = {**filters[asked.index], "value": value, "exact": True}
+            plans.append(make_plan(step(operation, **{**params, asked.key: filters})))
+        return None, _choice(f"Which {asked.column} do you mean by “{asked.value}”?", [str(v) for v in asked.candidates[:4]], plans)
     except (OpError, ValueError, TypeError, OverflowError) as exc:
-        return {"type": "decline", "message": f"The requested analysis could not be run. {str(exc)[:350]}"}
+        return None, {"type": "decline", "message": f"The requested analysis could not be run. {str(exc)[:350]}"}
     resolution = result.get("resolution")
-    if resolution and (resolution["status"] in ("ambiguous", "suggestions") or (op == "compare_entity" and not result.get("table"))):
-        status = resolution["status"]
-        options = [str(v) for v in resolution["candidates"]][:4] if status in ("ambiguous", "suggestions") else []
-        if options:
-            return {"type": "clarify", "message": "Which of these labels identifies the record to analyse?",
-                    "options": options, "pending_plan": plan}
-        message = ("More than one record uses this label. Specify a record identifier or a filter." if resolution["matched_rows"]
-                   else "No matching entity was found. Check the spelling or use the Rows tab.")
-        if resolution["method"] == "fuzzy_skipped":
-            message += " Spelling suggestions are limited to columns with 10,000 distinct labels or fewer."
-        return {"type": "clarify", "message": message}
+    if resolution and (resolution["status"] in ("ambiguous", "suggestions") or (operation == "compare_entity" and not result.get("table"))):
+        return None, _unresolved(item, resolution)
     if resolution and resolution["method"] == "fuzzy_corrected":
-        resolved_name = resolution["candidates"][0]
-        result["notes"].insert(0, f'Used the dataset label “{resolved_name}” for “{params["entity"]}”.')
-        params = {**params, "entity": resolved_name, "match": "eq"}
-        plan = {**plan, "params": params}
-        result["params"] = params
-    return {"type": "answer", "plan": plan, "result": result, "explanation": grounded(result),
-            "explanation_source": "template", **(provider_used or {"provider": "local", "model": None})}
+        label = resolution["candidates"][0]
+        result["notes"].insert(0, f'Used the dataset label “{label}” for “{params["entity"]}”.')
+        result["params"] = item["params"] = {**params, "entity": label, "match": "eq"}
+    elif "params" in result:
+        item["params"] = result["params"]
+    return result, None
+
+
+def _remembered(item: dict, result: dict) -> dict:
+    """The step as follow-ups should repeat it: a resolved record is kept by its exact dataset label."""
+    resolution = result.get("resolution")
+    if not item["params"].get("entity") or not resolution or len(resolution.get("candidates", [])) != 1:
+        return item
+    return {**item, "params": {**item["params"], "entity": str(resolution["candidates"][0]), "match": "eq"}}
+
+
+async def answer(question: str, _filename: str, df, overview: dict, memory: Memory | None, byok_key: str | None,
+                 provider: str | None = None, model: str | None = None, *, allow_ai: bool = True,
+                 chosen_plan: dict | None = None) -> dict:
+    """Answer one message. `memory` is updated in place; the caller keeps it only if this returns."""
+    memory = memory or Memory()
+    if chosen_plan:
+        plan, memory.pending = chosen_plan, None
+    else:
+        view = analysis_view(df)
+        plan, question = _pending_answer(question, view, overview, memory)
+        if plan and plan["type"] == "ask_again":
+            return {"question": question, **_asked(memory.pending)}
+        plan = plan or await calculate(local_plan, question, view, overview, memory)
+    provider_used: dict = {}
+    if plan is None:
+        if not allow_ai:
+            return {"question": question, "type": "decline",
+                    "message": "Try a supported local prompt or enable AI planning in Provider settings."}
+        plan, provider_used = await _ai_plan(question, overview, memory, byok_key, provider, model)
+        if plan["type"] == "error":
+            return {"question": question, **plan}
+        if plan["type"] == "clarify" and comparison_requested(question):
+            plan = {"type": "clarify", "message": "Which column identifies the entity, and which dataset rows form the reference cohort?"}
+        elif plan["type"] == "plan" and comparison_requested(question) and plan["operation"] != "compare_entity":
+            plan = {"type": "decline", "message": "The plan lacks a reference distribution. Specify the entity, comparison population and metric."}
+    if plan["type"] != "plan":
+        return {"question": question, **_reply(plan, question, memory)}
+    steps = [dict(item) for item in steps_of(plan)]
+    result, needs = await _execute(steps[0], df, overview)
+    if needs:
+        return {"question": question, **(_reply(needs, question, memory))}
+    result["notes"][:0] = plan.get("notes", [])
+    explanation = grounded(result)
+    memory.record(question, [_remembered(steps[0], result)], explanation)
+    return {"question": question, "type": "answer", "plan": {"type": "plan", **steps[0]}, "result": result,
+            "explanation": explanation, "explanation_source": "template",
+            **(provider_used or {"provider": "local", "model": None})}

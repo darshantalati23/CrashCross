@@ -1,141 +1,802 @@
-"""Local routing for explicit, supported analytical questions."""
+"""Local planner: common questions and follow-ups become validated plans without any AI call.
+
+Each builder recognises one kind of request from the slots in `reading.py`. A plan is only
+returned when every meaningful word of the question has been accounted for; anything else is
+left to the optional AI planner, so unfamiliar phrasing is never half-answered.
+"""
+
+from __future__ import annotations
 
 import re
-from difflib import SequenceMatcher
+
+from .entities import is_slip
+from .memory import Memory
+from .reading import AGGREGATES, FILLER, KEYWORDS, Reading, Schema
+
+# Totals of these are usually meaningful; other measurements default to the mean.
+_ADDITIVE = re.compile(r"revenue|sales|amount|units|quantity|count|cost|price total|spend|profit|volume|footfall", re.I)
+_MEASURE_WORDS = re.compile(r"mark|score|grade", re.I)
+_PEOPLE = ("he", "she", "him", "his", "her", "hers", "they", "them", "their")
+_PEERS = ("classmates", "class", "peers", "peer", "rest", "others", "cohort", "everyone", "everybody")
+_COMPARE = ("compare", "compared", "comparison", "comparing", "rank", "ranks", "ranked", "percentile", "relative",
+            "perform", "performs", "performed", "performing", "performance", "doing", "stand", "standing", "fare",
+            "improve", "improvement", "versus", "vs")
+_CHARTS = (("heatmap", "heatmap"), ("donut", "donut"), ("doughnut", "donut"), ("pie", "pie"), ("histogram", "histogram"),
+           ("scatter", "scatter"), ("violin", "violin"), ("ecdf", "ecdf"), ("cumulative", "ecdf"), ("boxplot", "box"),
+           ("box", "box"), ("bar", "bar"), ("bars", "bar"), ("line", "line"))
+_CHART_NOUNS = ("chart", "charts", "plot", "plots", "graph", "graphs", "visualise", "visualize", "visualisation",
+                "visualization", "draw", "graphically")
+_COLOURS = ("red", "blue", "green", "orange", "purple", "teal", "grey", "gray", "black", "pink", "brown", "yellow", "navy")
+_INTERVALS = {"daily": "day", "day": "day", "weekly": "week", "week": "week", "monthly": "month", "month": "month",
+              "quarterly": "quarter", "quarter": "quarter", "yearly": "year", "annually": "year", "year": "year"}
+_COMPARATORS = ((("between",), "between"), (("no", "more", "than"), "lte"), (("greater", "than"), "gt"),
+                (("more", "than"), "gt"), (("higher", "than"), "gt"), (("less", "than"), "lt"), (("fewer", "than"), "lt"),
+                (("lower", "than"), "lt"), (("at", "least"), "gte"), (("at", "most"), "lte"), (("equal", "to"), "eq"),
+                (("above",), "gt"), (("over",), "gt"), (("exceeding",), "gt"), (("below",), "lt"), (("under",), "lt"),
+                (("exactly",), "eq"), ((">=",), "gte"), (("<=",), "lte"), ((">",), "gt"), (("<",), "lt"), (("=",), "eq"))
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 
 
-def plan(operation: str, **params) -> dict:
-    return {"type": "plan", "operation": operation, "params": params}
+# ---- plan shapes ----------------------------------------------------------------------------------
+def step(operation: str, **params) -> dict:
+    return {"operation": operation, "params": params}
 
 
-def _key(text: str) -> str:
-    return " ".join(text.casefold().split())
+def plan(*steps: dict) -> dict:
+    return {"type": "plan", **steps[0]} if len(steps) == 1 else {"type": "plan", "steps": list(steps)}
 
 
-def _column(query: str, columns: list[str]) -> str | None:
-    needle = _key(query).strip("`'\"")
-    exact = [name for name in columns if _key(name) == needle]
-    if exact:
-        return exact[0] if len(exact) == 1 else None
-    if not needle:
-        return None
-    partial = [name for name in columns if re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", _key(name))]
-    return partial[0] if len(partial) == 1 else None
+def steps_of(value: dict) -> list[dict]:
+    return value.get("steps") or [{"operation": value["operation"], "params": value["params"]}]
 
 
-_PEER_QUESTION = re.compile(
-    r"(?:how (?:good|well) (?:is|did) |how does |compare |where does )"
-    r"(?:(?:the )?(?P<label>student|customer|product|company|store) )?(?P<entity>.+?)"
-    r"(?: in terms of performance| perform| rank| compare)? (?:relative to|against|with|versus|to|compared (?:to|with)) "
-    r"(?:(?:his|her|their|the) )?(?:classmates|peers|class|dataset|rest of the class|overall distribution|class distribution|overall average)"
-    r"(?: (?:according|acc) to this data)?(?:[?.,;:! ]+(?:give|use|choose|pick) .*)?[?!.]*",
-    re.I,
-)
+def clarify(message: str, options=(), plans=(), *, kind: str = "choice", template: dict | None = None) -> dict:
+    return {"type": "clarify", "message": message, "options": list(options), "plans": list(plans), "kind": kind,
+            "template": template}
+
+
+def offer(message: str, label: str, alternative: dict) -> dict:
+    """State a limitation up front and offer the closest supported analysis."""
+    return clarify(f"{message} Shall I {label[0].lower()}{label[1:]} instead?", [label, "No thanks"], [alternative, None], kind="offer")
+
+
+def decline(message: str) -> dict:
+    return {"type": "decline", "message": message}
+
+
+def _choose_column(message: str, columns: list[str], make) -> dict | None:
+    return clarify(message, columns[:4], [make(c) for c in columns[:4]]) if columns else None
+
+
+# Wording that asks where one record stands in a distribution. A plan without a reference
+# population cannot answer it, so `chat.py` rejects any other AI plan for such a question.
+_PEER_COMPARISON = re.compile(
+    r"\bpercentile\b|\brelative to (?:\w+ )?(?:peers|classmates)\b|\bcompared (?:with|to) (?:the )?(?:cohort|class|average|median)\b"
+    r"|\b(?:how (?:good|well)|how does|where does|compare)\b.+\b(?:relative to|against|with|versus|vs\.?|to)\s+(?:(?:his|her|their|the) )?"
+    r"(?:classmates|peers|class\b|dataset|rest of the class|class distribution|overall (?:distribution|average))", re.I)
 _MARKS_COMPARISON = re.compile(
-    r"compare (?:the student )?(?P<entity>.+?)['’]s (?:marks|scores|grades) (?:with|against|to) "
-    r"(?:the )?(?P<statistics>[^\W\d_]+(?: and [^\W\d_]+)?)(?: (?:marks|scores|grades))?",
-    re.I,
-)
-
-
-def _summary_statistic(word: str) -> bool:
-    for term in ("mean", "median", "average"):
-        if SequenceMatcher(None, word, term).ratio() >= 0.9:
-            return True
-        if any(word == term[:i] + term[i + 1] + term[i] + term[i + 2:] for i in range(len(term) - 1)):
-            return True
-    return False
-
-
-def _marks_comparison(text: str) -> re.Match | None:
-    match = _MARKS_COMPARISON.fullmatch(text)
-    # Allow spelling slips in statistical terms only within this comparison pattern.
-    return match if match and all(_summary_statistic(w) for w in _key(match["statistics"]).split(" and ")) else None
+    r"\bcompare\b.+?['’]s (?:marks|scores|grades) (?:with|against|to) (?:the )?([a-z]+)(?: and ([a-z]+))?"
+    r"(?: (?:marks|scores|grades))?[ ?!.]*$", re.I)
 
 
 def comparison_requested(question: str) -> bool:
-    return bool(_PEER_QUESTION.fullmatch(question.strip()) or _marks_comparison(question.strip().rstrip("?! .")) or re.search(
-        r"\b(?:percentile|relative to (?:\w+ )?(?:peers|classmates)|compared (?:with|to) (?:the )?(?:cohort|class|average|median))\b",
-        question, re.I,
-    ))
+    if _PEER_COMPARISON.search(question):
+        return True
+    marks = _MARKS_COMPARISON.search(question)
+    return bool(marks) and all(any(word == term or is_slip(word, term) for term in ("mean", "median", "average"))
+                               for word in (w.casefold() for w in marks.groups() if w))
 
 
-def local_plan(question: str, overview: dict, previous: dict | None) -> dict | None:
-    text = question.strip().rstrip("?! .")
-    low = _key(text)
-    kinds = overview["kinds"]
-    numeric = kinds["numeric"]
-    columns = [item["name"] for item in overview["column_info"]]
-    if low in {"overview", "dataset overview", "summarize the dataset", "summarise the dataset", "how many rows and columns"}:
-        return plan("overview")
-    if low in {"missing values", "which columns have the most missing values", "show missingness", "show missing values"}:
-        return plan("missingness")
+# ---- requests that need no reading of the data ----------------------------------------------------
+def _meta(low: str) -> dict | None:
+    if low in ("reset", "start over", "new analysis", "start a new analysis", "clear context", "forget that", "forget this"):
+        return {"type": "reset"}
+    if re.fullmatch(r"(?:show (?:me )?(?:an? )?|give me (?:an? )?)?(?:dataset |data )?(?:overview|summary)|overview|"
+                    r"(?:summari[sz]e|describe) (?:the |this )?(?:dataset|data|file|table)|how many rows and columns|what is in (?:this|the) (?:dataset|data|file)", low):
+        return plan(step("overview"))
+    if low in ("missing values", "which columns have the most missing values", "show missingness", "show missing values",
+               "missingness", "which columns have missing values"):
+        return plan(step("missingness"))
     if low == "which numeric columns are most strongly correlated":
-        return plan("correlation")
-    if low in {"how many rows", "count rows", "how many records"}:
-        return plan("aggregate", agg="count_rows")
+        return plan(step("correlation"))
+    if low in ("how many rows", "count rows", "how many records", "count records"):
+        return plan(step("aggregate", agg="count_rows"))
+    return None
 
-    match = re.fullmatch(r"(?:summari[sz]e|describe) (.+)", text, re.I)
-    if match and (column := _column(match[1], columns)):
-        return plan("describe_column", column=column)
-    aggregation = re.sub(r"^what is (?:the )?", "", text, flags=re.I)
-    match = re.fullmatch(r"(average|mean|median|sum|minimum|maximum|standard deviation|count valid|count distinct|count missing) (?:of )?(.+?)(?: by (.+))?", aggregation, re.I)
-    if match:
-        aliases = {"average": "mean", "minimum": "min", "maximum": "max", "standard deviation": "std"}
-        agg = aliases.get(_key(match[1]), _key(match[1]).replace(" ", "_"))
-        # A column may itself contain "by"; prefer a full column match.
-        direct = _column(re.sub(r"^of\s+", "", aggregation[len(match[1]) + 1:], flags=re.I), columns)
-        if direct:
-            return plan("aggregate", agg=agg, target=direct)
-        if match[3] and (target := _column(match[2], columns)) and (group := _column(match[3], columns)):
-            return plan("group_aggregate", agg=agg, target=target, group_by=group)
-    match = re.fullmatch(r"show (?:a )?(bar chart|histogram|box plot) (?:of|for) (.+)", text, re.I)
-    if match and (column := _column(match[2], columns)):
-        chart_type = {"bar chart": "bar", "histogram": "histogram", "box plot": "box"}[_key(match[1])]
-        return plan("chart", chart_type=chart_type, **{"y" if chart_type == "box" else "x": column})
-    match = re.fullmatch(r"(?:show |find )?outliers (?:in|for) (.+)", text, re.I)
-    if match and (column := _column(match[1], numeric)):
-        return plan("outliers", column=column)
-    match = re.fullmatch(r"(?:show )?(top|bottom) (\d{1,2}) (?:records |rows )?by (.+)", text, re.I)
-    if match and (column := _column(match[3], numeric)):
-        labels = [c["name"] for c in overview["column_info"] if c.get("role") == "entity"]
-        return plan("rank", column=column, columns=(labels + kinds["identifier"])[:4], order=match[1].lower(), top_n=int(match[2]))
-    match = re.fullmatch(r"(?:show )?(daily|weekly|monthly|quarterly|yearly) (?:trend|average) (?:of|for) (.+) by (.+)", text, re.I)
-    if match and (target := _column(match[2], numeric)) and (date := _column(match[3], kinds["datetime"])):
-        interval = {"daily": "day", "weekly": "week", "monthly": "month", "quarterly": "quarter", "yearly": "year"}[_key(match[1])]
-        return plan("chart", chart_type="line", x=date, y=target, interval=interval, agg="mean")
 
-    marks_question = _marks_comparison(text)
-    match = _PEER_QUESTION.fullmatch(text) or marks_question
-    labels = [c["name"] for c in overview["column_info"] if c.get("role") == "entity"]
-    if match and match.groupdict().get("label"):
-        qualified = [c for c in labels if _key(match["label"]) in _key(c).split()]
-        labels = qualified or labels
-    metrics = [c for c in numeric if re.search(r"\b(?:marks?|grades?|scores?)\b", c, re.I)] if marks_question else numeric
-    if match and len(labels) == 1 and 0 < len(metrics) <= 20:
-        return plan("compare_entity", entity_column=labels[0], entity=match["entity"].strip(" \"'"),
-                    **({"columns": metrics} if marks_question else {}))
+def _refuse(low: str) -> dict | None:
+    if re.match(r"(?:please )?(?:can you )?(?:delete|remove|drop|erase|overwrite|edit|modify|update|replace) ", low) and \
+            re.search(r"\b(rows?|records?|values?|data|cells?|entries|columns?)\b", low) and \
+            not re.search(r"\b(chart|graph|plot|colou?r|bins?|intervals?|trendline|filter)\b", low):
+        return decline("EDAgent never edits your uploaded data. You can leave rows out of an analysis with a filter instead, "
+                       "for example “average Total for the South section”.")
+    if re.match(r"(?:please )?(?:can you )?(?:e-?mail|send|share|post|upload|publish|message|text) ", low):
+        return decline("EDAgent only analyses the uploaded file and cannot send or share anything. "
+                       "Use the Reports tab to download results.")
+    if re.search(r"\b(?:write|generate|create|give me)\b.*\b(?:code|python|sql|script)\b|\btrain\b.*\bmodel\b", low):
+        return decline("EDAgent does not write or run code or train models. It computes approved statistics, charts and reports.")
+    return None
 
-    if not previous or previous.get("operation") != "compare_entity":
+
+def _unsupported(r: Reading, memory: Memory) -> dict | None:
+    """Forecasts and causes: say so at once and offer the closest thing the data can support."""
+    forecast = r.search(r"\b(?:predict|prediction|forecast|forecasting)\b|\bnext (?:year|month|week|semester|quarter|term)\b")
+    why = r.search(r"\bwhy\b|\bwhat caus\w+\b|\breason for\b")
+    if not (forecast or why):
         return None
-    params = previous["params"].copy()
-    match = re.fullmatch(r"what about (?:(?:his|her|their|its) )?(.+)", text, re.I)
-    if match and (metric := _column(match[1], numeric)):
-        params["columns"] = [metric]
-    elif low in {"show this graphically", "chart this comparison", "show this as a chart"}:
-        params["visualize"] = True
-    elif low in {"now exclude incomplete assessments", "exclude incomplete records", "exclude incomplete assessments"}:
-        params["complete_cases"] = numeric[:20]
-    elif re.fullmatch(r"compare (?:him|her|them|it) with the top quartile", low):
-        metrics = params.get("columns") or numeric
-        totals = [c for c in metrics if "total" in _key(c).split()]
-        if len(metrics) != 1 and len(totals) != 1:
+    limitation = ("EDAgent describes the data it holds; it does not forecast future values." if forecast
+                  else "The data can show what is unusual or associated, not why it happened.")
+    schema = r.schema
+    r.late_names()
+    numeric = r.column_list(schema.numeric)
+    if r.entity and r.entity["column"] in schema.names:
+        params = {"entity_column": r.entity["column"], "entity": r.entity["value"], **({"columns": numeric} if numeric else {})}
+        return offer(limitation, "Compare the current record with the others", plan(step("compare_entity", **params)))
+    measure = (numeric or [c for c in schema.numeric if _ADDITIVE.search(c)] or schema.numeric)
+    if not measure:
+        return decline(limitation)
+    if forecast and schema.dates:
+        spec = dict(chart_type="line", x=schema.dates[0], y=measure[0], agg="sum" if _ADDITIVE.search(measure[0]) else "mean")
+        return offer(limitation, f"Show how {measure[0]} has changed over {schema.dates[0]}", plan(step("chart", **spec)))
+    if why and len(schema.numeric) > 1:
+        others = [c for c in schema.numeric if c != measure[0]][:14]
+        return offer(limitation, f"Show what moves together with {measure[0]}", plan(step("correlation", columns=[measure[0], *others])))
+    return offer(limitation, f"Show the distribution of {measure[0]}", plan(step("chart", chart_type="histogram", x=measure[0])))
+
+
+# ---- shared slot helpers --------------------------------------------------------------------------
+def _aggregates(r: Reading) -> list[str]:
+    found = []
+    if r.search(r"\bstandard deviation\b"):
+        found.append("std")
+    for i, word in enumerate(r.words):
+        if not r.used[i] and word.key in AGGREGATES and AGGREGATES[word.key] not in found:
+            found.append(AGGREGATES[word.key])
+    return found
+
+
+def _numeric_filters(r: Reading) -> list[dict]:
+    """Conditions such as "scored above 20 in Project" or "Total between 40 and 60"."""
+    keys = [w.key for w in r.words]
+    numeric = [(at, c) for at, c in sorted(r.columns) if c in r.schema.numeric]
+    filters, i = [], 0
+    while i < len(keys):
+        match = next(((words, op) for words, op in _COMPARATORS if tuple(keys[i:i + len(words)]) == words), None)
+        j = i + len(match[0]) if match else i
+        if not match or r.used[i] or j >= len(keys) or not _NUMBER.fullmatch(keys[j]) or not numeric:
+            i += 1
+            continue
+        near = ([c for at, c in numeric if i - 4 <= at < i][-1:] or [c for at, c in numeric if j < at <= j + 4][:1]
+                or [numeric[-1][1]])
+        column, value = near[0], float(keys[j])
+        if match[1] == "between":
+            if j + 2 >= len(keys) or keys[j + 1] != "and" or not _NUMBER.fullmatch(keys[j + 2]):
+                i += 1
+                continue
+            filters += [{"column": column, "op": "gte", "value": value}, {"column": column, "op": "lte", "value": float(keys[j + 2])}]
+            j += 2
+        else:
+            filters.append({"column": column, "op": match[1], "value": value})
+        r.consume(i, j + 1)
+        i = j + 1
+    return filters
+
+
+def _value_filters(r: Reading, skip: set[str] = frozenset()) -> list[dict]:
+    grouped: dict[str, list] = {}
+    for _, column, value in r.values:
+        if column not in skip and value not in grouped.setdefault(column, []):
+            grouped[column].append(value)
+    return [{"column": c, "op": "eq", "value": v[0]} if len(v) == 1 else {"column": c, "op": "in", "value": v}
+            for c, v in grouped.items() if v]
+
+
+def _binning(r: Reading) -> dict:
+    """Explicit edges, a bin width, or a bin count. A width of 10 is never read as ten bins."""
+    text = r.text.casefold()
+    ranges = re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)(?![\w.])", text)
+    if len(ranges) >= 2:
+        edges = sorted({float(v) for pair in ranges for v in pair})
+        if len(edges) == len(ranges) + 1:
+            for i, word in enumerate(r.words):
+                if re.fullmatch(r"\d+(?:\.\d+)?(?:[-–]\d+(?:\.\d+)?)?", word.key) or word.key in ("to", "-"):
+                    r.used[i] = True
+            return {"bin_edges": [int(e) if e.is_integer() else e for e in edges]}
+    nouns = r"(?:intervals?|bins?|bands?|buckets?|ranges?|steps?)"
+    width = (re.search(nouns + r"\s+(?:of\s+|with\s+|at\s+)?(?:an?\s+)?(?:width\s+|size\s+)?(?:of\s+)?(\d+(?:\.\d+)?)(?!\s*-)", text)
+             or re.search(r"(\d+(?:\.\d+)?)[\s-]*(?:marks?|points?|units?|scores?)[\s-]*(?:wide\s+)?" + nouns, text)
+             or re.search(r"width\s+(?:of\s+)?(\d+(?:\.\d+)?)", text))
+    if width:
+        r.consume_numbers(width[1])
+        return {"bin_width": float(width[1]) if "." in width[1] else int(width[1])}
+    count = re.search(r"(\d+)\s+(?:equal(?:ly)?[\s-]+(?:sized\s+|spaced\s+)?)?(?:bins|buckets|intervals|bands)\b", text)
+    if count:
+        r.consume_numbers(count[1])
+        return {"bins": int(count[1])}
+    return {}
+
+
+def _entity_as_filter(r: Reading) -> list[dict]:
+    """In a calculation, a named customer or product is a filter on the rows."""
+    if not r.entity:
+        return []
+    return [{"column": r.entity["column"], "op": "eq", "value": r.entity["value"]}]
+
+
+def _all_filters(r: Reading, skip: set[str] = frozenset()) -> list[dict]:
+    r.late_names()
+    return _value_filters(r, skip) + _numeric_filters(r) + r.records + _entity_as_filter(r)
+
+
+# ---- charts ---------------------------------------------------------------------------------------
+def _chart_type(r: Reading) -> str | None:
+    if r.has("missing", "missingness") and r.has(*_CHART_NOUNS):
+        return "missing"
+    text = r.low.replace("trend line", "trendline")
+    words = set(text.split())
+    for word, kind in _CHARTS:
+        if word in words and not (word == "line" and "fit" in words):
+            return kind
+    return None
+
+
+def _chart_options(r: Reading) -> dict:
+    """Styling and layout choices shared by new charts and changes to the previous one."""
+    options: dict = _binning(r)
+    text = r.low.replace("trend line", "trendline")
+    colour = re.search(r"\b(?:colou?r\w*|make|turn|paint)\b[^.]*?\b(" + "|".join(_COLOURS) + r")\b|(#[0-9a-f]{6})\b", r.text.casefold())
+    if colour:
+        options["colour"] = colour[1] or colour[2]
+        r.consume_numbers(options["colour"])
+    if re.search(r"\b(?:100%|percent(?:age)?) (?:stacked )?bar|\bstacked (?:to )?(?:100|percent)", text):
+        options["barmode"] = "percent"
+    elif re.search(r"\bstack(?:ed)?\b", text):
+        options["barmode"] = "stack"
+    elif re.search(r"\bgrouped\b|\bside by side\b", text):
+        options["barmode"] = "group"
+    if re.search(r"\btrendline\b|\bline of best fit\b|\bregression line\b", text):
+        options["trendline"] = True
+    if re.search(r"\bascending\b", text):
+        options["sort"] = "ascending"
+    elif re.search(r"\bdescending\b", text):
+        options["sort"] = "descending"
+    title = re.search(r"\btitled?\s+(?:it\s+)?[\"“']([^\"”']{1,100})[\"”']", r.text, re.I)
+    if title:
+        options["title"] = title[1]
+        for i, word in enumerate(r.words):
+            if word.start >= title.start(1) - 1 and word.end <= title.end(1) + 1:
+                r.used[i] = True
+    return options
+
+
+def _time_interval(r: Reading) -> str | None:
+    match = r.search(r"\b(daily|weekly|monthly|quarterly|yearly|annually)\b|\b(?:per|by|each|every) (day|week|month|quarter|year)\b")
+    return _INTERVALS[match[1] or match[2]] if match else None
+
+
+def _default_agg(r: Reading, measure: str) -> str:
+    asked = _aggregates(r)
+    if asked:
+        return asked[0]
+    if r.has("most", "contributed", "sold", "earns", "earned", "earn") or _ADDITIVE.search(measure):
+        return "sum"
+    return "mean"
+
+
+def _chart(r: Reading, memory: Memory) -> dict | None:
+    kind = _chart_type(r)
+    schema = r.schema
+    over_time = bool(r.search(r"\bover time\b|\btrend\b|\bchanged? over\b")) or _time_interval(r) is not None
+    generic = r.has(*_CHART_NOUNS)
+    distribution = r.has("distribution", "distributions")
+    if not (kind or generic or distribution or over_time or re.search(r"\b(?:bins?|intervals?|bands?|buckets?)\b", r.low)):
+        return None
+    if r.search(r"\bhow many\b|\bcount\b|\bnumber of\b") and not kind:
+        return None
+    options = _chart_options(r)
+    numeric, dates = r.column_list(schema.numeric), r.column_list(schema.dates)
+    groups = r.column_list(schema.categories + [n for n in schema.names if n not in schema.categories])
+    if not kind:
+        if over_time and (dates or schema.dates):
+            kind = "line"
+        elif any(k in options for k in ("bins", "bin_width", "bin_edges")) or (distribution and numeric):
+            kind = "histogram"
+        elif distribution and groups:
+            kind = "bar"
+        elif generic:
+            if r.has("this", "that", "it") and not (numeric or groups):
+                return None
+            kind = "scatter" if len(numeric) >= 2 else "bar" if groups else "histogram"
+        else:
             return None
-        params["top_quartile_of"] = (totals or metrics)[0]
-    elif match := re.fullmatch(r"(?:do the same|same comparison) for (.+)", text, re.I):
-        params["entity"] = match[1].strip(" \"'")
-        params.pop("target_filters", None)
-        params.pop("match", None)
-    else:
+    if kind == "line" and numeric == [] and schema.dates == [] and not dates:
         return None
-    return plan("compare_entity", **params)
+    spec: dict = {"chart_type": kind}
+    interval = _time_interval(r)
+    if kind == "heatmap":
+        if len(numeric) >= 2:
+            spec["columns"] = numeric[:15]
+    elif kind == "missing":
+        pass
+    elif kind == "scatter":
+        if len(numeric) < 2:
+            return clarify("A scatter plot needs two numeric columns. Which two?", template=None) if numeric else None
+        spec.update(x=numeric[0], y=numeric[1], color=groups[0] if groups else None)
+    elif kind in ("histogram", "ecdf"):
+        if not numeric and groups and kind == "histogram":
+            spec.update(chart_type="bar", x=groups[0])
+        elif not numeric:
+            return _choose_column(f"Which column should the {kind} show?", schema.numeric,
+                                  lambda c: plan(step("chart", **spec, x=c, **options)))
+        else:
+            spec.update(x=numeric[0], color=groups[0] if groups else None)
+    elif kind in ("box", "violin"):
+        if not numeric:
+            return _choose_column(f"Which measurement should the {kind} plot show?", schema.numeric,
+                                  lambda c: plan(step("chart", **spec, y=c, x=groups[0] if groups else None)))
+        spec.update(y=numeric[0], x=groups[0] if groups else None)
+    elif kind == "line":
+        x = (dates or schema.dates[:1] or numeric[1:2])
+        if not x:
+            return None
+        measures = [c for c in numeric if c != x[0]]
+        spec.update(x=x[0], y=measures[0] if measures else None, color=groups[0] if groups else None, interval=interval)
+        if measures and (asked := _aggregates(r)):
+            spec["agg"] = asked[0]
+    else:  # bar, pie, donut
+        measures = numeric
+        if groups:
+            spec["x"] = groups[0]
+            if kind == "bar" and len(groups) > 1:
+                spec["color"] = groups[1]
+            if measures:
+                spec.update(y=measures[0], agg=_default_agg(r, measures[0]))
+        elif measures:
+            spec["x"] = measures[0]
+        else:
+            return _choose_column(f"Which column should the {kind} chart show?", schema.categories,
+                                  lambda c: plan(step("chart", **spec, x=c, **options)))
+    top = re.search(r"\btop (\d{1,3})\b", r.low)
+    if top:
+        spec["top_n"] = int(top[1])
+        r.consume_numbers(top[1])
+    r.late_names()
+    used = {spec.get("x"), spec.get("color")}
+    filters = _value_filters(r, skip=used - {None}) + _numeric_filters(r) + _entity_as_filter(r)
+    spec = {k: v for k, v in {**spec, **options}.items() if v is not None}
+    return plan(step("chart", **spec, **({"filters": filters} if filters else {})))
+
+
+def _converted(spec: dict, kind: str) -> dict:
+    """Carry the previous chart's columns over to another chart type."""
+    spec, old = dict(spec), spec.get("chart_type")
+    if kind in ("box", "violin") and old in ("histogram", "ecdf", None):
+        spec["y"], spec["x"] = spec.get("x"), spec.pop("color", None)
+    elif kind in ("histogram", "ecdf") and old in ("box", "violin"):
+        spec["x"], spec["color"], spec["y"] = spec.get("y"), spec.get("x"), None
+    elif kind in ("histogram", "ecdf") and old in ("bar", "pie", "donut") and spec.get("y"):
+        spec["x"], spec["y"] = spec["y"], None
+    if kind not in ("bar", "line", "pie", "donut"):
+        spec.pop("agg", None)
+    if kind not in ("histogram", "bar", "pie", "donut"):
+        for key in ("bins", "bin_width", "bin_edges"):
+            spec.pop(key, None)
+    if kind != "bar":
+        spec.pop("barmode", None)
+    if kind != "scatter":
+        spec.pop("trendline", None)
+    if kind != "line":
+        spec.pop("interval", None)
+    spec["chart_type"] = kind
+    return {k: v for k, v in spec.items() if v is not None}
+
+
+def _previous_chart(memory: Memory) -> dict | None:
+    """The chart being discussed: the last one drawn, or one implied by the last grouped table."""
+    if memory.last and memory.last["operation"] in ("group_aggregate", "value_counts") and memory.query:
+        p = memory.query["params"]
+        if memory.query["operation"] == "value_counts":
+            return {"chart_type": "bar", "x": p["column"]}
+        keys = p["group_by"] if isinstance(p["group_by"], list) else [p["group_by"]]
+        spec = {"chart_type": "bar", "x": keys[0], "color": keys[1] if len(keys) > 1 else None, "y": p.get("target"),
+                "agg": p.get("agg"), "filters": p.get("filters")}
+        return {k: v for k, v in spec.items() if v}
+    return dict(memory.chart) if memory.chart else None
+
+
+def _follow_up_chart(r: Reading, memory: Memory) -> dict | None:
+    base = _previous_chart(memory)
+    if not base:
+        return None
+    refers = bool(r.has("it", "that", "this", "instead") or r.search(r"\b(?:the|this|that|same) (?:chart|graph|plot)\b")
+                  or re.match(r"(?:now|change|make|switch|turn|add|use|stack|group|split|sort|colou?r)\b", r.low))
+    if not refers:
+        return None
+    kind = _chart_type(r)
+    options = _chart_options(r)
+    regroup = r.search(r"\b(?:group|split|colou?r|break)(?:ed)? (?:it |this |them |that )?(?:down )?by\b")
+    columns = r.column_list()
+    swap = r.has("instead") and columns
+    if not (kind or options or regroup or swap):
+        return None
+    spec = _converted(base, kind) if kind else base
+    if columns:
+        if regroup:
+            spec["color"] = columns[-1]
+        elif r.column_list(r.schema.numeric):
+            measure = r.column_list(r.schema.numeric)[0]
+            spec["y" if spec["chart_type"] in ("box", "violin") or spec.get("y") else "x"] = measure
+        else:
+            spec["x"] = columns[0]
+    if "barmode" in options and spec["chart_type"] != "bar":
+        spec = _converted(spec, "bar")
+    for key in ("bins", "bin_width", "bin_edges"):
+        if any(k in options for k in ("bins", "bin_width", "bin_edges")):
+            spec.pop(key, None)
+    if any(k in options for k in ("bins", "bin_width", "bin_edges")) and spec["chart_type"] not in ("histogram", "bar", "pie", "donut"):
+        spec = _converted(spec, "histogram")
+    spec.update(options)
+    filters = _value_filters(r, skip={spec.get("x"), spec.get("color")} - {None})
+    if filters:
+        spec["filters"] = filters
+    return plan(step("chart", **{k: v for k, v in spec.items() if v is not None}))
+
+
+# ---- comparisons ----------------------------------------------------------------------------------
+def _record_target(r: Reading) -> dict | None:
+    """How to compare the one record named by an identifier."""
+    column, value = r.records[0]["column"], r.records[0]["value"]
+    rows = r.schema.df[r.schema.df[column].astype("string").str.casefold() == str(value).casefold()]
+    if len(rows) != 1 or not r.schema.names:
+        return None
+    name = r.schema.names[0]
+    return {"entity_column": name, "entity": str(rows[name].iloc[0]), "target_filters": r.records[:1]}
+
+
+def answer_open(pending: dict, text: str, df, overview: dict) -> dict | None:
+    """Fill an open question ("Who do you mean?") from a reply that is only a name or identifier."""
+    text = re.sub(r"(?i)^\s*(?:i meant?|it'?s|its|for|use)\s+", "", text.strip()).strip(" .?!")
+    r = Reading(text, Schema(df, overview))
+    template = steps_of(pending["template"])[0]
+    if r.records and not r.leftover():
+        target = _record_target(r)
+    else:
+        r.late_names()
+        if r.entity and r.entity["column"] in r.schema.names and not r.leftover() and not _aggregates(r):
+            target = {"entity_column": r.entity["column"], "entity": r.entity["value"]}
+        elif r.schema.names and re.fullmatch(r"(?:[A-Z][\w.'’-]*\s*){1,5}", text) and text.split()[0].casefold() not in KEYWORDS | FILLER:
+            target = {"entity_column": r.schema.names[0], "entity": text}  # unknown label: the search reports it
+        else:
+            return None
+    return plan(step(template["operation"], **{**template["params"], **target})) if target else None
+
+
+def _comparison_params(r: Reading, column: str, value: str) -> dict:
+    params: dict = {"entity_column": column, "entity": value}
+    metrics = r.column_list(r.schema.numeric)
+    if not metrics and r.has("marks", "mark", "scores", "score", "grades", "grade"):
+        metrics = [c for c in r.schema.numeric if _MEASURE_WORDS.search(c)]
+    numeric_filters = _numeric_filters(r)
+    if numeric_filters:
+        metrics = [m for m in metrics if m not in {f["column"] for f in numeric_filters}]
+    if metrics:
+        params["columns"] = metrics[:20]
+    cohort = _value_filters(r, skip={column}) + numeric_filters
+    if cohort:
+        params["filters"] = cohort
+    if r.has(*_CHART_NOUNS):
+        params["visualize"] = True
+    if r.search(r"\btop quartile\b"):
+        choose = metrics or r.schema.numeric
+        totals = [c for c in choose if "total" in c.casefold()]
+        if len(choose) == 1 or len(totals) == 1:
+            params["top_quartile_of"] = (totals or choose)[0]
+    if r.has("exclude", "excluding") and r.has("incomplete"):
+        params["complete_cases"] = r.schema.numeric[:20]
+    return params
+
+
+def _compare(r: Reading, memory: Memory) -> dict | None:
+    peers, doing = r.has(*_PEERS), r.has(*_COMPARE)
+    if not (peers or doing) or not r.schema.names:
+        return None
+    r.late_names()
+    if r.entity and r.entity["column"] in r.schema.names:
+        return plan(step("compare_entity", **_comparison_params(r, r.entity["column"], r.entity["value"])))
+    if r.records:  # a record named by identifier
+        target = _record_target(r)
+        if not target:
+            return None
+        params = _comparison_params(r, target["entity_column"], target["entity"])
+        return plan(step("compare_entity", **params, target_filters=target["target_filters"]))
+    named = re.match(r"(?i)(?:please )?compare (.+?)(?:['’]s [\w ]+?)? (?:with|to|against|versus|vs\.?) (?:the |his |her |their )?"
+                     r"(?:rest|class|classmates|peers|others|other \w+|everyone|cohort|dataset)\b", r.text)
+    if named and named[1][:1].isupper() and not r.has(*_PEOPLE):
+        for i, word in enumerate(r.words):
+            if named.start(1) <= word.start < named.end(1):
+                r.used[i] = True
+        return plan(step("compare_entity", **_comparison_params(r, r.schema.names[0], named[1])))
+    return None
+
+
+def _follow_up_compare(r: Reading, memory: Memory) -> dict | None:
+    people = r.has(*_PEOPLE)
+    compared = bool(memory.last and memory.last["operation"] == "compare_entity")  # "this" is the comparison
+    if not memory.entity:
+        if people and r.schema.names and (r.has(*_COMPARE) or r.column_list(r.schema.numeric)):
+            r.late_names()
+            if not r.entity:
+                params = _comparison_params(r, r.schema.names[0], "")
+                return clarify("Who do you mean? Type a name or an identifier.", kind="open",
+                               template=plan(step("compare_entity", **params)))
+        return None
+    base = {"entity_column": memory.entity["column"], "entity": memory.entity["value"], "match": "eq",
+            **({"target_filters": memory.entity["target_filters"]} if memory.entity.get("target_filters") else {}),
+            **(memory.comparison or {})}
+    if compared:
+        previous = memory.last["params"]
+        if re.fullmatch(r"(?:now )?(?:show|chart|plot|graph|visuali[sz]e) (?:this|that|it)(?: comparison)?(?: graphically| as a (?:bar )?(?:chart|graph|plot))?[ .?!]*|show (?:this|that|it) graphically", r.low):
+            return plan(step("compare_entity", **{**previous, "visualize": True}))
+        if r.has("incomplete") and r.has("exclude", "excluding"):
+            r.consume_numbers("assessments", "assessment", "scores")
+            return plan(step("compare_entity", **{**previous, "complete_cases": r.schema.numeric[:20]}))
+        if r.search(r"\btop quartile\b"):
+            metrics = previous.get("columns") or r.schema.numeric
+            totals = [c for c in metrics if "total" in c.casefold()]
+            if len(metrics) == 1 or len(totals) == 1:
+                return plan(step("compare_entity", **{**previous, "top_quartile_of": (totals or metrics)[0]}))
+    other = re.fullmatch(r"(?i)(?:and |now )?(?:do (?:the )?same(?: comparison)? for|same(?: comparison| thing)? for|how about|what about|and for|now for) (.+?)[ .?!]*", r.text)
+    comparing = memory.focus == "compare"  # an overview or chart in between does not change the subject
+    if other and comparing:
+        r.late_names()
+        if r.entity and r.entity["column"] in r.schema.names:
+            return plan(step("compare_entity", **(memory.comparison or {}), entity_column=r.entity["column"], entity=r.entity["value"]))
+    metrics = r.column_list(r.schema.numeric)
+    if not metrics and r.has("marks", "mark", "scores", "grades"):
+        metrics = [c for c in r.schema.numeric if _MEASURE_WORDS.search(c)]
+    about_person = people and (r.has(*_COMPARE) or r.has("do", "did", "about", "score", "scored", "get", "got") or metrics)
+    fragment = (memory.focus in ("compare", "lookup") and metrics and not _aggregates(r)
+                and re.match(r"(?:and|what about|how about|now|also|only|just|in)\b", r.low))
+    if not (about_person or fragment) or r.entity:
+        return None
+    wants_value = memory.focus == "lookup" if fragment else r.has("score", "scored", "get", "got") and not comparing
+    if wants_value and not r.has(*_COMPARE):
+        return plan(step("lookup_rows", entity_column=base["entity_column"], entity=base["entity"], match="eq",
+                         **({"columns": metrics} if metrics else {})))
+    extra = _comparison_params(r, base["entity_column"], base["entity"])
+    params = {**base, **extra}
+    if "columns" not in extra:
+        params.pop("columns", None)
+    if r.has("improve", "improvement", "weak", "weakest"):
+        params.pop("columns", None)
+    return plan(step("compare_entity", **params))
+
+
+# ---- tables ---------------------------------------------------------------------------------------
+def _missing(r: Reading, memory: Memory) -> dict | None:
+    if not r.has("missing", "blank", "null", "missingness") or r.has("exclude", "excluding"):
+        return None
+    columns = r.column_list()
+    if columns and r.search(r"\b(?:how many|count|number of)\b"):
+        return plan(step("aggregate", agg="count_missing", target=columns[0]))
+    if not columns:
+        if r.search(r"\bwhich columns?\b"):
+            r.used = [True] * len(r.used)
+        return plan(step("missingness"))
+    return None
+
+
+def _outliers(r: Reading, memory: Memory) -> dict | None:
+    if not r.has("outlier", "outliers", "anomaly", "anomalies", "unusual"):
+        return None
+    numeric = r.column_list(r.schema.numeric)
+    if numeric:
+        filters = _all_filters(r)
+        return plan(step("outliers", column=numeric[0], **({"filters": filters} if filters else {})))
+    return _choose_column("Which measurement should I screen for outliers?", r.schema.numeric,
+                          lambda c: plan(step("outliers", column=c)))
+
+
+def _relationship(r: Reading, memory: Memory) -> dict | None:
+    if not r.has("correlation", "correlations", "correlated", "correlate", "relationship", "relationships", "related", "association"):
+        return None
+    numeric = r.column_list(r.schema.numeric)
+    method = "spearman" if r.has("spearman") else "pearson"
+    if r.has("spearman", "pearson"):
+        r.consume_numbers("spearman", "pearson")
+    if len(numeric) >= 2:
+        return plan(step("correlation", columns=numeric[:15], method=method))
+    if not numeric:
+        return plan(step("correlation", method=method))
+    return None
+
+
+def _count(r: Reading, memory: Memory) -> dict | None:
+    if not r.search(r"\bhow many\b|\bcount\b|\bnumber of\b"):
+        return None
+    schema = r.schema
+    columns = r.column_list()
+    if r.has("distinct", "unique", "different") and columns:
+        return plan(step("aggregate", agg="count_distinct", target=columns[0]))
+    if r.has("valid") and columns:
+        return plan(step("aggregate", agg="count_valid", target=columns[0]))
+    filters = _all_filters(r)
+    groups = [c for c in r.column_list(schema.categories) if c not in {f["column"] for f in filters}]
+    if groups and r.search(r"\b(?:each|per|by|in every|every)\b"):
+        return plan(step("group_aggregate", group_by=groups[0], agg="count_rows", **({"filters": filters} if filters else {})))
+    if not filters and columns and not r.search(r"\brows?\b|\brecords?\b"):
+        return None
+    return plan(step("aggregate", agg="count_rows", **({"filters": filters} if filters else {})))
+
+
+def _rank(r: Reading, memory: Memory) -> dict | None:
+    schema = r.schema
+    numeric = r.column_list(schema.numeric)
+    explicit = re.search(r"\b(top|bottom)\s+(\d{1,2})\b", r.low)
+    single = r.search(r"\b(?:who|which (?:student|person|record|row|entry|item))\b") and r.search(r"\b(highest|lowest|most|least|best|worst|top|bottom|maximum|minimum)\b")
+    if not (explicit or single) or not numeric:
+        return None
+    groups = r.column_list(schema.categories)
+    if groups and not all(g in schema.names and schema.df[g].is_unique for g in groups):
+        return None
+    labels = (schema.names + schema.identifiers)[:4]
+    if explicit:
+        r.consume_numbers(explicit[2])
+        order, top_n = explicit[1], int(explicit[2])
+    else:
+        order, top_n = ("bottom" if r.has("lowest", "least", "worst", "bottom", "minimum") else "top"), 1
+    filters = _all_filters(r)
+    return plan(step("rank", column=numeric[0], columns=labels, order=order, top_n=top_n, **({"filters": filters} if filters else {})))
+
+
+def _lookup(r: Reading, memory: Memory) -> dict | None:
+    schema = r.schema
+    if _aggregates(r):
+        return None
+    asked = r.has("record", "records", "details", "detail", "show", "find", "what", "list", "get", "give", "display", "who", "which", "profile", "information")
+    if not asked and not r.records:
+        return None
+    r.late_names()
+    numeric_filters = _numeric_filters(r)
+    columns = r.column_list()
+    if r.entity and r.entity["column"] in schema.names:
+        wanted = [c for c in columns if c != r.entity["column"]]
+        filters = _value_filters(r, skip={r.entity["column"]}) + numeric_filters + r.records
+        return plan(step("lookup_rows", entity_column=r.entity["column"], entity=r.entity["value"],
+                         **({"columns": wanted} if wanted else {}), **({"filters": filters} if filters else {})))
+    filters = _value_filters(r) + numeric_filters + r.records
+    if not filters or not (r.records or r.has("show", "find", "list", "get", "give", "display", "which", "who")):
+        return None
+    shown = [c for c in dict.fromkeys(schema.names[:1] + columns) if c not in {f["column"] for f in r.records}]
+    return plan(step("lookup_rows", filters=filters, **({"columns": shown} if columns else {})))
+
+
+def _group(r: Reading, memory: Memory) -> dict | None:
+    schema = r.schema
+    numeric = r.column_list(schema.numeric)
+    groups = r.column_list(schema.categories + [n for n in schema.names if n not in schema.categories])
+    paired = {c for _, c, _ in r.values if len({v for _, other, v in r.values if other == c}) > 1}
+    if not groups and paired:
+        groups = [next(iter(paired))]
+    if not groups or not (numeric or _aggregates(r)):
+        return None
+    cue = r.search(r"\b(?:by|per|each|across|between|which|rank|compare|top|bottom|for every)\b")
+    if not cue:
+        return None
+    if not numeric:
+        return None
+    extra: dict = {}
+    top = re.search(r"\b(top|bottom) (\d{1,2})\b", r.low)
+    if top:
+        extra["top_n"] = int(top[2])
+        r.consume_numbers(top[2])
+    if r.has("lowest", "least", "worst", "bottom") and not r.has("highest", "most", "best", "top"):
+        extra["order"] = "asc"
+    asked = [a for a in _aggregates(r)]
+    ranking = r.has("highest", "lowest", "most", "least", "largest", "smallest")
+    if ranking and len(asked) > 1:
+        asked = [a for a in asked if a not in ("max", "min")]
+    if ranking and (not asked or asked in (["max"], ["min"])):
+        agg = "sum" if r.has("most", "least") or _ADDITIVE.search(numeric[0]) else "mean"
+        r.notes.append(f"Interpreted “highest” or “lowest” by comparing the {'total' if agg == 'sum' else 'average'} {numeric[0]} of each {groups[0]}.")
+    else:
+        agg = asked[0] if asked else _default_agg(r, numeric[0])
+    filters = _value_filters(r, skip=set(groups) - paired) + _numeric_filters(r)
+    if filters:
+        extra["filters"] = filters
+    return plan(step("group_aggregate", group_by=groups[0] if len(groups) == 1 else groups[:3], target=numeric[0], agg=agg, **extra))
+
+
+def _aggregate(r: Reading, memory: Memory) -> dict | None:
+    asked = _aggregates(r)
+    columns = r.column_list()
+    numeric = [c for c in columns if c in r.schema.numeric]
+    if not asked or not numeric:
+        return None
+    filters = _all_filters(r)
+    numeric = [c for c in numeric if c not in {f["column"] for f in filters}] or numeric
+    extra = {"filters": filters} if filters else {}
+    if len(asked) == 1 and len(numeric) == 1:
+        return plan(step("aggregate", agg=asked[0], target=numeric[0], **extra))
+    metrics = [{"agg": a, "target": c} for c in numeric[:4] for a in asked[:3]]
+    return plan(step("aggregate", metrics=metrics, **extra))
+
+
+def _describe(r: Reading, memory: Memory) -> dict | None:
+    if not r.has("describe", "summarize", "summarise", "summary"):
+        return None
+    columns = r.column_list()
+    if len(columns) != 1:
+        return None
+    filters = _all_filters(r, skip={columns[0]})
+    return plan(step("describe_column", column=columns[0], **({"filters": filters} if filters else {})))
+
+
+def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
+    """A fragment that changes one part of the previous calculation."""
+    if not memory.query or memory.focus != "query":
+        return None
+    if memory.query["operation"] not in ("aggregate", "group_aggregate"):
+        return None
+    if not (re.match(r"(?:and|what about|how about|now|also|only|just|for|by|in)\b", r.low) or r.has("instead")):
+        return None
+    params = dict(memory.query["params"])
+    changed = False
+    numeric, groups, asked = r.column_list(r.schema.numeric), r.column_list(r.schema.categories), _aggregates(r)
+    filters = _value_filters(r) + _numeric_filters(r)
+    if numeric and not any(f["column"] in numeric for f in filters):
+        params.pop("metrics", None)
+        params["target"], changed = numeric[0], True
+        if params.get("agg") in (None, "count_rows"):
+            params["agg"] = "mean"
+    if groups and memory.query["operation"] == "group_aggregate" and not filters:
+        params["group_by"], changed = groups[0], True
+    if asked:
+        params.pop("metrics", None)
+        params["agg"], changed = asked[0], True
+    if filters:
+        replaced = {f["column"] for f in filters}
+        params["filters"] = [f for f in params.get("filters", []) if f["column"] not in replaced] + filters
+        changed = True
+    return plan(step(memory.query["operation"], **params)) if changed else None
+
+
+_BUILDERS = (_follow_up_chart, _chart, _compare, _follow_up_compare, _missing, _outliers, _relationship, _count,
+             _follow_up_query, _rank, _lookup, _group, _aggregate, _describe)
+
+
+def _unknown_value(question: str, column: str, word, df, overview: dict, memory: Memory) -> dict | None:
+    """Offer the same question with each value the column really has."""
+    choices = []
+    for value in (str(v) for v in df[column].dropna().unique()[:4]):
+        result = local_plan(question[:word.start] + value + question[word.end:], df, overview, memory)
+        if result and result["type"] == "plan":
+            choices.append((value, result))
+    if not choices:
+        return None
+    return clarify(f"{column} has no value “{word.text}”. Which one do you mean?", [v for v, _ in choices], [p for _, p in choices])
+
+
+def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None:
+    low = " ".join(question.casefold().split()).strip(" ?!.")
+    if direct := _meta(low) or _refuse(low):
+        return direct
+    schema = Schema(df, overview)
+    reading = Reading(question, schema)
+    reading.fix_keywords()
+    if limited := _unsupported(reading, memory):
+        return limited
+    if unknown := reading.unknown_value():
+        return _unknown_value(reading.text, *unknown, df, overview, memory)
+    for build in _BUILDERS:
+        # Each builder gets a fresh copy of the slots, so a rejected idea leaves nothing consumed.
+        trial = reading.copy()
+        result = build(trial, memory)
+        if result:
+            if result["type"] in ("plan", "clarify") and trial.leftover():
+                continue
+            if trial.notes:
+                result["notes"] = list(dict.fromkeys(trial.notes))
+            return result
+    return None
+
