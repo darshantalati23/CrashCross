@@ -1,12 +1,14 @@
 import { DragEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Upload, FileWarning, Download, Trash2, AlertTriangle, Info, Clock,
+  Upload, FileWarning, Trash2, AlertTriangle, Info, Clock,
   Database, Search, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
 } from 'lucide-react';
 import { api, ApiError, Health, SessionPayload } from './api';
 import { ChartBuilder } from './ChartBuilder';
 import { Chat } from './Chat';
 import { FilterBar } from './Filters';
+import { ReportsTab } from './Reports';
+import { forgetSessionState } from './sessionState';
 import { formatResultValue } from './ResultView';
 import { EDAgentErrorPanel, EDAgentHeader, EDAgentLoadingPanel } from './EDAgentStatus';
 import {
@@ -24,7 +26,7 @@ Julia Rose Lima,0003,8,19,27,North,2026-02-12
 Sam Ellis Chen,0004,9,23,32,South,2026-02-12
 Isaac Elio Cruz,0005,,16,,North,2026-03-12
 `;
-type Tab = 'overview' | 'quality' | 'rows' | 'charts' | 'chat' | 'export';
+type Tab = 'overview' | 'quality' | 'rows' | 'charts' | 'chat' | 'reports';
 
 function readSid() {
   try {
@@ -473,69 +475,6 @@ function RowsTab({ s }: { s: SessionPayload }) {
   );
 }
 
-function ExportTab({ s, onDelete }: { s: SessionPayload; onDelete: () => void }) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const download = async (kind: 'report.html' | 'results.json' | 'bundle.zip') => {
-    setBusy(kind);
-    setErr(null);
-    try {
-      const res = await fetch(api.exportUrl(s.session_id, kind));
-      if (!res.ok) {
-        const b = await res.json().catch(() => null);
-        throw new Error(b?.error?.message ?? `Export failed (HTTP ${res.status}).`);
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `edagent_${s.filename.replace(/\.[^.]+$/, '')}_${kind}`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-  const charts = s.results.filter((r) => r.kind === 'chart').length;
-  const chats = s.results.filter((r) => r.kind === 'chat').length;
-  return (
-    <div className="space-y-5">
-      <div className="rounded-xl border border-ink/15 bg-paper-well px-4 py-3.5 text-sm text-ink-soft">
-        Exports are generated from this session’s actual results: the dataset overview and quality checks,{' '}
-        <strong className="text-ink">{charts} chart(s)</strong> and <strong className="text-ink">{chats} chat answer(s)</strong>.
-        AI-written text is labelled separately from computed values.
-      </div>
-      <div className="grid gap-5 md:grid-cols-3">
-        {([
-          ['report.html', 'HTML report', 'Readable report with overview, quality checks, every chart (interactive when online) and its table.'],
-          ['bundle.zip', 'ZIP bundle', 'The HTML report, results JSON, the column profile and every result table as CSV.'],
-          ['results.json', 'Results JSON', 'Machine-readable overview, chart specifications, tables and chat answers.'],
-        ] as const).map(([k, title, d]) => (
-          <div key={k} className="plate flex flex-col p-5">
-            <div className="flex items-center justify-between gap-2 border-b border-paper-line pb-3">
-              <p className="font-serif text-xl font-semibold text-ink">{title}</p>
-              <span className="rounded-full bg-obsidian px-2.5 py-0.5 font-mono text-xs text-white">.{k.split('.').pop()}</span>
-            </div>
-            <p className="mt-3 flex-1 text-sm leading-relaxed text-ink-soft">{d}</p>
-            <button type="button" className="btn-primary mt-5 self-start" disabled={!!busy} onClick={() => download(k)}>
-              <Download aria-hidden className="h-4 w-4" /> {busy === k ? 'Preparing…' : `Download ${k.split('.').pop()?.toUpperCase()}`}
-            </button>
-          </div>
-        ))}
-      </div>
-      {err && <ErrorNote>{err}</ErrorNote>}
-      <div className="rounded-xl border border-signal/35 bg-signal-soft/75 p-4">
-        <button type="button" className="btn-secondary text-signal-dark" onClick={onDelete}>
-          <Trash2 aria-hidden className="h-4 w-4" /> Delete session now
-        </button>
-        <p className="mt-1.5 text-xs text-ink-soft">Removes the uploaded data and all results from the server immediately.</p>
-      </div>
-    </div>
-  );
-}
-
 export function EDAgentPage() {
   const warmup = useSyncExternalStore(subscribeWarmup, getWarmupSnapshot, getWarmupSnapshot);
   const health = warmup.health;
@@ -622,6 +561,7 @@ export function EDAgentPage() {
       }
     }
     setSessionError('');
+    if (session) forgetSessionState(session.session_id);
     writeSid(null);
     setCachedSession(null);
     setSession(null);
@@ -719,7 +659,7 @@ export function EDAgentPage() {
                   { value: 'rows', label: 'Rows' },
                   { value: 'charts', label: 'Visualise' },
                   { value: 'chat', label: 'Chat' },
-                  { value: 'export', label: 'Export' },
+                  { value: 'reports', label: 'Reports' },
                 ]}
               />
               <div className="hidden items-center gap-4 font-mono text-xs text-ink-faint md:flex">
@@ -736,7 +676,7 @@ export function EDAgentPage() {
             {tab === 'rows' && <RowsTab s={session} />}
             {tab === 'charts' && <ChartBuilder session={session} onResultsChange={onResults} />}
             {tab === 'chat' && <Chat key={`${session.session_id}:${session.schema_version}`} session={session} health={health} onResultsChange={onResults} />}
-            {tab === 'export' && <ExportTab s={session} onDelete={() => close(true)} />}
+            {tab === 'reports' && <ReportsTab s={session} onDelete={() => close(true)} />}
           </div>
         )}
       </div>

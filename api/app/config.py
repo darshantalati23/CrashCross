@@ -46,6 +46,7 @@ class Settings:
     upload_rate_per_min: int = _int("UPLOAD_RATE_PER_MIN", 10)
     chat_rate_per_min: int = _int("CHAT_RATE_PER_MIN", 12)
     provider_rate_per_min: int = _int("PROVIDER_RATE_PER_MIN", 30)
+    report_rate_per_min: int = _int("REPORT_RATE_PER_MIN", 6)  # per session; repeats of the same report are cached
     # AI chat (optional). Server-managed key stays on the backend and is never returned.
     anthropic_api_key: str = os.environ.get("ANTHROPIC_API_KEY", "")
     gemini_api_key: str = os.environ.get("GEMINI_API_KEY", "")
