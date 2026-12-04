@@ -1,5 +1,216 @@
 # Validation record
 
+## EDAgent Phase 2: accuracy, generalisation and production readiness (2026-12-04)
+
+Branch `feature/edagent-production-hardening`. “Phase 1” below is `main` at `297489a`. Windows 11, Python 3.13.7,
+Node 22.16.0, synthetic data only. Nothing was deployed, and nothing was run on Linux or Render.
+
+### Summary
+
+| | Phase 1 (`297489a`) | Phase 2 final |
+| --- | --- | --- |
+| API tests | 439 | 582 |
+| Frontend tests, build | 10 / 10, passed | 10 / 10, passed |
+| `verify_site_data.py` | 749 passed, 1 known failure | 749 passed, 1 known failure |
+| Sealed set 1, no AI, correct | 17.6% | 30.6% for candidate `a7f8d19` (the final code is not independent on set 1) |
+| Sealed set 2, no AI, correct | 2.7% | 2.7% |
+| Sealed set 2, Groq (50 cases), correct | not run | 29.1% |
+| Backend code lines | 6,106 | 7,859 |
+
+The known failure is the root notebook checksum mismatch caused by Windows line endings. **The accuracy targets were not
+met, and silent wrong answers remain possible.**
+
+### Independent evaluation
+
+Two sealed question sets were each written by a separate agent told not to read the application, with expected answers
+computed independently with pandas. The author did not read either set before the runs scored on it. That separation was
+by instruction, not enforced technically. 95% Wilson intervals; turns within one conversation are not independent, so
+the intervals are optimistic. “Silent wrong” is an answer that does not give what was asked and does not say so.
+
+- **Set 1** (153 cases, 219 turns, 8 synthetic datasets), run against the frozen candidate `a7f8d19`. SHA-256 of the
+  harness: `cases.py` 28bb16d3…, `datasets.py` 4fa8df5a…, `checks.py` a32e8fb3…, `run_eval.py` 2646e0d8….
+- **Set 2** (99 cases, 130 turns, 6 datasets), written after set 1 had been read, to judge the later fixes. `cases.py`
+  d3c1ca34…, `datasets.py` d3804c8c…; `checks.py` and `run_eval.py` unchanged. The harness self-check reports only that
+  the set is smaller than set 1's required size.
+
+**Set 1, supported turns correct, and silent wrong answers**
+
+| Configuration | Correct (supported turns) | Silent wrong (all turns) | Silent wrong (of answers) | Unnecessary decline | Unnecessary clarification |
+| --- | --- | --- | --- | --- | --- |
+| Phase 1, no AI | 34 / 193 (17.6%, 12.9–23.6) | 8 / 219 (3.7%) | 8 / 43 (18.6%) | 149 / 193 | 2 / 193 |
+| Candidate, no AI | 59 / 193 (30.6%, 24.5–37.4) | 16 / 219 (7.3%, 4.5–11.5) | 16 / 76 (21.1%) | 116 / 193 | 2 / 193 |
+| Candidate, Groq, random 40 cases (58 turns) | 20 / 50 (40.0%, 27.6–53.8) | 9 / 58 (15.5%, 8.4–26.9) | 9 / 29 (31.0%) | 13 / 50 | 7 / 50 |
+| Candidate, interpretation subset (52 turns) | 33 / 52 (63.5%, 49.9–75.2) | 7 / 52 (13.5%, 6.7–25.3) | 7 / 40 (17.5%) | 9 / 52 | 3 / 52 |
+
+The Groq model was `openai/gpt-oss-120b` throughout; one provider error in the 58-turn sample counted against
+correctness; none in the interpretation run. The interpretation subset is a different, easier selection, so its row is
+not comparable with the others. The full Groq configuration was not completed.
+
+By target, on set 1 (candidate, no AI): spelling and context follow-ups 9 / 17 entity and 14 / 66 context (9 / 19 when
+every earlier turn had succeeded) against a target of 95%; complex intentions 1 / 10 against 90%; **zero silent wrong
+answers was not achieved.** Unsupported requests were all declined or clarified (15 / 15).
+
+**What the 16 silent wrong answers were.** Nine followed a message that had been declined: “them”, “his”, “that” or
+“its” then fell back to older context or to the whole table, or a follow-up built silently on an older answer. The other
+seven dropped part of the question: a yes/no condition (“with a scholarship”) answered with a list; a threshold on
+totals applied to single rows; one of three requested figures left out; “cumulative over time” drawn as a distribution;
+“both combined” drawn split; “weekly spend” (a column) read as a weekly period; “order count” (a column) read as a row
+count. Probing the fixes also showed that “…and what is its average Midsem?” after “which section has the highest…” had
+averaged every section.
+
+**Fixes after set 1** (general rules, in the commit after `a7f8d19`): pointing words must be resolved or the question is
+declined; after an unanswered message they are never read as older context, and other follow-ups say what they build
+on; a count is never answered with a listing; a threshold on totals, a running total over time or a request to combine
+series is refused when the plan would not apply it; words inside column names are not read as periods or bins; “its”
+after a ranking follows the leading group; a named count column is not replaced by counting rows. **Set 1 results
+after these fixes would not be independent and are not reported.**
+
+**Set 2** (run after set 1 was read; the final code is `5851076`)
+
+| Configuration | Correct (supported turns) | Silent wrong (all turns) | Silent wrong (of answers) | Unnecessary decline |
+| --- | --- | --- | --- | --- |
+| Phase 1, no AI | 3 / 110 (2.7%, 0.9–7.7) | 1 / 130 | 1 / 4 | 105 / 110 |
+| Candidate `a7f8d19`, no AI | 3 / 110 | 2 / 130 | 2 / 5 | 104 / 110 |
+| Final, no AI | 3 / 110 | 1 / 130 | 1 / 4 | 105 / 110 |
+| Final, Groq, random 50 cases (65 turns) | 16 / 55 (29.1%, 18.8–42.1) | 4 / 65 (2.4–14.8%) | 4 / 20 | 22 / 55 |
+
+Without AI, every version declined about 95% of this author's wording: the local planner covers little of unfamiliar,
+conversational phrasing, and how much depends heavily on who writes the questions (30.6% on set 1). All versions
+declined or clarified all 11 unsupported requests. The samples of answered turns without AI are far too small to compare
+silent wrong rates.
+
+With Groq on the final code, 13 of 55 supported turns got an unnecessary clarification, context follow-ups were 3 / 13,
+intent, column and entity wording together 9 / 28, and every unsupported request was refused (6 / 6). **All four silent
+wrong answers came from AI-written plans** that passed the plan check; the code was left unchanged after reading them, so
+this row stays independent. Two provider errors are counted against correctness; two replies came from the
+`openai/gpt-oss-20b` fallback while the default model was rate limited. The remaining 49 cases were not run.
+
+### Groq models (development questions)
+
+`live_groq_benchmark.py` on the final code: 11 questions the local planner passes to AI, each asked of every model,
+requests spaced for the free tier. These questions were read during development.
+
+| Model | Passed | Wrong answers | Provider errors | Mean time |
+| --- | --- | --- | --- | --- |
+| `openai/gpt-oss-120b` | 9 / 11 | 0 | 0 | 1.5 s |
+| `openai/gpt-oss-20b` | 8 / 11 | 0 | 1 | 1.5 s |
+| `qwen/qwen3.8-27b` | 8 / 11 | 0 | 0 | 1.5 s |
+
+`openai/gpt-oss-120b` remains the default; the difference is one question and does not separate the models. All three
+had the same two plans rejected by the stricter plan check (“more than 85 percent of the time” read as a share, “on a
+typical day” read as a period), which Phase 1's Groq path answered, and one further question that Phase 1 sent to AI
+(“in each of the teaching groups”) is now declined locally. These are over-cautious refusals to fix next. One planning
+request returns every step of a multi-part question (at most 4), with at most one retry.
+
+
+**Interpretations.** In set 1's interpretation run, 15 of 40 answers showed an interpretation; all 117 numbers in them
+traced to computed results. Reading all 15: one made a false statement the check does not cover (“only 150 rows were
+searched, not the entire dataset” for a 150-row file), and several closed with an empty “limitation” or used field names.
+The prompt no longer asks for a limitation. That change has not been re-measured.
+
+**Regression sets** (all read during development, so they measure regressions only): `benchmark.py` 124 / 124,
+`holdout.py` 75 / 75, `holdout2.py` 62 / 64, `devset.py` 119 / 120 with no silent wrong answer. The gap between these
+and the sealed sets shows how little development sets say about unfamiliar wording.
+
+</content>
+
+### Statistics and reports
+
+- An independent recomputation with SciPy 1.18.0 and pandas of 699 reported values over 10 synthetic datasets found no
+  mismatches. SciPy was used only for this check; the application does not depend on it.
+- 17 degenerate files (empty, constant, single row, all missing, extreme values and so on) were each analysed or refused
+  with a readable reason.
+- Fixed: p-values are now adjusted (Benjamini-Hochberg) across every test run, trends report their test and caveat,
+  correlations carry a confidence interval, whole-number histograms have one bar per value, and missing values are
+  reported once.
+- Reports were read as HTML and as PDFs printed by headless Edge.
+
+### AI interpretation grounding (development checks)
+
+Live `openai/gpt-oss-120b` replies on development questions, no provider errors. Rechecked against the final checker
+(the replies were produced with earlier prompts): 15 / 22, 12 / 18 and 12 / 20 accepted. Withheld replies mostly claimed
+significance or causes; some quoted wrong or invented figures; some were false alarms of the strict check.
+
+### Privacy and security
+
+Fixed and covered by tests: a file under 100 KB could stall delimiter detection for more than a minute; deeply nested
+JSON or very long numbers caused server errors; a very wide header took seconds to refuse; bodies sent without a length
+were not limited; a spoofed proxy address could evade the per-client upload limit (a total limit now applies); the rate
+limiter grew without bound; unexpected errors could log uploaded values; misspelled names, email addresses and long
+numbers in questions were sent to the AI provider unmasked; and the interpretation could include values of private
+columns. **Still true:** a name that is not in the file, and any other free text typed in a question, is sent to the
+provider as written, and column names and category values can be revealing.
+
+A separate correctness bug found while testing: a CSV whose data rows ended in a delimiter (`name,score` / `Ann,90,`)
+was read with every value one column to the left, without a warning (present in Phase 1). Such files now load correctly,
+and rows with real surplus values are refused.
+
+### Time, memory and concurrency
+
+Render's free web service gives 0.1 CPU and 512 MB, sleeps after 15 minutes without traffic and takes about a minute
+to wake ([compute plans](https://render.com/docs/compute-plans.md), [free instances](https://docs.render.com/free),
+checked 2026-12-04). The figures below come from **one API process in a Windows job object** capping committed memory at
+512 MB and, where stated, CPU at 0.1 core. This is a simulation: Linux accounts memory differently.
+
+| Situation | Before | After |
+| --- | --- | --- |
+| Idle process on a 12-core machine, committed | 497 MB (17 threads) | 125 MB (6 threads) |
+| 8 uploads of 30,000 × 12 at once | 7 failed with 500, 1 refused | all succeeded, median 3.1 s |
+| 40 mixed requests, 12 at a time, over 8 sessions | not reached | all succeeded; chat, chart, report and insights medians 0.9–2.7 s |
+| 12 near-limit uploads one after another | process crashed | all succeeded, peak committed 406–429 MB |
+| 1 MB workbook expanding to 146 MB | peaked at 535 MB | refused (limit 50 MB expanded) |
+
+At 0.1 CPU: a 200,000 × 7 CSV took 15 s to upload, a 20,000 × 8 workbook 37 s, and the largest accepted workbook
+(65,000 × 26) 310 s; chat, chart, report and insight requests took up to about 5 s when ten arrived together. The web
+page now waits six minutes for an upload.
+
+Without a cap, `measure_memory.py` after the changes: tall file (200,000 × 7) upload 1.5 s, peak 247 MB; wide file
+(20,000 × 121) upload 2.2 s, peak 258 MB.
+
+### Larger files
+
+`measure_large.py` on a synthetic 248,810 × 191 table (371 MB as CSV), one process per approach:
+
+| Approach | Time | Peak memory | Note |
+| --- | --- | --- | --- |
+| Read all columns with types and categories | 6.7 s | 976 MB | cannot fit in 512 MB |
+| Read 20 chosen columns | 2.1 s | 165 MB | needs the choice before upload |
+| Group one measure in chunks | 1.9 s | 96 MB | one fixed question per pass |
+| Load into on-disk SQLite, then query | 12.9 s | 74 MB | 511 MB database; a second analysis engine |
+
+Reading every column as text, as uploads are read, peaked at 361 MB for a quarter of the rows, so about 1.2 GB for all
+of them (extrapolated). **Recommendation:** keep the server limits. The practical route is to reduce the file before
+upload; the best later option is selecting columns and rows in the browser (for example with DuckDB-Wasm, **not
+measured here**) and sending only the extract, which also keeps the rest of the file on the visitor's device. Raising
+limits or adding a disk database on the free server is not recommended.
+
+### Code size and complexity
+
+Non-blank, non-comment lines in `api/app`; McCabe complexity per function.
+
+| | Phase 1 | Phase 2 before refactor | Phase 2 final |
+| --- | --- | --- | --- |
+| Backend files / code lines | 27 / 6,106 | 30 / 7,653 | 33 / 7,859 |
+| Largest module (code lines) | 1,082 (`intent.py`) | 1,335 (`intent.py`) | 867 (`intent.py`) |
+| Functions with complexity over 10 / over 20 / maximum | 105 / 41 / 78 | 135 / 60 / 84 | 147 / 61 / 68 |
+| Test code lines | 2,807 | 3,664 | 3,739 |
+
+The brief asked for substantial simplification; **overall the code grew**, mainly for the new checks (conditions, plan
+verification, grounding). The refactor split the planner and decomposed its worst functions with identical behaviour on
+1,267 recorded outputs, 2,520 random conversation turns and 786 chart drawings.
+
+### Browser
+
+Built-in browser pane, local API behind the Vite proxy, desktop and a 375 px viewport: upload of the sample file,
+section tabs from the keyboard (arrow keys, Home, End), chat answers with focus kept in the input, histogram, consent
+texts, no horizontal overflow, no unlabelled form controls, and no console errors apart from the expected ones after
+restarting the API. **Not done:** screen reader, real mobile devices, Safari, Firefox.
+
+### Not verified
+
+Anything on Render, Vercel or Linux; Docker (the daemon was not running and nothing was downloaded); live Anthropic,
+Gemini and xAI calls.
+
 ## EDAgent intelligence upgrade: results (2026-12-04)
 
 Final code on `feature/edagent-intelligence-and-analysis-upgrade`. Windows 11, Python 3.13.7, Node 22.16.0. All

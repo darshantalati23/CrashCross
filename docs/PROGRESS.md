@@ -2,6 +2,17 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-04 — EDAgent Phase 2: accuracy, generalisation and production readiness
+
+- Branch `feature/edagent-production-hardening`; not merged or deployed.
+- Plans are checked for dropped conditions and invented ones; the chosen AI provider is never swapped; conversation and
+  clarification replies, statistics, report wording and AI-interpretation grounding were tightened.
+- Fixed upload denial-of-service cases, unmasked private text sent to providers, a CSV misread that shifted every value
+  (present in Phase 1), and memory that could exceed the free server (maths threads, large workbooks, upload bursts).
+- Planner split into smaller modules; usability and keyboard fixes.
+- 582 API tests pass. Sealed evaluations were far below the development sets and the targets were not met; see
+  VALIDATION.
+
 ## 2026-12-04 — EDAgent intelligence, analysis and reliability upgrade
 
 - Branch `feature/edagent-intelligence-and-analysis-upgrade`; not merged or deployed.
