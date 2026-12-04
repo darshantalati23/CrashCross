@@ -208,7 +208,10 @@ def grounded(result: dict) -> str:
     if op == "missingness" and rows:
         top = rows[0]
         return f"{top['column']} has the most missing values ({top['missing']:,} of {facts['rows']:,} rows)."
-    parts = [f"{result['title']}."]
+    if op == "chart" and set(facts) == {"rows_used", "rows_total"}:
+        parts, facts = [f"{result['title']}, drawn from {facts['rows_used']:,} of {facts['rows_total']:,} rows."], {}
+    else:
+        parts = [f"{result['title']}."]
     if facts:
         parts.append(", ".join(f"{k.replace('_', ' ')} = {_fmt(v)}" for k, v in facts.items()) + ".")
     if evidence["output_truncated"]:

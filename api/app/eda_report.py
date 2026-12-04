@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
+from . import bins as banding
 from .charts import ChartError, build_chart
 from .eda import analyse, unusual_values
 from .ingest import DATE_FORMATS, analysis_view
@@ -98,13 +99,6 @@ def _finding_html(finding: dict, figures: _Figures, charted: set[str]) -> str:
 
 
 # ---- charts and descriptive tables ----------------------------------------------------------------
-def _histogram(values: pd.Series, name: str) -> dict:
-    """Bins that suit the column: one per value for an integer range the rows can fill, otherwise about √n."""
-    x = pd.to_numeric(values, errors="coerce").dropna()
-    if len(x) and (x == x.round()).all() and x.max() - x.min() <= min(30, max(10, 2 * len(x) ** .5)):
-        return {"chart_type": "histogram", "x": name, "bin_width": 1}
-    return {"chart_type": "histogram", "x": name, "bins": min(30, max(5, round(len(x) ** .5)))}
-
 def _numeric_rows(view: pd.DataFrame, ov: dict) -> tuple[list[dict], list[dict]]:
     """Summary statistics and unusual-value counts for every numeric column."""
     summary, unusual = [], []
@@ -225,7 +219,7 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
         body["distributions"].append("<h3>Categories</h3>" + _table(list(categories[0]), categories, 60, rest=_NOWHERE_ELSE))
     # Columns the objective names are charted first.
     first = lambda names: sorted(names, key=lambda name: name not in report["focus"])
-    body["distributions"] += [figures.draw(_histogram(view[name], name))
+    body["distributions"] += [figures.draw({"chart_type": "histogram", "x": name, **banding.suggested(view[name])})
                               for name in first([row["column"] for row in summary])[:histograms]]
     small = [row["column"] for row in categories if 1 < row["distinct"] <= 20]
     body["distributions"] += [figures.draw({"chart_type": "bar", "x": name}) for name in first(small)[:bars]]

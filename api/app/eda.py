@@ -415,7 +415,8 @@ def suggestions(ov: dict) -> list[str]:
     numeric = [c for c in info if c["kind"] == "numeric" and c.get("unique", 0) > 1]
     main = next((c["name"] for c in numeric if c.get("derived_from")), None) or next((c["name"] for c in numeric), None)
     other = next((c["name"] for c in numeric if c["name"] != main), None)
-    groups = [c["name"] for c in info if c["kind"] in ("categorical", "boolean") and 1 < c.get("unique", 0) <= MAX_LEVELS]
+    groups = [c["name"] for c in info if c["kind"] in ("categorical", "boolean") and 1 < c.get("unique", 0) <= MAX_LEVELS
+              and c["unique"] < ov.get("rows", 0)]  # a label that never repeats, such as a name, groups nothing
     dates = ov.get("kinds", {}).get("datetime", [])
     ideas = ["Analyse this dataset and tell me the most interesting insights"]
     if ov.get("missing_cells"):

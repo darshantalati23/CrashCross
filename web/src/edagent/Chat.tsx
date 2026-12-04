@@ -289,7 +289,7 @@ export function Chat({ session, health, onResultsChange }: {
       <form onSubmit={submit} className="plate flex flex-wrap gap-2.5 p-3.5">
         <label htmlFor="chat-q" className="sr-only">Question about your dataset</label>
         <input id="chat-q" className="input min-w-0 flex-1 basis-48" maxLength={1000} placeholder="Ask about this dataset"
-          value={q} onChange={(e) => setQ(e.target.value)} disabled={busy} />
+          value={q} onChange={(e) => setQ(e.target.value)} readOnly={busy} />{/* read-only, not disabled: keyboard focus stays */}
         <button type="submit" className="btn-primary" disabled={busy || !q.trim()}>
           <Send aria-hidden className="h-4 w-4" /> {busy ? 'Analysing…' : 'Ask'}
         </button>

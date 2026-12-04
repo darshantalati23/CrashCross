@@ -1,4 +1,4 @@
-import { DragEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { DragEvent, KeyboardEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Upload, FileWarning, Trash2, AlertTriangle, Info, Clock,
   Database, Search, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
@@ -16,7 +16,7 @@ import {
   ensureEDAgentWarmup, getCachedSession, getCachedSessionAgeMs,
   getWarmupSnapshot, retryEDAgentWarmup, setCachedSession, subscribeWarmup,
 } from './warmup';
-import { Badge, Callout, DataTable, Disclosure, ErrorNote, Segmented, Spinner } from '../components/ui';
+import { Badge, Callout, DataTable, Disclosure, ErrorNote, Spinner } from '../components/ui';
 import type { Cell, Row } from '../lib/data';
 
 const SESSION_KEY = 'edagent.session';
@@ -28,6 +28,30 @@ Sam Ellis Chen,0004,9,23,32,South,2026-02-12
 Isaac Elio Cruz,0005,,16,,North,2026-03-12
 `;
 type Tab = 'overview' | 'quality' | 'rows' | 'charts' | 'chat' | 'reports';
+
+/** The sections of a session as tabs: Tab reaches the selected one, and the arrow keys, Home and End move between them. */
+function SectionTabs({ options, value, onChange }: { options: { value: Tab; label: string }[]; value: Tab; onChange: (tab: Tab) => void }) {
+  const move = (e: KeyboardEvent, at: number) => {
+    const to = ({ ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: options.length - 1 } as Record<string, number>)[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = options[(to + options.length) % options.length].value;
+    onChange(next);
+    document.getElementById(`edagent-tab-${next}`)?.focus();
+  };
+  return (
+    <div role="tablist" aria-label="EDAgent sections" className="inline-flex flex-wrap gap-1 rounded-2xl border border-ink/15 bg-paper-well p-1">
+      {options.map((o, at) => (
+        <button key={o.value} id={`edagent-tab-${o.value}`} type="button" role="tab" aria-selected={value === o.value}
+          aria-controls="edagent-panel" tabIndex={value === o.value ? 0 : -1} onClick={() => onChange(o.value)} onKeyDown={(e) => move(e, at)}
+          className={`rounded-full px-3.5 py-1 text-xs font-semibold tracking-tight sm:text-sm ${
+            value === o.value ? 'bg-obsidian text-white shadow-sm' : 'text-ink-soft hover:bg-white hover:text-ink'}`}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function readSid() {
   try {
@@ -652,8 +676,7 @@ export function EDAgentPage() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <Segmented<Tab>
-                label="EDAgent sections"
+              <SectionTabs
                 value={tab}
                 onChange={setTab}
                 options={[
@@ -673,13 +696,15 @@ export function EDAgentPage() {
               </div>
             </div>
 
-            {tab !== 'overview' && tab !== 'quality' && <FilterBar session={session} onUpdate={update} />}
-            {tab === 'overview' && <OverviewTab s={session} onUpdate={update} />}
-            {tab === 'quality' && <QualityTab s={session} />}
-            {tab === 'rows' && <RowsTab s={session} />}
-            {tab === 'charts' && <ChartBuilder session={session} onResultsChange={onResults} />}
-            {tab === 'chat' && <Chat key={session.session_id} session={session} health={health} onResultsChange={onResults} />}
-            {tab === 'reports' && <ReportsTab s={session} onDelete={() => close(true)} />}
+            <div id="edagent-panel" role="tabpanel" aria-labelledby={`edagent-tab-${tab}`} className="space-y-6">
+              {tab !== 'overview' && tab !== 'quality' && <FilterBar session={session} onUpdate={update} />}
+              {tab === 'overview' && <OverviewTab s={session} onUpdate={update} />}
+              {tab === 'quality' && <QualityTab s={session} />}
+              {tab === 'rows' && <RowsTab s={session} />}
+              {tab === 'charts' && <ChartBuilder session={session} onResultsChange={onResults} />}
+              {tab === 'chat' && <Chat key={session.session_id} session={session} health={health} onResultsChange={onResults} />}
+              {tab === 'reports' && <ReportsTab s={session} onDelete={() => close(true)} />}
+            </div>
           </div>
         )}
       </div>
