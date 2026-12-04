@@ -2,7 +2,7 @@
 findings are written from the computed fields.
 
 The order is always: an answer to an open clarification, then the local planner, then (only when
-enabled) one AI planning call. Whatever produced the plan, `run_operation` validates it.
+enabled) one AI planning call. Whatever produced the plan, `run_operation` validates every step.
 """
 
 from __future__ import annotations
@@ -18,9 +18,13 @@ from .filters import NeedsChoice
 from .ingest import analysis_view
 from .intent import answer_open, comparison_requested, local_plan, plan as make_plan, step, steps_of
 from .memory import MAX_REPEATS, Memory, interpret_reply
+from .narrate import INTERPRET_SYSTEM, checked_interpretation, evidence_for_ai, explain, grounded  # noqa: F401
 from .operations import OPERATIONS, OpError, run_operation
+from .plans import MAX_STEPS, TIME_BUDGET_SECONDS, StepError, check_steps, fill
+from .privacy import mask_question, restore, schema_for_provider
 from .providers import (PROVIDERS, ChatProviderError, ChatUnavailable, Provider, get_provider, resolve_key,  # noqa: F401
                         resolve_model, GEMINI_DEFAULT_MODEL)
+from .reading import Schema
 from .util import calculate, limiter
 
 _verified_models: dict[tuple[str, str], tuple[float, dict]] = {}
@@ -148,14 +152,6 @@ async def check_model(provider: str | None, byok_key: str | None, model: str | N
         return await _model_check(p, resolve_key(p, byok_key), model, byok_key)
 
 
-def _dataset_context(overview: dict) -> str:
-    # Column names can themselves be sensitive. The UI discloses this before provider use.
-    return json.dumps({
-        "rows": overview["rows"],
-        "columns": [{"name": c["name"], "role": c.get("role", c["kind"])} for c in overview["column_info"]],
-    })
-
-
 PLANNER_SYSTEM = """You plan analyses for one uploaded dataset. Return one JSON object only.
 Select an approved operation, ask a clarifying question, or decline unsupported requests.
 The server performs all calculations. Never supply data, analytical claims, code, or formulas.
@@ -168,15 +164,19 @@ Use aggregates for sums, percentages with supported denominators, and summaries.
 Filters are [{column, op, value}]. Operators: eq, ne, in, contains, starts_with, gt, gte, lt, lte,
 is_null, not_null. All filters are applied together by default, or use filter_mode any.
 For a follow-up, use the prior operation metadata when relevant. Use only literal values from the question.
+Words such as ENTITY_1 stand for names the user typed; pass them through unchanged.
 Never decide that an entity is absent. The server scans the rows.
+Prefer one step. When the question truly needs several, return up to %d steps in order; a later step may
+use "$step1.top" (the leading group of step 1) or "$step1.entity" as a filter value.
 The formats are:
 {"type":"plan","operation":"<name>","params":{...}}
+{"type":"plan","steps":[{"operation":"<name>","params":{...}}]}
 {"type":"clarify","message":"<question>","options":["...","..."]}
 {"type":"decline","message":"<short explanation of the limitation>"}
 For an executable plan the type is always "plan". Put the operation name in "operation".
 
 Approved operations:
-"""
+""" % MAX_STEPS
 
 # Only these parameters of the previous step are shared with a provider: never filter values or entities.
 _SHAREABLE = {"column", "columns", "group_by", "entity_column", "target", "agg", "chart_type", "x", "y", "color"}
@@ -193,11 +193,15 @@ def _parse_plan(text: str) -> dict:
     shorthand = data.get("type", data.get("operation"))
     if isinstance(shorthand, str) and shorthand in OPERATIONS and data.get("operation", shorthand) == shorthand:
         data = {**data, "type": "plan", "operation": shorthand}
-    allowed = {"plan": {"operation", "params"}, "clarify": {"message", "options"}, "decline": {"message"}}
+    allowed = {"plan": {"operation", "params", "steps"}, "clarify": {"message", "options"}, "decline": {"message"}}
     kind = data.get("type")
     if not isinstance(kind, str) or kind not in allowed or data.keys() - allowed[kind] - {"type"}:
         raise ValueError("The planner returned unsupported fields.")
-    if kind == "plan" and (not isinstance(data.get("operation"), str) or not isinstance(data.get("params"), dict)):
+    if kind == "plan" and "steps" in data:
+        if {"operation", "params"} & data.keys():
+            raise ValueError("A plan has either steps or one operation.")
+        check_steps(data["steps"])
+    elif kind == "plan" and (not isinstance(data.get("operation"), str) or not isinstance(data.get("params"), dict)):
         raise ValueError("A plan requires an operation and parameters.")
     if kind != "plan" and not isinstance(data.get("message"), str):
         raise ValueError("A clarification or decline requires a message.")
@@ -207,72 +211,6 @@ def _parse_plan(text: str) -> dict:
     return data
 
 
-def _fmt(value) -> str:
-    if value is None:
-        return "unavailable"
-    return f"{value:,.5g}" if isinstance(value, float) else str(value)
-
-
-def grounded(result: dict) -> str:
-    """Build findings from fields with known entity, measurement and denominator."""
-    op, facts = result.get("operation"), result.get("facts") or {}
-    evidence = result["evidence"]
-    rows = result.get("table", {}).get("rows", [])
-    if op == "compare_entity":
-        excerpts = []
-        for row in rows:
-            metric, target, mean = row["metric"], row["target"], row["reference_mean"]
-            if target is None or mean is None:
-                excerpts.append(f"{metric} is unavailable for the target or the reference cohort.")
-                continue
-            direction = "equal to" if target == mean else "above" if target > mean else "below"
-            text = f"{metric} was {_fmt(target)}, {direction} the reference mean of {_fmt(mean)} (n = {row['reference_n']:,})"
-            if row["rank"] is not None:
-                tied = " (tied)" if row["equal"] > 1 else ""
-                text += f", rank {row['rank']:,} of {row['rank_population']:,}{tied}"
-            text += f", at the {_fmt(row['percentile'])} percentile."
-            excerpts.append(text)
-        return f"Compared {facts['entity']} with {facts['cohort_rows']:,} reference rows. " + " ".join(excerpts)
-    if op == "lookup_rows":
-        count = evidence["rows_matched"]
-        if not count:
-            return (f"No records match the supplied filters after searching all {evidence['rows_searched']:,} uploaded rows. "
-                    "Check spelling or try a partial-name search in the Rows tab.")
-        message = f"Found {count:,} matching record(s) across {evidence['rows_searched']:,} uploaded rows. Showing {len(rows):,}."
-        if count == 1 and rows:
-            message += " " + ", ".join(f"{k}: {v if v is not None else '(missing)'}" for k, v in rows[0].items()) + "."
-        if count > 1:
-            message += " Multiple records match. Use an identifier or extra filters to distinguish them."
-        return message
-    if op == "correlation" and rows:
-        row = rows[0]
-        return f"The strongest measured association was between {row['a']} and {row['b']} ({facts['method']} r = {_fmt(row['r'])}, n = {row['n']:,})."
-    if op == "aggregate" and rows:
-        return ". ".join(f"{r['metric'].replace('_', ' ')}{(' of ' + r['column']) if r['column'] else ''} = {_fmt(r['value'])}" for r in rows) + "."
-    if op == "group_aggregate" and rows and len(rows[0]) >= 3:
-        top = rows[0]
-        field = "value" if "value" in top else "value_1"
-        groups = ", ".join(_fmt(v) for k, v in top.items() if k == "group" or k.startswith("group_"))
-        if top[field] is not None:
-            extreme = "Lowest" if result.get("params", {}).get("order") == "asc" else "Highest"
-            header = f"{extreme} group value for {facts['metrics'].split(', ')[0]}: {groups}, {_fmt(top[field])}."
-            if evidence["output_truncated"]:
-                return header + f" The partial table shows {evidence['results_returned']} of {evidence['results_total']} groups."
-            return header
-    if op == "missingness" and rows:
-        top = rows[0]
-        return f"{top['column']} has the most missing values ({top['missing']:,} of {facts['rows']:,} rows)."
-    parts = [f"{result['title']}."]
-    if facts:
-        parts.append(", ".join(f"{k.replace('_', ' ')} = {_fmt(v)}" for k, v in facts.items()) + ".")
-    if evidence["output_truncated"]:
-        parts.append(f"The partial table shows {evidence['results_returned']} of {evidence['results_total']} results.")
-    return " ".join(parts)
-
-
-template_summary = grounded
-
-
 def _reply(plan: dict, question: str, memory: Memory) -> dict:
     """A planner reply that runs nothing: clarification, refusal or reset."""
     if plan["type"] == "reset":
@@ -280,6 +218,8 @@ def _reply(plan: dict, question: str, memory: Memory) -> dict:
         return {"type": "note", "message": "Started a new analysis. Earlier names, filters and charts are no longer assumed."}
     if plan["type"] == "decline":
         return {"type": "decline", "message": plan["message"][:500]}
+    if not plan.get("options") and plan.get("kind") not in ("open", "ai"):  # nothing a reply could select
+        return {"type": "clarify", "message": plan["message"][:500], "options": []}
     pending = memory.ask(question, {**plan, "message": plan["message"][:500], "options": [o[:120] for o in plan.get("options", [])]})
     return _asked(pending)
 
@@ -305,34 +245,40 @@ def _pending_answer(question: str, df, overview: dict, memory: Memory) -> tuple[
     if kind == "unclear":
         pending["repeats"] += 1
         index = next((i for i, plan in enumerate(plans) if plan), None)
-        if pending["repeats"] < MAX_REPEATS or index is None:
+        if pending["repeats"] < MAX_REPEATS:
             return {"type": "ask_again"}, pending["question"]
+        if index is None:
+            memory.pending = None
+            return {"type": "decline", "message": "I could not tell which option you meant. Please restate the question."}, pending["question"]
         note = f"The question was still open, so “{pending['options'][index]}” was assumed."
         plans = [{**plan, "notes": [note, *plan.get("notes", [])]} if plan else None for plan in plans]
         kind = "choose"
     memory.pending = None  # answered, cancelled, or replaced by a new question
     if kind == "cancel":
         return {"type": "decline", "message": "Okay, nothing was run."}, pending["question"]
-    if not any(plans) and pending["kind"] == "choice":  # the AI asked; give it the question with the answer
-        if kind == "choose" or len(question.split()) <= 4:
-            answered = pending["options"][index] if kind == "choose" else question
-            return None, f"{pending['question']} Clarification: {answered}"
+    if pending["kind"] == "ai":  # the AI asked: give it the original question together with the answer
+        if kind == "choose":
+            return None, f"{pending['question']} Clarification: {pending['options'][index]}"
+        if len(question.split()) <= 4 and local_plan(question, df, overview, memory) is None:
+            return None, f"{pending['question']} Clarification: {question}"
+        return None, question
     if kind == "choose":
         chosen = plans[index] if index < len(plans) else None
         return chosen or {"type": "decline", "message": "Okay, nothing was run."}, pending["question"]
     return None, question
 
 
-async def _ai_plan(question: str, overview: dict, memory: Memory, byok_key: str | None, provider: str | None,
+async def _ai_plan(question: str, df, overview: dict, memory: Memory, byok_key: str | None, provider: str | None,
                    model: str | None) -> tuple[dict, dict]:
     ops = "\n".join(f"- {name}: {desc}" for name, (_, desc) in OPERATIONS.items())
     # Past filter values, entities and questions stay in the session. Follow-ups can use local state.
     last = memory.last
     prior = {"operation": last["operation"], "params": {k: v for k, v in last["params"].items() if k in _SHAREABLE}} if last else None
-    schema = _dataset_context(overview)
+    schema, renamed = schema_for_provider(overview)
     if len(schema) > 24_000:
         return {"type": "decline", "message": "The dataset schema is too large for AI planning. Try a local prompt or upload fewer columns."}, {}
-    user = f"<dataset>{schema}</dataset>\nPrevious operation metadata: {json.dumps(prior)}\nQuestion: {json.dumps(question)}"
+    masked, labels = await calculate(mask_question, question, df, overview)
+    user = f"<dataset>{schema}</dataset>\nPrevious operation metadata: {json.dumps(prior)}\nQuestion: {json.dumps(masked)}"
     async with provider_slot():
         llm = await _llm(provider, byok_key, model)
         raw = await llm.complete(PLANNER_SYSTEM + ops, user, 1200, json_mode=True)
@@ -345,11 +291,32 @@ async def _ai_plan(question: str, overview: dict, memory: Memory, byok_key: str 
                 plan = _parse_plan(raw)
             except (ValueError, TypeError, AttributeError):
                 return {"type": "error", "message": "The AI could not produce a valid analysis plan. Try rephrasing."}, {}
-        return plan, {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
+        return restore(plan, labels, renamed), {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
 
 
-def _choice(message: str, options: list[str], plans: list[dict]) -> dict:
-    return {"type": "clarify", "message": message, "options": options, "plans": plans, "kind": "choice"}
+async def _interpretation(results: list[dict], df, overview: dict, byok_key: str | None, provider: str | None,
+                          model: str | None) -> tuple[dict, str | None]:
+    """An optional AI reading of the computed results. Returns (fields to add, note if there is none)."""
+    schema = Schema(df, overview)
+    text_columns = [c["name"] for c in overview["column_info"] if c["kind"] in ("text", "identifier")]
+    evidence, labels = evidence_for_ai(results, set(schema.names) | set(schema.identifiers) | set(text_columns))
+    if evidence is None:
+        return {}, "No AI interpretation: this result lists records or labels, which are not sent to a provider."
+    try:
+        async with provider_slot():
+            llm = await _llm(provider, byok_key, model)
+            text = await llm.complete(INTERPRET_SYSTEM, f"<evidence>{evidence}</evidence>", 500)
+    except (ChatProviderError, ChatUnavailable) as exc:
+        return {}, f"No AI interpretation: {getattr(exc, 'message', exc)} The computed findings are complete without it."
+    accepted, reason = checked_interpretation(text, evidence, labels)
+    if accepted is None:
+        return {}, f"The AI interpretation was withheld because {reason}."
+    return {"interpretation": accepted, "interpreter": {"provider": llm.provider.name, "model": llm.model}}, None
+
+
+def _choice(message: str, options: list[str], replacements: list[dict]) -> dict:
+    """A question about one step: each option comes with the step as it would then run."""
+    return {"type": "clarify", "message": message, "options": options, "replacements": replacements, "kind": "choice"}
 
 
 def _unresolved(item: dict, resolution: dict) -> dict:
@@ -357,7 +324,7 @@ def _unresolved(item: dict, resolution: dict) -> dict:
     params = item["params"]
     labels = [str(v) for v in resolution["candidates"]][:4]
     if resolution["status"] in ("ambiguous", "suggestions") and labels:
-        plans = [make_plan(step(item["operation"], **{**params, "entity": label, "match": "eq"})) for label in labels]
+        plans = [step(item["operation"], **{**params, "entity": label, "match": "eq"}) for label in labels]
         typed, spelled = fold(str(params["entity"])), [fold(label) for label in labels]
         if resolution["status"] == "suggestions" and (len(labels) == 1 or ratio(typed, spelled[0]) - ratio(typed, spelled[1]) >= MARGIN):
             question = f"No record is labelled “{params['entity']}” exactly. Did you mean “{labels[0]}”?"
@@ -365,7 +332,7 @@ def _unresolved(item: dict, resolution: dict) -> dict:
         return _choice("Which of these labels identifies the record to analyse?", labels, plans)
     if records := resolution.get("records"):  # one label shared by several records
         options = [f"{r['column']} {r['value']}" for r in records][:4]
-        plans = [make_plan(step(item["operation"], **{**params, "target_filters": [{**r, "op": "eq"}]})) for r in records[:4]]
+        plans = [step(item["operation"], **{**params, "target_filters": [{**r, "op": "eq"}]}) for r in records[:4]]
         return _choice(f"{resolution['matched_rows']} records share the label “{params['entity']}”. Which one do you mean?",
                        options, plans)
     message = ("More than one record uses this label. Specify a record identifier or a filter." if resolution["matched_rows"]
@@ -385,7 +352,7 @@ async def _execute(item: dict, df, overview: dict) -> tuple[dict | None, dict | 
         for value in asked.candidates[:4]:
             filters = [dict(f) for f in params[asked.key]]
             filters[asked.index] = {**filters[asked.index], "value": value, "exact": True}
-            plans.append(make_plan(step(operation, **{**params, asked.key: filters})))
+            plans.append(step(operation, **{**params, asked.key: filters}))
         return None, _choice(f"Which {asked.column} do you mean by “{asked.value}”?", [str(v) for v in asked.candidates[:4]], plans)
     except (OpError, ValueError, TypeError, OverflowError) as exc:
         return None, {"type": "decline", "message": f"The requested analysis could not be run. {str(exc)[:350]}"}
@@ -409,15 +376,40 @@ def _remembered(item: dict, result: dict) -> dict:
     return {**item, "params": {**item["params"], "entity": str(resolution["candidates"][0]), "match": "eq"}}
 
 
+async def _run(steps: list[dict], df, overview: dict) -> tuple[list[dict], list[dict], list[str], dict | None]:
+    """Run the steps in order. Returns (results, steps as executed, notes, reply that needs the user)."""
+    results, executed, notes, started = [], [], [], monotonic()
+    for number, planned in enumerate(steps):
+        if number and monotonic() - started > TIME_BUDGET_SECONDS:
+            notes.append(f"Stopped after step {number}: the request reached its time budget.")
+            break
+        try:
+            item = {"operation": planned["operation"], "params": fill(planned["params"], results)}
+            result, needs = await _execute(item, df, overview)
+        except StepError as exc:
+            result, needs = None, {"type": "decline", "message": str(exc)}
+        if needs:
+            if replacements := needs.pop("replacements", None):  # the whole request resumes after the choice
+                needs["plans"] = [make_plan(*steps[:number], new, *steps[number + 1:]) for new in replacements]
+                return results, executed, notes, needs
+            if not results:
+                return results, executed, notes, needs
+            notes.append(f"Step {number + 1} was not run. {needs['message']}")
+            break
+        results.append(result)
+        executed.append(item)
+    return results, executed, notes, None
+
+
 async def answer(question: str, _filename: str, df, overview: dict, memory: Memory | None, byok_key: str | None,
                  provider: str | None = None, model: str | None = None, *, allow_ai: bool = True,
-                 chosen_plan: dict | None = None) -> dict:
+                 interpret: bool = False, chosen_plan: dict | None = None) -> dict:
     """Answer one message. `memory` is updated in place; the caller keeps it only if this returns."""
     memory = memory or Memory()
+    view = analysis_view(df)
     if chosen_plan:
         plan, memory.pending = chosen_plan, None
     else:
-        view = analysis_view(df)
         plan, question = _pending_answer(question, view, overview, memory)
         if plan and plan["type"] == "ask_again":
             return {"question": question, **_asked(memory.pending)}
@@ -427,22 +419,36 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
         if not allow_ai:
             return {"question": question, "type": "decline",
                     "message": "Try a supported local prompt or enable AI planning in Provider settings."}
-        plan, provider_used = await _ai_plan(question, overview, memory, byok_key, provider, model)
+        plan, provider_used = await _ai_plan(question, view, overview, memory, byok_key, provider, model)
         if plan["type"] == "error":
             return {"question": question, **plan}
-        if plan["type"] == "clarify" and comparison_requested(question):
-            plan = {"type": "clarify", "message": "Which column identifies the entity, and which dataset rows form the reference cohort?"}
-        elif plan["type"] == "plan" and comparison_requested(question) and plan["operation"] != "compare_entity":
+        if plan["type"] == "clarify":
+            plan = {**plan, "kind": "ai"}
+            if comparison_requested(question):
+                plan["message"], plan["options"] = "Which column identifies the entity, and which dataset rows form the reference cohort?", []
+        elif plan["type"] == "plan" and comparison_requested(question) \
+                and all(item["operation"] != "compare_entity" for item in steps_of(plan)):
+            # A lookup is not a comparison: the answer must include a reference distribution.
             plan = {"type": "decline", "message": "The plan lacks a reference distribution. Specify the entity, comparison population and metric."}
     if plan["type"] != "plan":
         return {"question": question, **_reply(plan, question, memory)}
-    steps = [dict(item) for item in steps_of(plan)]
-    result, needs = await _execute(steps[0], df, overview)
+    try:
+        steps = check_steps(steps_of(plan))
+    except StepError as exc:
+        return {"question": question, "type": "decline", "message": str(exc)}
+    results, executed, notes, needs = await _run(steps, df, overview)
     if needs:
-        return {"question": question, **(_reply(needs, question, memory))}
-    result["notes"][:0] = plan.get("notes", [])
-    explanation = grounded(result)
-    memory.record(question, [_remembered(steps[0], result)], explanation)
-    return {"question": question, "type": "answer", "plan": {"type": "plan", **steps[0]}, "result": result,
-            "explanation": explanation, "explanation_source": "template",
-            **(provider_used or {"provider": "local", "model": None})}
+        return {"question": question, **_reply(needs, question, memory)}
+    results[0]["notes"][:0] = [*plan.get("notes", []), *notes]
+    explanation = explain(results)
+    memory.record(question, [_remembered(item, result) for item, result in zip(executed, results)], explanation)
+    reply = {"question": question, "type": "answer", "plan": make_plan(*executed), "result": results[0],
+             "explanation": explanation, "explanation_source": "template", **(provider_used or {"provider": "local", "model": None})}
+    if len(results) > 1:
+        reply["more_results"] = results[1:]
+    if interpret and allow_ai:
+        extra, note = await _interpretation(results, view, overview, byok_key, provider, model)
+        reply.update(extra)
+        if note:
+            results[0]["notes"].append(note)
+    return reply

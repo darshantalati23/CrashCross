@@ -38,7 +38,7 @@ def test_lookup_finds_record_outside_top20_and_handles_case_and_spaces(records):
     assert r["evidence"] == {"rows_searched": 109, "rows_matched": 1, "search_complete": True,
                              "results_total": 1, "results_returned": 1, "output_truncated": False}
     assert r["table"]["rows"][0] == {"Student Name": "TARGET STUDENT", "Roll No": "00044", "Total Marks": 26}
-    assert "Total Marks: 26" in chat.template_summary(r)
+    assert "Total Marks: 26" in chat.grounded(r)
 
 
 def test_duplicates_are_not_merged_and_identifier_disambiguates(records):
@@ -47,10 +47,10 @@ def test_duplicates_are_not_merged_and_identifier_disambiguates(records):
     ov = build_overview(df)
     filters = [{"column": "Student Name", "op": "eq", "value": "target student"}]
     r = lookup(df, ov, filters=filters, columns=["Total Marks"])
-    assert r["facts"]["matches"] == 2 and "Multiple records" in chat.template_summary(r)
+    assert r["facts"]["matches"] == 2 and "Multiple records" in chat.grounded(r)
     r = lookup(df, ov, filters=filters + [{"column": "Roll No", "op": "eq", "value": "00110"}], columns=["Total Marks"])
     assert r["table"]["rows"][0]["Total Marks"] is None
-    assert "(missing)" in chat.template_summary(r)
+    assert "(missing)" in chat.grounded(r)
 
 
 def test_filter_before_sort_and_pagination_and_empty_page_is_not_not_found(records):
@@ -63,9 +63,9 @@ def test_filter_before_sort_and_pagination_and_empty_page_is_not_not_found(recor
     assert r["evidence"]["output_truncated"]
     empty_page = lookup(df, ov, limit=10, offset=200, columns=["Student Name"])
     assert empty_page["facts"]["matches"] == 109
-    assert "No records match" not in chat.template_summary(empty_page)
+    assert "No records match" not in chat.grounded(empty_page)
     miss = lookup(df, ov, filters=[{"column": "Student Name", "op": "eq", "value": "Unknown Student"}])
-    assert miss["facts"]["matches"] == 0 and "all 109" in chat.template_summary(miss)
+    assert miss["facts"]["matches"] == 0 and "all 109" in chat.grounded(miss)
 
 
 def test_filters_apply_to_aggregations_and_recompute_subset_overview(records):

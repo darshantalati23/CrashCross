@@ -44,6 +44,7 @@ export function Chat({ session, health, onResultsChange }: {
   const [error, setError] = useState<string | null>(null);
   const [byok, setByok] = useState(''); // held in memory only; never persisted
   const [allowAi, setAllowAi] = useState(false);
+  const [interpret, setInterpret] = useState(false); // separate consent: summary statistics leave the server
   const [reset, setReset] = useState(false);
   const [ai, setAi] = useState(health.ai); // refreshed after a provider failure so its status stays current
   const providers = ai.providers;
@@ -124,7 +125,7 @@ export function Chat({ session, health, onResultsChange }: {
     try {
       const sendAi = aiOn && !options?.local && !options?.clarificationId;
       const res = await api.chat(session.session_id, question.trim(), sendAi ? llm() : undefined, {
-        signal: controller.signal, allowAi: sendAi, clarificationId: options?.clarificationId,
+        signal: controller.signal, allowAi: sendAi, interpret: sendAi && interpret, clarificationId: options?.clarificationId,
         choice: options?.choice, reset: !options?.clarificationId && reset,
       });
       if (res.type === 'answer' && res.id) {
@@ -164,7 +165,12 @@ export function Chat({ session, health, onResultsChange }: {
         <label className="flex items-start gap-2 text-sm text-ink">
           <input type="checkbox" className="mt-1" checked={allowAi} onChange={(e) => setAllowAi(e.target.checked)} />
           <span>Allow AI planning. Questions that need AI and the column names and roles are shared with the selected provider.
-            Remove private details from questions you want the provider to handle.</span>
+            Names and identifiers found in your file are replaced by placeholders first; remove other private details yourself.</span>
+        </label>
+        <label className="flex items-start gap-2 text-sm text-ink">
+          <input type="checkbox" className="mt-1" checked={interpret} disabled={!allowAi} onChange={(e) => setInterpret(e.target.checked)} />
+          <span>Also ask for an AI interpretation. This shares computed summary statistics (never row listings), with record names replaced.
+            It is shown only if every number it quotes matches the computed results.</span>
         </label>
         <div className="flex flex-wrap items-end gap-3">
           <div>
@@ -236,18 +242,25 @@ export function Chat({ session, health, onResultsChange }: {
               {m.type === 'answer' ? (
                 <>
                   {m.explanation && <Explanation text={m.explanation} />}
+                  {m.interpretation && (
+                    <div className="mt-3 rounded-xl border border-paper-line bg-paper px-4 py-3">
+                      <p className="mb-1 text-xs font-semibold text-ink-faint">AI interpretation{m.interpreter ? ` · ${m.interpreter.model}` : ''}</p>
+                      <Explanation text={m.interpretation} />
+                    </div>
+                  )}
                   {m.provider_notes?.map((note) => <p key={note} className="mt-2 text-xs text-ink-soft">{note}</p>)}
-                  {m.result && (
-                    <div className="mt-3.5">
-                      <ResultView result={m.result} compact />
+                  {[m.result, ...(m.more_results ?? [])].map((result, step) => result && (
+                    <div className="mt-3.5" key={step}>
+                      {step > 0 && <p className="mb-2 font-semibold text-ink">{result.title}</p>}
+                      <ResultView result={result} compact />
                       <Disclosure summary="Computation details" className="mt-2.5">
                         <pre className="whitespace-pre-wrap break-all font-mono text-xs">{JSON.stringify({
-                          operation: m.result.operation, parameters: m.result.params, evidence: m.result.evidence,
-                          resolution: m.result.resolution, schema: m.schema_version, provider: m.provider, model: m.model,
+                          operation: result.operation, parameters: result.params, evidence: result.evidence,
+                          resolution: result.resolution, schema: m.schema_version, provider: m.provider, model: m.model,
                         }, null, 2)}</pre>
                       </Disclosure>
                     </div>
-                  )}
+                  ))}
                 </>
               ) : (
                 <>

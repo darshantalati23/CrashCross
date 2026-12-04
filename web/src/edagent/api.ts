@@ -132,6 +132,9 @@ export interface ChatRecord {
   retained_result_ids?: string[];
   schema_version?: number;
   result?: ResultBody;
+  more_results?: ResultBody[]; // further steps of a multi-step answer
+  interpretation?: string; // optional AI reading, shown beside the computed findings
+  interpreter?: { provider: string; model: string };
   explanation?: string;
   explanation_source?: 'ai' | 'template';
   withheld_numbers?: string[];
@@ -193,13 +196,16 @@ export const api = {
   models: (c: LlmChoice, signal?: AbortSignal) =>
     request<ModelCheck>('/api/models', { method: 'POST', headers: llmHeaders(c), timeoutMs: 25_000, signal }),
   chat: (sid: string, question: string, llm?: LlmChoice, options?: {
-    signal?: AbortSignal; allowAi?: boolean; clarificationId?: string; choice?: number; reset?: boolean;
+    signal?: AbortSignal; allowAi?: boolean; interpret?: boolean; clarificationId?: string; choice?: number; reset?: boolean;
   }) =>
     request<ChatRecord & { id?: string }>(`/api/sessions/${encodeURIComponent(sid)}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...llmHeaders(llm) },
       signal: options?.signal,
-      body: JSON.stringify({ question, allow_ai: options?.allowAi, clarification_id: options?.clarificationId, choice: options?.choice, reset: options?.reset }),
+      body: JSON.stringify({
+        question, allow_ai: options?.allowAi, interpret: options?.interpret,
+        clarification_id: options?.clarificationId, choice: options?.choice, reset: options?.reset,
+      }),
       timeoutMs: 120_000,
     }),
   exportUrl: (sid: string, kind: 'report.html' | 'results.json' | 'bundle.zip') =>

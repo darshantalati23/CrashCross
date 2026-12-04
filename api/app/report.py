@@ -48,6 +48,31 @@ def _table(columns: list[str], rows: list[dict], limit: int = 50, *, identifiers
     return f"<div class='tw'><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>{more}"
 
 
+def _bodies(record: dict) -> list[dict]:
+    """The computed results of one saved record: a chart, or the step(s) of a chat answer."""
+    return [record.get("result", record), *record.get("more_results", [])]
+
+
+def _body_html(res: dict, figure_id: str, ov: dict, schema_version) -> str:
+    parts = []
+    if res.get("figure"):
+        parts.append(f"<div class='fig' id='{figure_id}'></div><script>window.__figs=window.__figs||[];"
+                     f"window.__figs.push(['{figure_id}',{json_for_script(res['figure'])}]);</script>")
+    for n in res.get("notes") or []:
+        parts.append(f"<p class='muted'>{_esc(n)}</p>")
+    if res.get("facts"):
+        parts.append(_table(["measure", "value"], [{"measure": k, "value": v} for k, v in res["facts"].items()]))
+    if res.get("table"):
+        roles = res.get("column_roles", {c["name"]: c["kind"] for c in ov["column_info"]})
+        ids = {name for name, role in roles.items() if role == "identifier"} if res.get("operation") in ("lookup_rows", "rank") else set()
+        parts.append(_table(res["table"]["columns"], res["table"]["rows"], identifiers=ids))
+    evidence = {k: res[k] for k in ("operation", "params", "spec", "evidence", "resolution") if k in res}
+    if evidence:
+        evidence["schema_version"] = schema_version
+        parts.append(f"<details><summary>Computation details</summary><pre>{_esc(json.dumps(evidence, indent=2))}</pre></details>")
+    return "".join(parts)
+
+
 def html_report(s: Session) -> str:
     ov = s.overview
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -74,28 +99,20 @@ def html_report(s: Session) -> str:
     if not s.results:
         parts.append("<p class='muted'>No charts or chat answers were created in this session.</p>")
     for i, r in enumerate(s.results, 1):
-        res = r.get("result", r)
-        title = res.get("title") or r.get("question") or "Result"
+        bodies = _bodies(r)
+        title = bodies[0].get("title") or r.get("question") or "Result"
         parts.append(f"<section class='res'><h3>4.{i} {_esc(title)}</h3>")
         if r.get("question"):
             parts.append(f"<p><b>Question:</b> {_esc(r['question'])}</p>")
         if r.get("explanation"):
             label = "Earlier AI explanation" if r.get("explanation_source") == "ai" else "Computed findings"
             parts.append(f"<p class='expl'><span class='tag'>{label}</span> {_esc(r['explanation'])}</p>")
-        if res.get("figure"):
-            parts.append(f"<div class='fig' id='fig{i}'></div><script>window.__figs=window.__figs||[];window.__figs.push(['fig{i}',{json_for_script(res['figure'])}]);</script>")
-        for n in res.get("notes") or []:
-            parts.append(f"<p class='muted'>{_esc(n)}</p>")
-        if res.get("facts"):
-            parts.append(_table(["measure", "value"], [{"measure": k, "value": v} for k, v in res["facts"].items()]))
-        if res.get("table"):
-            roles = res.get("column_roles", {c["name"]: c["kind"] for c in ov["column_info"]})
-            ids = {name for name, role in roles.items() if role == "identifier"} if res.get("operation") in ("lookup_rows", "rank") else set()
-            parts.append(_table(res["table"]["columns"], res["table"]["rows"], identifiers=ids))
-        evidence = {k: res[k] for k in ("operation", "params", "spec", "evidence", "resolution") if k in res}
-        if evidence:
-            evidence["schema_version"] = r.get("schema_version")
-            parts.append(f"<details><summary>Computation details</summary><pre>{_esc(json.dumps(evidence, indent=2))}</pre></details>")
+        if r.get("interpretation"):
+            parts.append(f"<p class='expl'><span class='tag'>AI interpretation</span> {_esc(r['interpretation'])}</p>")
+        for step, res in enumerate(bodies, 1):
+            if step > 1:
+                parts.append(f"<h4>{_esc(res.get('title') or f'Step {step}')}</h4>")
+            parts.append(_body_html(res, f"fig{i}_{step}", ov, r.get("schema_version")))
         parts.append("</section>")
     style = """body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1c2430;line-height:1.5}
 h1{font-family:Georgia,serif}h2{border-bottom:1px solid #ddd;padding-bottom:.25rem;margin-top:2rem}.muted{color:#6b7280;font-size:.9rem}
@@ -154,8 +171,9 @@ def bundle_zip(s: Session) -> bytes:
         z.writestr("results.json", results_json(s))
         z.writestr("columns.csv", _csv(["name", "kind", "dtype", "missing", "missing_percent", "unique"], s.overview["column_info"]))
         for i, r in enumerate(s.results, 1):
-            res = r.get("result", r)
-            if res.get("table"):
-                z.writestr(f"tables/{i:02d}_{(res.get('operation') or res.get('kind') or 'result')}.csv",
-                           _csv(res["table"]["columns"], res["table"]["rows"]))
+            for step, res in enumerate(_bodies(r), 1):
+                if res.get("table"):
+                    number = f"{i:02d}" if step == 1 else f"{i:02d}_{step}"
+                    z.writestr(f"tables/{number}_{(res.get('operation') or res.get('kind') or 'result')}.csv",
+                               _csv(res["table"]["columns"], res["table"]["rows"]))
     return buf.getvalue()

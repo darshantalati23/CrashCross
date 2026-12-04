@@ -22,7 +22,7 @@ Read this before changing anything. Then read `docs/HANDOFF.md` (state) and `doc
    authorisation.
 6. **EDAgent is separate.** It only analyses the user's uploaded file. It must not load the crash
    data, run model-generated code, or invent statistics; chat answers must stay grounded
-   (`api/app/chat.py: grounded`).
+   (`api/app/narrate.py: grounded`).
 7. **Secrets**: never commit keys; the server key lives only in backend env vars; BYOK keys are
    per-request, never stored or logged.
 8. Commit coherent milestones with clear messages and update `docs/PROGRESS.md` + `docs/HANDOFF.md`.
