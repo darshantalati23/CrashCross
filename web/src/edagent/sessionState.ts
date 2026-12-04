@@ -29,7 +29,8 @@ export function sessionRef<T>(sid: string, name: string) {
 export function useSessionState<T>(sid: string, name: string, initial: T) {
   const key = keyOf(sid, name);
   const [fallback] = useState(() => initial); // one stable object until something is stored
-  const value = useSyncExternalStore(subscribe, () => (values.has(key) ? values.get(key) : fallback) as T);
+  const read = () => (values.has(key) ? values.get(key) : fallback) as T;
+  const value = useSyncExternalStore(subscribe, read, read); // the same snapshot when rendered without a browser
   const set = useCallback((next: T | ((previous: T) => T)) => {
     const previous = (values.has(key) ? values.get(key) : fallback) as T;
     remember(sid, name, typeof next === 'function' ? (next as (p: T) => T)(previous) : next);
