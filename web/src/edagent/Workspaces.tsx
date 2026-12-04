@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { HardDrive, RotateCcw, Trash2 } from 'lucide-react';
 import { api, ApiError, SessionPayload } from './api';
+import { formatBytes } from './ResultView';
 import { recall, remember, useSessionState } from './sessionState';
 import { deleteWorkspace, listWorkspaces, recipeOf, saveWorkspace, Workspace } from './workspace';
 import { ErrorNote, Spinner } from '../components/ui';
@@ -47,7 +48,7 @@ export function SavedWorkspaces({ onResumed }: { onResumed: (s: SessionPayload, 
           <li key={w.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
             <p className="min-w-0 break-words text-sm text-ink">
               <strong>{w.filename}</strong>
-              <span className="block text-xs text-ink-soft">Saved {when(w.savedAt)} · {w.recipe.results.length} result(s) · {(w.file.size / 1048576).toFixed(1)} MB</span>
+              <span className="block text-xs text-ink-soft">Saved {when(w.savedAt)} · {w.recipe.results.length} result(s) · {formatBytes(w.file.size)}</span>
             </p>
             <div className="flex gap-2">
               <button type="button" className="btn-primary py-1.5" disabled={!!busy} onClick={() => resume(w)}>
