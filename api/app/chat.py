@@ -401,6 +401,16 @@ async def run_steps(steps: list[dict], df, overview: dict) -> tuple[list[dict], 
     return results, executed, notes, None
 
 
+def computed(steps: list[dict], executed: list[dict], results: list[dict]) -> dict:
+    """The parts of an answer that come from running steps, for new, recomputed and restored results."""
+    parts = {"plan": make_plan(*executed), "result": results[0], "explanation": explain(results), "explanation_source": "template"}
+    if any("$step" in str(item["params"]) for item in steps):
+        parts["template"] = make_plan(*steps)  # the plan as written, for running the saved result again
+    if len(results) > 1:
+        parts["more_results"] = results[1:]
+    return parts
+
+
 async def answer(question: str, _filename: str, df, overview: dict, memory: Memory | None, byok_key: str | None,
                  provider: str | None = None, model: str | None = None, *, allow_ai: bool = True,
                  interpret: bool = False, chosen_plan: dict | None = None) -> dict:
@@ -440,14 +450,9 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
     if needs:
         return {"question": question, **_reply(needs, question, memory)}
     results[0]["notes"][:0] = [*plan.get("notes", []), *notes]
-    explanation = explain(results)
-    memory.record(question, [_remembered(item, result) for item, result in zip(executed, results)], explanation)
-    reply = {"question": question, "type": "answer", "plan": make_plan(*executed), "result": results[0],
-             "explanation": explanation, "explanation_source": "template", **(provider_used or {"provider": "local", "model": None})}
-    if any("$step" in str(item["params"]) for item in steps):
-        reply["template"] = make_plan(*steps)  # the plan as written, for recomputing the saved result
-    if len(results) > 1:
-        reply["more_results"] = results[1:]
+    reply = {"question": question, "type": "answer", **computed(steps, executed, results),
+             **(provider_used or {"provider": "local", "model": None})}
+    memory.record(question, [_remembered(item, result) for item, result in zip(executed, results)], reply["explanation"])
     if interpret and allow_ai:
         extra, note = await _interpretation(results, view, overview, byok_key, provider, model)
         reply.update(extra)

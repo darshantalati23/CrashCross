@@ -9,6 +9,7 @@ import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
+from time import monotonic
 from typing import Literal
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
@@ -24,15 +25,15 @@ from .config import settings
 from .eda import suggestions
 from .eda_report import build_report
 from .ingest import DATE_FORMATS, SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_dates, parse_upload, with_dates
-from .intent import plan as make_plan, steps_of
+from .intent import steps_of
 from .memory import Memory
-from .narrate import explain
+from .plans import check_steps
 from .profile import build_overview, column_kind, preview
 from .operations import OpError, search_entity
 from .report import bundle_zip, html_report, results_json
 from .scope import build as build_scope, describe, narrow, public as public_scope, scoped, stamp
 from .sessions import store
-from .util import calculate, clean, limiter
+from .util import Busy, calculate, clean, limiter
 
 log = logging.getLogger("edagent")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -57,7 +58,23 @@ async def lifespan(app: FastAPI):
 # free instance has 512 MB. Concurrent uploads wait instead of exhausting memory.
 _parse_lock = asyncio.Semaphore(1)
 
+class BodyLimit:
+    """Refuse a body larger than any upload before it is received and spooled."""
+
+    def __init__(self, app, limit: int):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            declared = dict(scope["headers"]).get(b"content-length", b"")
+            if declared.isdigit() and int(declared) > self.limit:
+                too_large = {"code": "too_large", "message": f"Uploads are limited to {settings.max_upload_mb} MB."}
+                return await JSONResponse({"error": too_large}, status_code=413)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(title="EDAgent API", version="1.0.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+app.add_middleware(BodyLimit, limit=2 * settings.max_upload_bytes)  # added first, so CORS headers still apply
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -126,10 +143,10 @@ def health():
 async def create_session(request: Request, file: UploadFile = File(...), sheet: str | None = Form(None)):
     if not limiter.allow("up:" + _ip(request), settings.upload_rate_per_min):
         _err(429, "rate_limited", "Too many uploads; wait a minute and try again.")
-    raw = await file.read(settings.max_upload_bytes + 1)
     name = re.sub(r"[^\w.\- ()]", "_", (file.filename or "upload"))[:120]
     try:
         async with _parse_lock:
+            raw = await file.read(settings.max_upload_bytes + 1)  # inside the lock: waiting uploads stay on disk
             parsed = await calculate(parse_upload, name, raw, sheet)
             view = await calculate(analysis_view, parsed.df)
             inspected = await calculate(build_overview, view)
@@ -156,43 +173,49 @@ class RolesIn(BaseModel):
     date_formats: dict[str, Literal["dmy", "mdy", "ymd"]] | None = Field(default=None, max_length=50)  # None keeps them
 
 
+async def _apply_roles(s, roles: dict, date_formats: dict | None) -> str | None:
+    """Retype columns as the user chose. Nothing changes unless the whole request can be applied."""
+    if (set(roles) | set(date_formats or {})) - set(s.df.columns):
+        _err(422, "invalid_role", "Choose a role for a column in this dataset.")
+    before = {c["name"]: (c["kind"], c.get("role")) for c in s.overview["column_info"]}
+    formats = date_formats if date_formats is not None else s.df.attrs.get("date_formats", {})
+    for column, order in formats.items():
+        values = s.df[column].drop(index=s.df.attrs.get("excluded_rows", []), errors="ignore")
+        unread = int((parse_dates(values, order).isna() & values.notna()).sum())
+        if unread:
+            _err(422, "invalid_date_format", f"{unread:,} value(s) in {column} are not valid {DATE_FORMATS[order]} dates.")
+    table = s.df.copy(deep=False)
+    table.attrs = {**s.df.attrs, "date_formats": formats}
+    source = analysis_view(table)
+    for column, role in roles.items():
+        series = source[column]
+        valid = {"numeric": pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series),
+                 "datetime": pd.api.types.is_datetime64_any_dtype(series), "boolean": pd.api.types.is_bool_dtype(series)}
+        if role in valid and not valid[role]:
+            _err(422, "invalid_role", "The chosen role is incompatible with the column's storage type.")
+    kinds = {c: column_kind(source[c], len(source), first=i == 0) for i, c in enumerate(source)}
+    kinds.update({c: "categorical" if role == "entity" else role for c, role in roles.items()})
+    table.attrs.update(roles=kinds, role_overrides=roles)
+    overview = await calculate(build_overview, with_dates(table))
+    scope, warning = s.scope, None
+    if scope:
+        try:
+            scope = await calculate(build_scope, table, overview, scope["filters"], scope["mode"])
+        except OpError as e:
+            scope, warning = None, f"The global filters were cleared: {e}"
+    s.df.attrs, s.overview, s.scope = table.attrs, overview, scope
+    s.schema_version += 1
+    # Only context that relied on a changed column is stale.
+    s.memory.forget_columns({c["name"] for c in s.overview["column_info"] if before.get(c["name"]) != (c["kind"], c.get("role"))}
+                            | set(date_formats or {}))
+    return warning
+
+
 @app.post("/api/sessions/{sid}/roles")
 async def set_roles(sid: str, body: RolesIn):
     s = _session(sid)
     async with s.chat_lock:
-        if (set(body.roles) | set(body.date_formats or {})) - set(s.df.columns):
-            _err(422, "invalid_role", "Choose a role for a column in this dataset.")
-        before = {c["name"]: (c["kind"], c.get("role")) for c in s.overview["column_info"]}
-        formats = body.date_formats if body.date_formats is not None else s.df.attrs.get("date_formats", {})
-        for column, order in formats.items():
-            values = s.df[column].drop(index=s.df.attrs.get("excluded_rows", []), errors="ignore")
-            unread = int((parse_dates(values, order).isna() & values.notna()).sum())
-            if unread:
-                _err(422, "invalid_date_format", f"{unread:,} value(s) in {column} are not valid {DATE_FORMATS[order]} dates.")
-        attrs = dict(s.df.attrs)
-        s.df.attrs["date_formats"] = formats
-        source = analysis_view(s.df)
-        for c, role in body.roles.items():
-            series = source[c]
-            valid = {"numeric": pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series),
-                     "datetime": pd.api.types.is_datetime64_any_dtype(series), "boolean": pd.api.types.is_bool_dtype(series)}
-            if role in valid and not valid[role]:
-                s.df.attrs = attrs
-                _err(422, "invalid_role", "The chosen role is incompatible with the column's storage type.")
-        roles = {c: column_kind(source[c], len(source), first=i == 0) for i, c in enumerate(source)}
-        roles.update({col: "categorical" if role == "entity" else role for col, role in body.roles.items()})
-        s.df.attrs.update(roles=roles, role_overrides=body.roles)
-        s.overview = await calculate(build_overview, with_dates(s.df))
-        s.schema_version += 1
-        warning = None
-        if s.scope:
-            try:
-                s.scope = await calculate(build_scope, s.df, s.overview, s.scope["filters"], s.scope["mode"])
-            except OpError as e:
-                s.scope, warning = None, f"The global filters were cleared: {e}"
-        # Only context that relied on a changed column is stale.
-        s.memory.forget_columns({c["name"] for c in s.overview["column_info"] if before.get(c["name"]) != (c["kind"], c.get("role"))}
-                                | set(body.date_formats or {}))
+        warning = await _apply_roles(s, body.roles, body.date_formats)
     return {**_session_payload(s), "warning": warning}
 
 
@@ -201,15 +224,19 @@ class FiltersIn(BaseModel):
     mode: Literal["all", "any"] = "all"
 
 
+async def _apply_filters(s, filters: list[dict], mode: str) -> None:
+    try:
+        s.scope = await calculate(build_scope, s.df, s.overview, filters, mode)
+    except OpError as e:
+        _err(422, "invalid_filters", str(e))
+
+
 @app.post("/api/sessions/{sid}/filters")
 async def set_filters(sid: str, body: FiltersIn):
     """Choose the rows that Rows, Visualise, Chat and reports work on."""
     s = _session(sid)
     async with s.chat_lock:
-        try:
-            s.scope = await calculate(build_scope, s.df, s.overview, body.filters, body.mode)
-        except OpError as e:
-            _err(422, "invalid_filters", str(e))
+        await _apply_filters(s, body.filters, body.mode)
     return _session_payload(s)
 
 
@@ -233,6 +260,17 @@ async def _draw(s, spec: dict, use_global: bool) -> dict:
     return {**result, "global_filters": use_global, "schema_version": s.schema_version}
 
 
+async def _run_saved(s, plan: dict) -> dict:
+    """Run the steps of a saved answer on the rows now in view. No AI is involved."""
+    steps = check_steps(steps_of(plan))
+    results, executed, notes, needs = await chat_mod.run_steps(steps, *scoped(s.df, s.overview, s.scope))
+    if needs or not results:
+        raise ValueError((needs or {}).get("message", "This result can no longer be computed."))
+    results[0]["notes"][:0] = notes
+    _annotate(s, results)
+    return chat_mod.computed(steps, executed, results)
+
+
 @app.post("/api/sessions/{sid}/results/{rid}/recompute")
 async def recompute(sid: str, rid: str):
     """Run a saved result again under the current column roles and date formats."""
@@ -241,19 +279,13 @@ async def recompute(sid: str, rid: str):
         record = next((r for r in s.results if r["id"] == rid), None)
         if not record:
             _err(404, "result_not_found", "That result is no longer saved in this session.")
-        if record.get("kind") == "chat":
-            steps = [dict(item) for item in steps_of(record.get("template") or record["plan"])]
-            results, executed, _, needs = await chat_mod.run_steps(steps, *scoped(s.df, s.overview, s.scope))
-            if needs or not results:
-                _err(422, "cannot_recompute", (needs or {}).get("message", "This result can no longer be computed."))
-            _annotate(s, results)
-            changes = {"plan": make_plan(*executed), "result": results[0], "more_results": results[1:],
-                       "explanation": explain(results), "interpretation": None}
-        else:
-            try:
+        try:
+            if record.get("kind") == "chat":
+                changes = {"more_results": [], **await _run_saved(s, record.get("template") or record["plan"]), "interpretation": None}
+            else:
                 changes = await _draw(s, record["spec"], record.get("global_filters", True))
-            except (ChartError, OpError) as e:
-                _err(422, "cannot_recompute", str(e))
+        except ValueError as e:  # chart, query and step errors
+            _err(422, "cannot_recompute", str(e))
         try:
             return s.replace_result(rid, changes)
         except MemoryError as exc:
@@ -280,11 +312,11 @@ class RowSearch(BaseModel):
 
 
 @app.post("/api/sessions/{sid}/rows/search")
-def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int = 50):
+async def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int = 50):
     s = _session(sid)
     table, overview = scoped(s.df, s.overview, s.scope)
     try:
-        df, resolution = search_entity(table, overview, search.column, search.value, search.match)
+        df, resolution = await calculate(search_entity, table, overview, search.column, search.value, search.match)
     except OpError as e:
         _err(422, "invalid_query", str(e))
     return {**preview(df, max(0, offset), limit), "rows_searched": len(table), "search_complete": True, "resolution": resolution,
@@ -336,6 +368,67 @@ async def chart(sid: str, spec: ChartSpec):
             return res
         saved = _save(s, res)
         return {**saved, "retained_result_ids": [result["id"] for result in s.results]}
+
+
+MAX_RESTORED, RESTORE_SECONDS = 30, 45
+
+
+class SavedResult(BaseModel):
+    kind: Literal["chart", "chat"]
+    spec: ChartSpec | None = None
+    global_filters: bool = True
+    question: str | None = Field(default=None, max_length=1000)
+    plan: dict | None = None
+
+
+class RestoreIn(BaseModel):
+    """A saved workspace: settings and the descriptions of results, never the results or any key."""
+    roles: dict[str, Literal["numeric", "categorical", "datetime", "boolean", "text", "identifier", "entity"]] = Field(default_factory=dict, max_length=300)
+    date_formats: dict[str, Literal["dmy", "mdy", "ymd"]] = Field(default_factory=dict, max_length=50)
+    filters: list[dict] = Field(default_factory=list, max_length=10)
+    filter_mode: Literal["all", "any"] = "all"
+    results: list[SavedResult] = Field(default_factory=list, max_length=MAX_RESTORED)
+
+
+async def _rebuild(s, item: SavedResult) -> dict:
+    if item.kind == "chart":
+        if not item.spec:
+            raise ValueError("The saved chart has no specification.")
+        return await _draw(s, item.spec.model_dump(exclude={"save", "use_global_filters"}, exclude_none=True), item.global_filters)
+    parts = await _run_saved(s, item.plan or {})
+    return {"kind": "chat", "type": "answer", "question": item.question or parts["result"].get("title", "Saved result"),
+            **parts, "provider": "local", "model": None}
+
+
+@app.post("/api/sessions/{sid}/restore")
+async def restore(sid: str, body: RestoreIn, request: Request):
+    """Rebuild a saved workspace on a fresh upload of its file. Every number is computed again."""
+    if not limiter.allow("up:" + _ip(request), settings.upload_rate_per_min):
+        _err(429, "rate_limited", "Too many uploads; wait a minute and try again.")
+    s = _session(sid)
+    skipped, started = [], monotonic()
+    async with s.chat_lock:
+        try:
+            if body.roles or body.date_formats:
+                await _apply_roles(s, body.roles, body.date_formats)
+        except HTTPException as e:
+            skipped.append(f"Column settings: {e.detail['message']}")
+        try:
+            if body.filters:
+                await _apply_filters(s, body.filters, body.filter_mode)
+        except HTTPException as e:
+            skipped.append(f"Global filters: {e.detail['message']}")
+        for number, item in enumerate(body.results, 1):
+            if monotonic() - started > RESTORE_SECONDS:
+                skipped.append(f"Results {number} to {len(body.results)} were not rebuilt: the time budget was reached.")
+                break
+            try:
+                _save(s, await _rebuild(s, item))
+            except ValueError as e:
+                skipped.append(f"Result {number} could not be rebuilt: {e}")
+            except (KeyError, TypeError, AttributeError):
+                skipped.append(f"Result {number} could not be rebuilt: its saved description is not valid.")
+    return {**_session_payload(s), "skipped": skipped}
 
 
 @app.delete("/api/sessions/{sid}/results/{rid}")
@@ -449,18 +542,24 @@ EXPORTS = {
 
 
 @app.get("/api/sessions/{sid}/export/{kind}")
-def export(sid: str, kind: str):
+async def export(sid: str, kind: str):
     s = _session(sid)
     if kind not in EXPORTS:
         _err(404, "unknown_export", "Unknown export type.")
     media, fn = EXPORTS[kind]
-    return _download(s, fn(s), media, kind)
+    async with s.chat_lock:
+        return _download(s, await calculate(fn, s), media, kind)
 
 
 @app.exception_handler(HTTPException)
 async def http_error(_: Request, exc: HTTPException):
     detail = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
     return JSONResponse(status_code=exc.status_code, content={"error": detail})
+
+
+@app.exception_handler(Busy)
+async def busy_error(_: Request, exc: Busy):
+    return JSONResponse(status_code=429, content={"error": {"code": "server_busy", "message": str(exc)}}, headers={"Retry-After": "5"})
 
 
 @app.exception_handler(RequestValidationError)

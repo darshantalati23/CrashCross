@@ -3,12 +3,13 @@ import {
   Upload, FileWarning, Trash2, AlertTriangle, Info, Clock,
   Database, Search, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
 } from 'lucide-react';
-import { api, ApiError, Health, SessionPayload } from './api';
+import { api, ApiError, Health, ResultsChange, SessionPayload } from './api';
 import { ChartBuilder } from './ChartBuilder';
 import { Chat } from './Chat';
 import { FilterBar } from './Filters';
 import { ReportsTab } from './Reports';
-import { forgetSessionState } from './sessionState';
+import { forgetSessionState, remember, useSessionState } from './sessionState';
+import { SavedWorkspaces } from './Workspaces';
 import { formatResultValue } from './ResultView';
 import { EDAgentErrorPanel, EDAgentHeader, EDAgentLoadingPanel } from './EDAgentStatus';
 import {
@@ -56,7 +57,7 @@ const memoryLabel = (o: SessionPayload['overview']) => {
   return bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1e6).toFixed(2)} MB`;
 };
 
-function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: SessionPayload) => void }) {
+function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: SessionPayload, file: File) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
@@ -75,7 +76,7 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
     }
     setBusy(true);
     try {
-      onLoaded(await api.upload(file));
+      onLoaded(await api.upload(file), file);
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
@@ -140,10 +141,12 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
 
       {error && <ErrorNote><FileWarning aria-hidden className="mr-1.5 inline h-4 w-4" />{error}</ErrorNote>}
 
+      <SavedWorkspaces onResumed={onLoaded} />
+
       <Callout kind="note" title="Privacy and retention">
         Your parsed data is held only in the EDAgent server’s memory for this session — it is not saved to a database or permanent storage
         (the upload is buffered transiently while it is received), and it is not combined with the crash research data. A session is deleted after {L.session_ttl_minutes} minutes without activity, when you choose “Delete session”, or
-        on memory-pressure eviction or when the server restarts. When you enable AI planning, questions that need AI and the dataset’s
+        on memory-pressure eviction or when the server restarts. Nothing is kept in your browser unless you choose “Save a copy” under Reports. When you enable AI planning, questions that need AI and the dataset’s
         column names and roles are shared with the selected provider.
       </Callout>
     </div>
@@ -484,7 +487,7 @@ export function EDAgentPage() {
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [sessionError, setSessionError] = useState('');
   const [expired, setExpired] = useState(false);
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useSessionState<Tab>(session?.session_id ?? '', 'tab', 'overview');
 
   useEffect(() => {
     void ensureEDAgentWarmup();
@@ -536,20 +539,22 @@ export function EDAgentPage() {
     return () => { active = false; };
   }, [health, session]);
 
-  const loaded = (s: SessionPayload) => {
+  const loaded = (s: SessionPayload, file: File) => {
+    remember(s.session_id, 'upload', file); // kept in memory in case the user asks to save a copy
     writeSid(s.session_id);
     setCachedSession(s);
     setExpired(false);
     setSessionError('');
     setSession(s);
-    setTab('overview');
   };
   const update = (next: SessionPayload) => { setCachedSession(next); setSession(next); };
-  const onResults = (results: SessionPayload['results']) => {
-    if (!session) return;
-    const next = { ...session, results };
+  const onResults: ResultsChange = (change) => {
+    const sid = session?.session_id;
+    const latest = getCachedSession(sid ?? null); // newer than this render if a slow request is finishing
+    if (!latest) return;
+    const next = { ...latest, results: change(latest.results) };
     setCachedSession(next);
-    setSession(next);
+    setSession((current) => (current?.session_id === sid ? next : current));
   };
   const close = async (remove: boolean) => {
     if (session && remove) {
@@ -612,7 +617,7 @@ export function EDAgentPage() {
             {expired && (
               <Callout kind="caution" title="Your previous session has expired">
                 Sessions are kept for {health.limits.session_ttl_minutes} minutes without activity and are cleared when the server restarts. Upload the
-                file again to continue; earlier charts and answers are no longer available unless you exported them.
+                file again to continue, or resume a copy you saved on this device. Other charts and answers are no longer available unless you exported them.
               </Callout>
             )}
             <UploadPanel health={health} onLoaded={loaded} />
@@ -620,6 +625,7 @@ export function EDAgentPage() {
         ) : (
           <div className="space-y-6">
             {sessionError && <ErrorNote>{sessionError}</ErrorNote>}
+            {session.warning && <Callout kind="caution" title="Please check">{session.warning}</Callout>}
             {/* Active session telemetry bar */}
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-obsidian-border bg-obsidian p-5 text-white shadow-elevated">
               <div className="flex items-start gap-3.5">
@@ -675,7 +681,7 @@ export function EDAgentPage() {
             {tab === 'quality' && <QualityTab s={session} />}
             {tab === 'rows' && <RowsTab s={session} />}
             {tab === 'charts' && <ChartBuilder session={session} onResultsChange={onResults} />}
-            {tab === 'chat' && <Chat key={`${session.session_id}:${session.schema_version}`} session={session} health={health} onResultsChange={onResults} />}
+            {tab === 'chat' && <Chat key={session.session_id} session={session} health={health} onResultsChange={onResults} />}
             {tab === 'reports' && <ReportsTab s={session} onDelete={() => close(true)} />}
           </div>
         )}

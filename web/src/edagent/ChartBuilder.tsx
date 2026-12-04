@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, LineChart, ScatterChart, Grid3x3, BoxSelect, Columns3, PieChart, Donut, Spline, TrendingUp, SquareDashed, Trash2 } from 'lucide-react';
-import { api, ApiError, ChartResult, ColumnInfo, SessionPayload } from './api';
+import { api, ApiError, ChartResult, ColumnInfo, ResultsChange, SessionPayload } from './api';
 import { Condition, FilterEditor, toFilters } from './Filters';
 import { Outdated, ResultView } from './ResultView';
 import { ErrorNote, Spinner } from '../components/ui';
@@ -82,7 +82,7 @@ function defaults(type: ChartType, cols: ColumnInfo[]) {
   return { x, y, columns: type === 'heatmap' ? numeric.slice(0, 8) : [] };
 }
 
-export function ChartBuilder({ session, onResultsChange }: { session: SessionPayload; onResultsChange: (r: SessionPayload['results']) => void }) {
+export function ChartBuilder({ session, onResultsChange }: { session: SessionPayload; onResultsChange: ResultsChange }) {
   const cols = session.overview.column_info;
   const [type, setType] = useState<ChartType>('bar');
   const [x, setX] = useState(() => defaults('bar', cols).x);
@@ -170,8 +170,10 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
     setError(null);
     try {
       const res = await api.chart(session.session_id, spec());
-      const retained = new Set(res.retained_result_ids ?? session.results.map((r) => r.id));
-      onResultsChange([...session.results.filter((r) => retained.has(r.id)), res]);
+      onResultsChange((current) => {
+        const retained = new Set(res.retained_result_ids ?? current.map((r) => r.id));
+        return [...current.filter((r) => retained.has(r.id) && r.id !== res.id), res];
+      });
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
@@ -186,7 +188,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
       setError((err as ApiError).message);
       return;
     }
-    onResultsChange(session.results.filter((r) => r.id !== id));
+    onResultsChange((current) => current.filter((r) => r.id !== id));
   };
 
   const columnPicker = (

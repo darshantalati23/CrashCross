@@ -238,10 +238,16 @@ def _tidy(p: Parsed) -> Parsed:
     if renamed:
         p.notes.append("Column names adjusted to be unique and non-empty: " + "; ".join(renamed[:10]) + ("…" if len(renamed) > 10 else "") + ".")
     raw_count = len(df)
+    repeated = pd.Series(False, index=df.index)
     if len(cols) > 1:
-        repeated = df.astype("string").apply(lambda col: col.str.strip().eq(str(col.name)).fillna(False)).all(axis=1)
-    else:
-        repeated = pd.Series(False, index=df.index)
+        # Narrow the candidates column by column: almost every row drops out at the first one.
+        rows = np.arange(len(df))
+        for position, name in enumerate(cols):
+            values = df.iloc[rows, position].astype("string").str.strip()
+            rows = rows[values.eq(name).fillna(False).to_numpy(dtype=bool)]
+            if not len(rows):
+                break
+        repeated.iloc[rows] = True
     structure = p.details.setdefault("structure", {"excluded_rows": [], "derived_missing_cells": []})
     structure["excluded_rows"].extend({"row": int(i) + 2, "reason": "Repeated column headers suggest a new table block."} for i in df.index[repeated.fillna(False)])
     keep = df.notna().any(axis=1)
@@ -262,40 +268,46 @@ def _tidy(p: Parsed) -> Parsed:
         non_null = s.dropna()
         if non_null.empty:
             continue
-        as_str = non_null.astype(str).str.strip()
-        oversized = as_str.str.fullmatch(r"[+-]?\d{16,}").fillna(False)
-        if oversized.any() and any(abs(int(item)) > MAX_SAFE_INTEGER for item in as_str[oversized] if len(item) <= 400):
+        written = non_null.astype(str)
+        # Every test below asks about "any" or "all" values, so distinct values answer it; large files repeat many.
+        distinct = pd.Series(written.unique(), dtype=object)
+        trimmed = distinct.str.strip()
+        stripped = (lambda: written.str.strip()) if not trimmed.equals(distinct) else (lambda: written)
+        long = trimmed[trimmed.str.len() >= 16]
+        if any(abs(int(item)) > MAX_SAFE_INTEGER for item in long[long.str.fullmatch(r"[+-]?\d{16,}")] if len(item) <= 400):
             df[c] = s.where(s.isna(), s.astype(str))
             large_integers.append(c)
             continue
+        commas = trimmed.str.contains(",", regex=False)
+        thousands = bool(commas.any()) and bool(trimmed[commas].str.match(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$").all())
+        parsed = pd.to_numeric(trimmed.str.replace(",", "", regex=False) if thousands else trimmed, errors="coerce")
+        numeric = bool(parsed.notna().all() and np.isfinite(parsed).all())
         # Codes such as ZIP codes or phone numbers: keep as text when any value has a leading zero.
-        if as_str.str.fullmatch(r"[+-]?0\d+(?:\.\d+)?").any() and pd.to_numeric(as_str, errors="coerce").notna().all():
+        if numeric and not thousands and trimmed[trimmed.str.startswith(("0", "+0", "-0"))].str.fullmatch(r"[+-]?0\d+(?:\.\d+)?").any():
             preserved.append(c)
             continue
         # Numbers stored as text: convert only when EVERY value parses (no silent loss).
-        thousands = as_str.str.match(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$")
-        cleaned = as_str.where(~thousands, as_str.str.replace(",", "", regex=False))
-        num = pd.to_numeric(cleaned, errors="coerce")
-        if num.notna().all() and np.isfinite(num).all():
+        if numeric:
+            num = pd.to_numeric(stripped().str.replace(",", "", regex=False) if thousands else stripped())
             # Reindexing an integer series with gaps otherwise coerces it to float, losing large IDs.
             if pd.api.types.is_integer_dtype(num) and len(num) != len(s):
                 num = num.astype("UInt64" if pd.api.types.is_unsigned_integer_dtype(num) else "Int64")
             df[c] = num.reindex(s.index)
-            conversions.append(f"{c}: text → number" + (" (thousands separators removed)" if thousands.any() else ""))
+            conversions.append(f"{c}: text → number" + (" (thousands separators removed)" if thousands else ""))
             continue
         # Dates stored as text: every value must parse.
-        if as_str.str.match(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}").all():
-            md = as_str.str.extract(r"^(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}").astype(float)
+        if trimmed.str.match(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}").all():
+            md = trimmed.str.extract(r"^(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}").astype(float)
             if (md[0].between(1, 12) & md[1].between(1, 12) & md[0].ne(md[1])).any():
                 ambiguous_dates.append(c)
                 continue
-            dt = pd.to_datetime(as_str, errors="coerce", format="mixed")
+            dt = pd.to_datetime(stripped(), errors="coerce", format="mixed")
             if dt.notna().all():
                 df[c] = dt.reindex(s.index)
                 conversions.append(f"{c}: text → date/time")
                 continue
         # Booleans stored as text.
-        low = set(as_str.str.lower().unique())
+        low = set(trimmed.str.lower())
         if low and low <= {"true", "false"}:
             df[c] = s.map(lambda v: None if pd.isna(v) else str(v).strip().lower() == "true").astype("boolean")
             conversions.append(f"{c}: text → boolean")
