@@ -29,6 +29,8 @@ performing performance doing stand stands standing fare fares score scores score
 get obtain obtained earn earns earned sold bought place placed contributed statistics statistic feel which appropriate
 well good bad strong weak improve improvement where area areas rank ranks ranked ranking position percentile
 find search display print view present detail details information info summary
+across among amongst ever recorded reading readings measurement measurements observed take taking consider keep
+bring brings brought altogether
 """.split())
 
 AGGREGATES = {
@@ -38,8 +40,9 @@ AGGREGATES = {
 }
 # Words that steer the choice of analysis. They never need further explanation.
 KEYWORDS = set(AGGREGATES) | set("""
-standard count number valid distinct unique different missing blank null empty incomplete complete exclude excluding include
+standard count counts number valid distinct unique different missing blank null empty incomplete complete exclude excluding include
 including top bottom best worst most least first last above below under greater less fewer between exactly equal least
+higher lower coloured colored
 histogram bar pie donut doughnut line trend trends scatter box boxplot violin ecdf cumulative heatmap distribution
 distributions correlation correlations correlated correlate relationship relationships related association associations
 associated factor factors outlier outliers anomaly anomalies unusual overview summarize summarise describe description
@@ -181,15 +184,20 @@ class Reading:
                 if any(self.used[i:i + n]) or re.search(r"[,;:?!]", self.span(i, i + n)):
                     continue
                 keys = [w.key for w in part]
-                reserved = any(k in FILLER or k in KEYWORDS for k in keys)
                 column, corrected = match_column(self.span(i, i + n), columns)
                 if not column:
                     continue
-                exact = tokens(column) == tokens(self.span(i, i + n))
+                typed, named = tokens(self.span(i, i + n)), tokens(column)
+                # "customers" or "regions" names the whole column of labels, just in the plural.
+                plural = (n == 1 and column in self.schema.categories + self.schema.names
+                          and keys[0] in (fold(column) + "s", fold(column) + "es"))
+                exact = typed == named or plural
                 if not exact:
                     # Partial names and corrected spellings must not swallow ordinary words,
-                    # and "named" is a verb form rather than a slip for a "Name" column.
-                    if corrected and (any(len(k) < 4 for k in keys) or reserved
+                    # and "named" is a verb form rather than a slip for a "Name" column. Words
+                    # typed correctly ("unit" in "Unit Prise") do not count against a correction.
+                    slips = [k for k, word in zip(keys, typed) if word not in named] if len(typed) == n else keys
+                    if corrected and (any(len(k) < 4 or k in FILLER | KEYWORDS for k in slips)
                                       or (n == 1 and keys[0] in (fold(column) + "d", fold(column) + "ed"))):
                         continue
                     if n == 1 and keys[0] in FILLER | KEYWORDS and keys[0] not in ("marks", "mark", "student"):

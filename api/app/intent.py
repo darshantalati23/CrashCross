@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 from . import bins as banding
-from .entities import is_slip
+from .entities import fold, is_slip
 from .memory import Memory
 from .plans import MAX_STEPS
 from .profile import ADDITIVE_NAMES
@@ -98,7 +98,8 @@ def comparison_requested(question: str) -> bool:
 def _meta(low: str) -> dict | None:
     if low in ("reset", "start over", "new analysis", "start a new analysis", "clear context", "forget that", "forget this"):
         return {"type": "reset"}
-    if re.fullmatch(r"(?:show (?:me )?(?:an? )?|give me (?:an? )?)?(?:dataset |data )?(?:overview|summary)|overview|"
+    if re.fullmatch(r"(?:show (?:me )?(?:an? )?|give me (?:an? )?)?(?:dataset |data )?(?:overview|summary)"
+                    r"(?: of (?:the |this |my )?(?:dataset|data|file|table))?|overview|"
                     r"(?:summari[sz]e|describe) (?:the |this )?(?:dataset|data|file|table)|how many rows and columns|what is in (?:this|the) (?:dataset|data|file)", low):
         return plan(step("overview"))
     if low in ("missing values", "show missingness", "show missing values", "missingness") or re.fullmatch(
@@ -128,10 +129,13 @@ def _refuse(low: str) -> dict | None:
 def _unsupported(r: Reading, memory: Memory) -> dict | None:
     """Forecasts and causes: say so at once and offer the closest thing the data can support."""
     forecast = r.search(r"\b(?:predict|prediction|forecast|forecasting)\b|\bnext (?:year|month|week|semester|quarter|term)\b")
-    why = r.search(r"\bwhy\b|\bwhat caus\w+\b|\breason for\b")
+    # A column that happens to be called "Cause" has already been consumed, so it does not count.
+    causal = any(not r.used[i] and w.key in ("cause", "causes", "caused", "causing") for i, w in enumerate(r.words))
+    why = causal or r.search(r"\bwhy\b|\bwhat caus\w+\b|\breason for\b")
     if not (forecast or why):
         return None
     limitation = ("EDAgent describes the data it holds; it does not forecast future values." if forecast
+                  else "The data can show what is associated, not what causes it." if causal
                   else "The data can show what is unusual or associated, not why it happened.")
     schema = r.schema
     r.late_names()
@@ -145,6 +149,9 @@ def _unsupported(r: Reading, memory: Memory) -> dict | None:
     if forecast and schema.dates:
         spec = dict(chart_type="line", x=schema.dates[0], y=measure[0], agg="sum" if ADDITIVE_NAMES.search(measure[0]) else "mean")
         return offer(limitation, f"Show how {measure[0]} has changed over {schema.dates[0]}", plan(step("chart", **spec)))
+    if causal and len(numeric) >= 2:
+        return offer(limitation, f"Show how {numeric[0]} and {numeric[1]} vary together",
+                     plan(step("correlation", columns=numeric[:2], method="pearson")))
     if why and len(schema.columns) > 1:
         return offer(limitation, f"Show what is associated with {measure[0]}", plan(step("associations", target=measure[0])))
     return offer(limitation, f"Show the distribution of {measure[0]}", plan(step("chart", chart_type="histogram", x=measure[0])))
@@ -155,6 +162,9 @@ def _aggregates(r: Reading) -> list[str]:
     found = []
     if r.search(r"\bstandard deviation\b"):
         found.append("std")
+    if r.search(r"\badd(?:s|ed|ing)? up\b"):
+        found.append("sum")
+        r.consume_words("add", "adds", "added", "adding")
     for i, word in enumerate(r.words):
         if not r.used[i] and word.key in AGGREGATES and AGGREGATES[word.key] not in found:
             found.append(AGGREGATES[word.key])
@@ -275,6 +285,28 @@ def _chart_options(r: Reading) -> dict:
     return options
 
 
+def _axes(r: Reading) -> dict:
+    """Columns placed on a named axis: "Midsem on the x axis", or "y axis Total"."""
+    placed = {}
+    for i, word in enumerate(r.words):
+        joined = word.key in ("x-axis", "y-axis")
+        if not (joined or (word.key in ("x", "y") and i + 1 < len(r.words) and r.words[i + 1].key == "axis")):
+            continue
+        before = i
+        while before and r.words[before - 1].key in ("the", "its", "a"):
+            before -= 1
+        end = i + (1 if joined else 2)
+        if before and r.words[before - 1].key in ("on", "along", "as", "for", "in"):  # the column came first
+            near = [c for at, c in sorted(r.columns) if at < i][-1:]
+        else:
+            near = [c for at, c in sorted(r.columns) if at >= end][:1]
+        if near:
+            placed[word.key[0]] = near[0]
+            r.consume(i, end)
+            r.consume_words("along")
+    return placed
+
+
 def _time_interval(r: Reading) -> str | None:
     match = r.search(r"\b(daily|weekly|monthly|quarterly|yearly|annually)\b|\b(?:per|by|each|every) (day|week|month|quarter|year)\b")
     return _INTERVALS[match[1] or match[2]] if match else None
@@ -391,6 +423,12 @@ def _chart(r: Reading, memory: Memory) -> dict | None:
         else:
             return _choose_column(f"Which column should the {kind} chart show?", schema.categories,
                                   lambda c: plan(step("chart", **spec, x=c, **options)))
+    axes = _axes(r)
+    if axes and kind in ("scatter", "line", "bar", "box", "violin"):
+        if kind == "scatter" and len(axes) == 1:  # the other numeric column takes the other axis
+            (axis, column), = axes.items()
+            axes["y" if axis == "x" else "x"] = next((c for c in numeric if c != column), None)
+        spec.update({axis: column for axis, column in axes.items() if column})
     top = re.search(r"\btop (\d{1,3})\b", r.low)
     if top:
         spec["top_n"] = int(top[1])
@@ -456,7 +494,10 @@ def _follow_up_chart(r: Reading, memory: Memory) -> dict | None:
     regroup = r.search(r"\b(?:group|split|colou?r|break)(?:ed)? (?:it |this |them |that )?(?:down )?by\b")
     columns = r.column_list()
     swap = r.has("instead") and columns
-    if not (kind or options or regroup or swap):
+    # "plot it" after a grouped table draws that table.
+    draw = (memory.last and memory.last["operation"] in ("group_aggregate", "value_counts", "bin_counts")
+            and r.search(r"\b(?:plot|chart|graph|visuali[sz]e|draw) (?:it|this|that|them)\b"))
+    if not (kind or options or regroup or swap or draw):
         return None
     spec = _converted(base, kind) if kind else base
     if columns:
@@ -562,7 +603,9 @@ def _follow_up_compare(r: Reading, memory: Memory) -> dict | None:
     people = r.has(*_PEOPLE)
     compared = bool(memory.last and memory.last["operation"] == "compare_entity")  # "this" is the comparison
     if not memory.entity:
-        if people and r.schema.names and (r.has(*_COMPARE) or r.column_list(r.schema.numeric)):
+        # "their average Total" after a condition speaks of the rows just described, not of one person.
+        rows = not r.has("he", "she", "him", "his", "her", "hers") and (_aggregates(r) or r.values or _numeric_filters(r.copy()))
+        if people and not rows and r.schema.names and (r.has(*_COMPARE) or r.column_list(r.schema.numeric)):
             r.late_names()
             if not r.entity:
                 params = _comparison_params(r, r.schema.names[0], "")
@@ -584,12 +627,18 @@ def _follow_up_compare(r: Reading, memory: Memory) -> dict | None:
             totals = [c for c in metrics if "total" in c.casefold()]
             if len(metrics) == 1 or len(totals) == 1:
                 return plan(step("compare_entity", **{**previous, "top_quartile_of": (totals or metrics)[0]}))
-    other = re.fullmatch(r"(?i)(?:and |now )?(?:do (?:the )?same(?: comparison)? for|same(?: comparison| thing)? for|how about|what about|and for|now for) (.+?)[ .?!]*", r.text)
+    other = re.fullmatch(r"(?i)(?:and |now )?(?:do (?:the )?same(?: comparison)? for|same(?: comparison| thing)? for|how about|"
+                         r"what about|and for|now for|and|also) (.+?)[ .?!]*", r.text)
     comparing = memory.focus == "compare"  # an overview or chart in between does not change the subject
-    if other and comparing:
+    if other and memory.focus in ("compare", "lookup"):  # the same question about someone else
         r.late_names()
         if r.entity and r.entity["column"] in r.schema.names:
-            return plan(step("compare_entity", **(memory.comparison or {}), entity_column=r.entity["column"], entity=r.entity["value"]))
+            who = {"entity_column": r.entity["column"], "entity": r.entity["value"]}
+            if comparing:
+                return plan(step("compare_entity", **(memory.comparison or {}), **who))
+            if memory.last and memory.last["operation"] == "lookup_rows":
+                shown = {k: v for k, v in memory.last["params"].items() if k == "columns"}
+                return plan(step("lookup_rows", **who, match="eq", **shown))
     metrics = r.column_list(r.schema.numeric)
     if not metrics and r.has("marks", "mark", "scores", "grades"):
         metrics = [c for c in r.schema.numeric if _MEASURE_WORDS.search(c)]
@@ -598,10 +647,12 @@ def _follow_up_compare(r: Reading, memory: Memory) -> dict | None:
                 and re.match(r"(?:and|what about|how about|now|also|only|just|in)\b", r.low))
     if not (about_person or fragment) or r.entity:
         return None
-    wants_value = memory.focus == "lookup" if fragment else r.has("score", "scored", "get", "got") and not comparing
+    asks_value = metrics and r.search(r"^(?:and )?what(?: is| was| are| were)? (?:his|her|their) ")
+    wants_value = memory.focus == "lookup" if fragment else asks_value or (r.has("score", "scored", "get", "got") and not comparing)
     if wants_value and not r.has(*_COMPARE):
+        one = {"filters": base["target_filters"]} if base.get("target_filters") else {}  # tells shared names apart
         return plan(step("lookup_rows", entity_column=base["entity_column"], entity=base["entity"], match="eq",
-                         **({"columns": metrics} if metrics else {})))
+                         **({"columns": metrics} if metrics else {}), **one))
     extra = _comparison_params(r, base["entity_column"], base["entity"])
     params = {**base, **extra}
     if "columns" not in extra:
@@ -683,8 +734,12 @@ def _group_difference(r: Reading, memory: Memory) -> dict | None:
 
 
 def _relationship(r: Reading, memory: Memory) -> dict | None:
-    if not r.has("correlation", "correlations", "correlated", "correlate", "relationship", "relationships", "related", "association"):
+    together = r.search(r"\b(?:move|moves|vary|varies|go|goes|rise|rises|change|changes) together\b")
+    if not (together or r.has("correlation", "correlations", "correlated", "correlate", "relationship", "relationships",
+                              "related", "association")):
         return None
+    if together:
+        r.consume_words("move", "moves", "vary", "varies", "go", "goes", "rise", "rises", "together", "tend")
     numeric = r.column_list(r.schema.numeric)
     method = "spearman" if r.has("spearman") else "pearson"
     if r.has("spearman", "pearson"):
@@ -709,6 +764,12 @@ def _count(r: Reading, memory: Memory) -> dict | None:
     groups = [c for c in r.column_list(schema.categories) if c not in {f["column"] for f in filters}]
     if groups and r.search(r"\b(?:each|per|by|in every|every)\b"):
         return plan(step("group_aggregate", group_by=groups[0], agg="count_rows", **({"filters": filters} if filters else {})))
+    # "how many customers" asks for different customers, never for the number of rows.
+    asked = re.search(r"\bhow many (\w+)", r.low)
+    kind = asked and next((c for c in columns if c in schema.categories + schema.names
+                           and asked[1] in (fold(c) + "s", fold(c) + "es")), None)
+    if kind:
+        return None if filters else plan(step("aggregate", agg="count_distinct", target=kind))
     if not filters and columns and not r.search(r"\brows?\b|\brecords?\b"):
         return None
     return plan(step("aggregate", agg="count_rows", **({"filters": filters} if filters else {})))
@@ -721,8 +782,11 @@ def _rank(r: Reading, memory: Memory) -> dict | None:
     single = r.search(r"\b(?:who|which (?:student|person|record|row|entry|item))\b") and r.search(r"\b(highest|lowest|most|least|best|worst|top|bottom|maximum|minimum)\b")
     if not (explicit or single) or not numeric:
         return None
-    groups = r.column_list(schema.categories)
-    if groups and not all(g in schema.names and schema.df[g].is_unique for g in groups):
+    # A label that is almost unique ("Student Name") names individual rows, even if two people
+    # share one. Ranking any other label means totalling its rows, which `_group` does.
+    filtered = {column for _, column, _ in r.values}
+    groups = [c for c in r.column_list(schema.categories + schema.names) if c not in filtered]
+    if any(g not in schema.names or schema.df[g].nunique() <= 0.9 * len(schema.df) for g in groups):
         return None
     labels = (schema.names + schema.identifiers)[:4]
     if explicit:
@@ -775,10 +839,19 @@ def _group(r: Reading, memory: Memory) -> dict | None:
     if top:
         extra["top_n"] = int(top[2])
         r.consume_words(top[2])
-    if r.has("lowest", "least", "worst", "bottom") and not r.has("highest", "most", "best", "top"):
+    filters = _value_filters(r, skip=set(groups) - paired) + _numeric_filters(r)
+    if filters:
+        extra["filters"] = filters
+        # "among those with Attendance over 80, the average Total": the filtered column is not the measure.
+        numeric = [c for c in numeric if c not in {f["column"] for f in filters}] or numeric
+
+    def says(*keys: str) -> bool:  # words not already used, as "higher than 50" is by its filter
+        return any(not r.used[i] and w.key in keys for i, w in enumerate(r.words))
+
+    if says("lowest", "least", "worst", "bottom", "lower") and not says("highest", "most", "best", "top", "higher"):
         extra["order"] = "asc"
-    asked = [a for a in _aggregates(r)]
-    ranking = r.has("highest", "lowest", "most", "least", "largest", "smallest")
+    asked = _aggregates(r)
+    ranking = says("highest", "lowest", "most", "least", "largest", "smallest", "higher", "lower", "greater")
     if ranking and len(asked) > 1:
         asked = [a for a in asked if a not in ("max", "min")]
     if ranking and (not asked or asked in (["max"], ["min"])):
@@ -786,9 +859,6 @@ def _group(r: Reading, memory: Memory) -> dict | None:
         r.notes.append(f"Interpreted “highest” or “lowest” by comparing the {'total' if agg == 'sum' else 'average'} {numeric[0]} of each {groups[0]}.")
     else:
         agg = asked[0] if asked else _default_agg(r, numeric[0])
-    filters = _value_filters(r, skip=set(groups) - paired) + _numeric_filters(r)
-    if filters:
-        extra["filters"] = filters
     return plan(step("group_aggregate", group_by=groups[0] if len(groups) == 1 else groups[:3], target=numeric[0], agg=agg, **extra))
 
 
@@ -898,10 +968,27 @@ def _breakdown(clause: str, steps: list[dict], df, overview: dict) -> dict | Non
     return step("group_aggregate", group_by=columns[0], target=p["target"], agg=p["agg"], filters=[*p.get("filters", []), leader])
 
 
+_RESTRICTION = re.compile(r"(?i)(?:please )?(?:first,? )?(?:take|keep|use|consider|select|filter(?: to| for)?|"
+                          r"restrict (?:it )?to|limit (?:it )?to|look(?:ing)? at)\b")
+
+
+def _restriction(clause: str, df, overview: dict) -> list[dict]:
+    """"Take only the students with Attendance above 90": a condition on the requests that follow."""
+    if not _RESTRICTION.match(clause):
+        return []
+    r = Reading(clause, Schema(df, overview))
+    r.consume_words("select", "filter", "restrict", "limit", "look", "looking", "first")
+    filters = _all_filters(r)
+    return [] if r.leftover() else filters
+
+
 def _compound(clauses: list[str], df, overview: dict, memory: Memory) -> dict | None:
     """One plan for several clauses, or nothing: answering only some of them would mislead."""
-    steps, notes, trial = [], [], memory.copy()
+    steps, notes, carried, trial = [], [], [], memory.copy()
     for clause in clauses:
+        if not steps and (conditions := _restriction(clause, df, overview)):
+            carried += conditions
+            continue
         if extra := _breakdown(clause, steps, df, overview):
             planned = [extra]
         else:
@@ -910,9 +997,12 @@ def _compound(clauses: list[str], df, overview: dict, memory: Memory) -> dict | 
                 return None
             planned = steps_of(result)
             notes += result.get("notes", [])
+            if carried:
+                planned = [step(p["operation"], **{**p["params"], "filters": [*carried, *p["params"].get("filters", [])]})
+                           for p in planned]
         steps += planned
         trial.record(clause, planned, "")
-    if len(steps) > MAX_STEPS:
+    if not steps or len(steps) > MAX_STEPS:
         return None
     return {**plan(*steps), **({"notes": notes} if notes else {})}
 

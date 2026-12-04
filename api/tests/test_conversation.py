@@ -100,7 +100,8 @@ def test_a_single_clear_suggestion_is_accepted_with_yes(reply):
 def test_shared_names_are_told_apart_by_identifier():
     sid = session()
     asked = say(sid, "Compare Aarav Mehta with classmates")
-    assert asked["options"] == ["Roll No 21CS003", "Roll No 21CS004"]
+    assert [option.split(" (")[0] for option in asked["options"]] == ["Roll No 21CS003", "Roll No 21CS004"]
+    assert all("Section " in option for option in asked["options"])
     reply = say(sid, "21CS004")
     compared(reply, "Aarav Mehta")
     assert reply["result"]["table"]["rows"][0]["target"] == float(S.loc[S["Roll No"] == "21CS004", "Quiz"].iloc[0])
