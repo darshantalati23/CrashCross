@@ -16,7 +16,7 @@ from . import bins as banding
 from .charts import INTERVALS, ChartError, build_chart
 from .eda import op_associations, op_insights
 from .entities import normalized as _text
-from .filters import NeedsChoice, OpError, _col, filter_rows, resolve_filters, search_entity
+from .filters import OpError, _col, filter_rows, resolve_filters, search_entity
 from .inference import kruskal
 from .ingest import analysis_view
 from .profile import build_overview, column_kind, correlation, numeric_summary, strongest_pairs

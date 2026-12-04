@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import html
 import math
+from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 import pandas as pd
@@ -98,122 +100,157 @@ def _positions(traces: list[dict], layout: dict):
     return "category", [str(v) for v in order]
 
 
-def _cartesian(figure: dict, title: str) -> str:
-    traces, layout = figure["data"], figure.get("layout", {})
-    kind, categories = _positions(traces, layout)
-    stacked = layout.get("barmode") == "stack"
-    xs = lambda trace: [pd.Timestamp(v).timestamp() if kind == "date" else v for v in trace.get("x", [])]
+@dataclass
+class _Plot:
+    """Where data values fall on the drawing."""
+    x_at: Callable
+    y_at: Callable
+    slot: float = 0.0  # width of one category; 0 on a continuous axis
+    span: float = 1.0  # extent of a continuous axis in data units
 
-    # The vertical range.
+
+def _vertical_ticks(traces: list[dict], stacked: bool) -> list[float]:
     heights: list[float] = []
     totals: dict = {}
     for trace in traces:
         if trace["type"] == "box":
             heights += [trace["lowerfence"][0], trace["upperfence"][0]]
-        else:
-            ys = [v for v in trace.get("y", []) if v is not None]
-            heights += ys
-            if trace["type"] == "bar":
-                heights.append(0)
-                for x, y in zip(trace.get("x", []), trace.get("y", [])):
-                    totals[x] = totals.get(x, 0) + (y or 0)
+            continue
+        heights += [v for v in trace.get("y", []) if v is not None]
+        if trace["type"] == "bar":
+            heights.append(0)
+            for x, y in zip(trace.get("x", []), trace.get("y", [])):
+                totals[x] = totals.get(x, 0) + (y or 0)
     if stacked:
         heights += list(totals.values())
     heights = [float(v) for v in heights if v is not None] or [0.0, 1.0]
-    scale = ticks(min(heights), max(heights))
-    low, high = scale[0], scale[-1]
+    return ticks(min(heights), max(heights))
+
+
+def _category_axis(canvas: _Canvas, categories: list[str], y_at: Callable) -> _Plot:
+    slot = (WIDTH - LEFT - RIGHT) / max(len(categories), 1)
+    index = {c: i for i, c in enumerate(categories)}
+    rotate = len(categories) > 6 or any(len(c) > 14 for c in categories)
+    every = max(1, math.ceil(len(categories) / 30))  # label only as many as stay legible
+    for i, name in list(enumerate(categories))[::every]:
+        x, y = LEFT + slot * (i + .5), HEIGHT - BOTTOM + 16
+        extra = {"transform": f"rotate(-30 {x:.1f} {y:.1f})"} if rotate else {}
+        canvas.text(x, y, _short(name, 14 if rotate else 18), "end" if rotate else "middle", **extra)
+    return _Plot(lambda v: LEFT + slot * (index.get(str(v), 0) + .5), y_at, slot=slot)
+
+
+def _continuous_axis(canvas: _Canvas, traces: list[dict], dates: bool, xs: Callable, y_at: Callable) -> _Plot:
+    spread = []
+    for trace in traces:
+        widths = trace.get("width") or [0] * len(trace.get("x", []))
+        for x, width in zip(xs(trace), widths):
+            if x is not None:
+                spread += [x - width / 2, x + width / 2]
+    spread = spread or [0.0, 1.0]
+    if dates:
+        first, last = min(spread), max(spread)
+        last = last if last > first else first + 86_400
+        marks = list(np.linspace(first, last, 5))
+    else:
+        marks = ticks(min(spread), max(spread), 6)
+        first, last = marks[0], marks[-1]
+
+    def x_at(v):
+        return LEFT + (WIDTH - LEFT - RIGHT) * (v - first) / (last - first)
+
+    for mark in marks:
+        canvas.text(x_at(mark), HEIGHT - BOTTOM + 16, pd.Timestamp(mark, unit="s").strftime("%Y-%m-%d") if dates else _number(mark))
+    return _Plot(x_at, y_at, span=last - first)
+
+
+def _draw_bars(canvas: _Canvas, plot: _Plot, trace: dict, position: int, side_by_side: int, base: dict | None) -> None:
+    """One bar series: the `position`-th of `side_by_side` in each category, or stacked on the running totals in `base`."""
+    widths = trace.get("width")
+    for j, (x, y) in enumerate(zip(trace.get("x", []), trace.get("y", []))):
+        if y is None:
+            continue
+        if plot.slot:
+            full = plot.slot * .78
+            each = full / side_by_side
+            left = plot.x_at(x) - full / 2 + (position * each if side_by_side > 1 else 0)
+        else:
+            width = widths[j] if widths else plot.span / max(len(trace["x"]), 1) * .8
+            left, each = plot.x_at(x - width / 2), (WIDTH - LEFT - RIGHT) * width / plot.span - 1
+        bottom = base.get(x, 0) if base is not None else 0
+        top = bottom + y
+        canvas.rect(left, plot.y_at(max(top, bottom)), each, abs(plot.y_at(bottom) - plot.y_at(top)), _colour(trace),
+                    fill_opacity=trace.get("opacity", 1))
+        if base is not None:
+            base[x] = top
+
+
+def _draw_scatter(canvas: _Canvas, plot: _Plot, trace: dict, xs: list, total_points: int) -> int:
+    """Lines and markers of one series. Returns how many markers were drawn."""
+    points = [(plot.x_at(x), plot.y_at(y)) for x, y in zip(xs, trace.get("y", [])) if x is not None and y is not None]
+    colour, mode, line = _colour(trace), trace.get("mode", ""), trace.get("line", {})
+    if "lines" in mode and len(points) > 1:
+        if line.get("shape") == "hv":
+            points = [p for a, b in zip(points, points[1:]) for p in (a, (b[0], a[1]))] + [points[-1]]
+        dash = {"stroke_dasharray": "6 4"} if line.get("dash") else {}
+        canvas.add("polyline", points=" ".join(f"{x:.1f},{y:.1f}" for x, y in points), fill="none", stroke=colour,
+                   stroke_width="1.8", **dash)
+    if "markers" not in mode:
+        return 0
+    keep = points if total_points <= MAX_POINTS else points[::math.ceil(total_points / MAX_POINTS)]
+    for x, y in keep:
+        canvas.add("circle", cx=f"{x:.1f}", cy=f"{y:.1f}", r="2.4", fill=colour, fill_opacity=".6")
+    return len(keep)
+
+
+def _draw_box(canvas: _Canvas, plot: _Plot, trace: dict) -> None:
+    """Box and violin traces are both shown as quartiles on paper."""
+    if trace["type"] == "box":
+        q1, median, q3, bottom, top = (trace[k][0] for k in ("q1", "median", "q3", "lowerfence", "upperfence"))
+        name = trace["x"][0]
+    else:
+        values = np.array([v for v in trace.get("y", []) if v is not None], dtype=float)
+        if not len(values):
+            return
+        q1, median, q3 = np.quantile(values, [.25, .5, .75])
+        bottom, top, name = values.min(), values.max(), trace["name"]
+    colour, centre, half, y_at = _colour(trace), plot.x_at(name), min(plot.slot * .3, 40), plot.y_at
+    canvas.line(centre, y_at(bottom), centre, y_at(top), colour)
+    canvas.rect(centre - half, y_at(q3), 2 * half, y_at(q1) - y_at(q3), colour, fill_opacity=".35", stroke=colour)
+    canvas.line(centre - half, y_at(median), centre + half, y_at(median), colour, stroke_width="2.5")
+
+
+def _cartesian(figure: dict, title: str) -> str:
+    traces, layout = figure["data"], figure.get("layout", {})
+    kind, categories = _positions(traces, layout)
+    stacked = layout.get("barmode") == "stack"
     plot_w, plot_h = WIDTH - LEFT - RIGHT, HEIGHT - TOP - BOTTOM
-    y_at = lambda v: TOP + plot_h * (1 - (v - low) / (high - low))
+
+    def xs(trace):
+        return [pd.Timestamp(v).timestamp() if kind == "date" else v for v in trace.get("x", [])]
+
+    scale = _vertical_ticks(traces, stacked)
+
+    def y_at(v):
+        return TOP + plot_h * (1 - (v - scale[0]) / (scale[-1] - scale[0]))
 
     canvas = _Canvas(title)
     for tick in scale:
         canvas.line(LEFT, y_at(tick), WIDTH - RIGHT, y_at(tick))
         canvas.text(LEFT - 6, y_at(tick) + 4, _number(tick), "end")
-
-    if kind == "category":
-        slot = plot_w / max(len(categories), 1)
-        index = {c: i for i, c in enumerate(categories)}
-        x_at = lambda v: LEFT + slot * (index.get(str(v), 0) + .5)
-        rotate = len(categories) > 6 or any(len(c) > 14 for c in categories)
-        every = max(1, math.ceil(len(categories) / 30))
-        for i, name in enumerate(categories):
-            if i % every:
-                continue
-            x, y = LEFT + slot * (i + .5), TOP + plot_h + 16
-            extra = {"transform": f"rotate(-30 {x:.1f} {y:.1f})"} if rotate else {}
-            canvas.text(x, y, _short(name, 14 if rotate else 18), "end" if rotate else "middle", **extra)
-    else:
-        spread = []
-        for trace in traces:
-            widths = trace.get("width") or [0] * len(trace.get("x", []))
-            for x, width in zip(xs(trace), widths):
-                if x is not None:
-                    spread += [x - width / 2, x + width / 2]
-        spread = spread or [0.0, 1.0]
-        if kind == "date":
-            first, last = min(spread), max(spread)
-            last = last if last > first else first + 86_400
-            marks = list(np.linspace(first, last, 5))
-        else:
-            marks = ticks(min(spread), max(spread), 6)
-            first, last = marks[0], marks[-1]
-        x_at = lambda v: LEFT + plot_w * (v - first) / (last - first)
-        for mark in marks:
-            label = pd.Timestamp(mark, unit="s").strftime("%Y-%m-%d") if kind == "date" else _number(mark)
-            canvas.text(x_at(mark), TOP + plot_h + 16, label)
+    plot = (_category_axis(canvas, categories, y_at) if kind == "category"
+            else _continuous_axis(canvas, traces, kind == "date", xs, y_at))
 
     bars = [t for t in traces if t["type"] == "bar"]
-    base: dict = {}
-    drawn = 0
+    base: dict | None = {} if stacked else None
     total_points = sum(len(t.get("y", [])) for t in traces if t["type"] == "scatter" and "markers" in t.get("mode", ""))
+    drawn = 0
     for trace in traces:
-        colour = _colour(trace)
         if trace["type"] == "bar":
-            n = bars.index(trace)
-            widths = trace.get("width")
-            for j, (x, y) in enumerate(zip(trace.get("x", []), trace.get("y", []))):
-                if y is None:
-                    continue
-                if kind == "category":
-                    full = slot * .78
-                    each = full if stacked or len(bars) == 1 else full / len(bars)
-                    left = x_at(x) - full / 2 + (0 if stacked or len(bars) == 1 else n * each)
-                else:
-                    width = widths[j] if widths else (last - first) / max(len(trace["x"]), 1) * .8
-                    left, each = x_at(x - width / 2), plot_w * width / (last - first) - 1
-                bottom = base.get(x, 0) if stacked else 0
-                top = bottom + y
-                canvas.rect(left, y_at(max(top, bottom)), each, abs(y_at(bottom) - y_at(top)), colour,
-                            fill_opacity=trace.get("opacity", 1))
-                if stacked:
-                    base[x] = top
+            _draw_bars(canvas, plot, trace, bars.index(trace), 1 if stacked else len(bars), base)
         elif trace["type"] == "scatter":
-            points = [(x_at(x), y_at(y)) for x, y in zip(xs(trace), trace.get("y", [])) if x is not None and y is not None]
-            if "lines" in trace.get("mode", "") and len(points) > 1:
-                if trace.get("line", {}).get("shape") == "hv":
-                    points = [p for a, b in zip(points, points[1:]) for p in (a, (b[0], a[1]))] + [points[-1]]
-                dash = {"stroke_dasharray": "6 4"} if trace.get("line", {}).get("dash") else {}
-                canvas.add("polyline", points=" ".join(f"{x:.1f},{y:.1f}" for x, y in points), fill="none", stroke=colour,
-                           stroke_width="1.8", **dash)
-            if "markers" in trace.get("mode", ""):
-                keep = points if total_points <= MAX_POINTS else points[::math.ceil(total_points / MAX_POINTS)]
-                drawn += len(keep)
-                for x, y in keep:
-                    canvas.add("circle", cx=f"{x:.1f}", cy=f"{y:.1f}", r="2.4", fill=colour, fill_opacity=".6")
-        else:  # box and violin: both are shown as quartiles on paper
-            if trace["type"] == "box":
-                q1, median, q3, bottom, top = (trace[k][0] for k in ("q1", "median", "q3", "lowerfence", "upperfence"))
-                name = trace["x"][0]
-            else:
-                values = np.array([v for v in trace.get("y", []) if v is not None], dtype=float)
-                if not len(values):
-                    continue
-                q1, median, q3 = np.quantile(values, [.25, .5, .75])
-                bottom, top, name = values.min(), values.max(), trace["name"]
-            centre, half = x_at(name), min(slot * .3, 40)
-            canvas.line(centre, y_at(bottom), centre, y_at(top), colour)
-            canvas.rect(centre - half, y_at(q3), 2 * half, y_at(q1) - y_at(q3), colour, fill_opacity=".35", stroke=colour)
-            canvas.line(centre - half, y_at(median), centre + half, y_at(median), colour, stroke_width="2.5")
+            drawn += _draw_scatter(canvas, plot, trace, xs(trace), total_points)
+        else:
+            _draw_box(canvas, plot, trace)
     if total_points > MAX_POINTS:
         canvas.text(WIDTH - RIGHT, TOP - 6, f"static chart draws {drawn:,} of {total_points:,} plotted points", "end", fill="#6b7280")
     if not any(t["type"] in ("box", "violin") for t in traces):

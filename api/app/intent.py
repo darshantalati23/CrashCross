@@ -11,70 +11,30 @@ from __future__ import annotations
 import re
 
 from . import bins as banding
-from .conditions import ROW_NOUNS, Condition, Restriction, comparator_at, comparisons, restrict, yes_no_labels
-from .entities import fold, is_slip, tokens
+from .conditions import ROW_NOUNS, comparator_at, comparisons, Condition, restrict, Restriction, yes_no_labels
+from .entities import fold, tokens
+from .intent_charts import _bands, _chart, _default_agg, _follow_up_chart
+from .intent_compare import _COMPARE, _compare, _follow_up_compare
+from .intent_slots import (
+    _CHART_NOUNS, _COUNTING, NUMBER_WORDS, adding, _aggregates, _binning, _chart_type, _choose_column, _groups,
+    _labels, _measures, merge, _paired, strings, top_count)
 from .memory import Memory
 from .plans import MAX_STEPS, clarify, decline, offer, plan, step, steps_of
 from .profile import ADDITIVE_NAMES
-from .reading import AGGREGATES, KEYWORDS, Reading, Schema, plurals
+from .reading import AGGREGATES, KEYWORDS, plurals, Reading, Schema
 
-_MEASURE_WORDS = re.compile(r"mark|score|grade", re.I)
-_PEOPLE = ("he", "she", "him", "his", "her", "hers", "they", "them", "their")
-_PEERS = ("classmates", "class", "peers", "peer", "rest", "others", "cohort", "everyone", "everybody")
-_COMPARE = ("compare", "compared", "comparison", "comparing", "rank", "ranks", "ranked", "percentile", "relative",
-            "perform", "performs", "performed", "performing", "performance", "doing", "stand", "standing", "fare",
-            "improve", "improvement", "versus", "vs")
-_CHARTS = (("heatmap", "heatmap"), ("donut", "donut"), ("doughnut", "donut"), ("pie", "pie"), ("histogram", "histogram"),
-           ("scatter", "scatter"), ("violin", "violin"), ("ecdf", "ecdf"), ("cumulative", "ecdf"), ("boxplot", "box"),
-           ("box", "box"), ("bar", "bar"), ("bars", "bar"), ("line", "line"))
-_CHART_NOUNS = ("chart", "charts", "plot", "plots", "graph", "graphs", "visualise", "visualize", "visualisation",
-                "visualization", "draw", "graphically")
-_COLOURS = ("red", "blue", "green", "orange", "purple", "teal", "grey", "gray", "black", "pink", "brown", "yellow", "navy")
-_INTERVALS = {"daily": "day", "day": "day", "weekly": "week", "week": "week", "monthly": "month", "month": "month",
-              "quarterly": "quarter", "quarter": "quarter", "yearly": "year", "annually": "year", "year": "year"}
 _TIME_WORDS = r"(?:day|week|month|quarter|year)s?|daily|weekly|monthly|quarterly|yearly|annually"
 # Generic words for "a row". A noun such as "employee" only counts when a column is named after it.
 _ROW_WORDS = {"row", "record", "entry", "observation", "line", "sample", "case", "one", "item", "sale", "transaction",
               "reading", "measurement", "response"}
-NUMBER_WORDS = {word: number for number, word in enumerate("one two three four five six seven eight nine ten".split(), 1)}
-_LEADING = ("top", "highest", "largest", "biggest", "best", "greatest")
-_TRAILING = ("bottom", "lowest", "smallest", "worst", "fewest")
 _SUPERLATIVES = ("most", "least", "fewest", "more", "less", "fewer", "top", "bottom", "best", "worst", "rank", "ranked")
-_LOWER, _UPPER = ("gt", "gte"), ("lt", "lte")
 _INSIGHTS = r"\binsights?\b|\binteresting\b|\bkey findings?\b|\bexploratory\b|\beda\b|\banaly[sz]e (?:this|the|my) (?:data|dataset|file|table)\b"
 _CAUSE_WORDS = r"\b(?:influences?|affects?|drives?|determines?|impacts?)\b"
-_BAND_WORDS = r"\b(?:bands?|bins?|intervals?|buckets?)\b"
-_COUNTING = r"\bhow many\b|\bcount\b|\bnumber of\b"
 _DIFFERENCE = r"\b(?:differ|differs|differences?|differently)\b|\bsignificantly different\b"
 _ASSOCIATED = r"\b(?:associated|related|linked|correlated|connected|factors?|distinguish(?:es)?|differentiates?)\b|" + _CAUSE_WORDS
 _SHARE_WORD = r"percent(?:age)?|proportion|fraction|share|%"
 _SHARE_LINKS = {"are", "is", "was", "were", "have", "has", "had", "who", "that", "which", "would", "did", "do", "does",
                 "come", "comes", "came"}
-
-
-def _choose_column(message: str, columns: list[str], make) -> dict | None:
-    return clarify(message, columns[:4], [make(c) for c in columns[:4]]) if columns else None
-
-
-# Wording that asks where one record stands in a distribution. A plan without a reference
-# population cannot answer it, so `chat.py` rejects any other AI plan for such a question.
-_PEER_COMPARISON = re.compile(
-    r"\bpercentile\b|\brelative to (?:\w+ )?(?:peers|classmates)\b|\bcompared (?:with|to) (?:the )?(?:cohort|class|average|median)\b"
-    r"|\b(?:how (?:good|well)|how does|where does|compare)\b.+\b(?:relative to|against|with|versus|vs\.?|to)\s+(?:(?:his|her|their|the) )?"
-    r"(?:classmates|peers|class\b|dataset|rest of the class|class distribution|overall (?:distribution|average))", re.I)
-_MARKS_COMPARISON = re.compile(
-    r"\bcompare\b.+?['’]s (?:marks|scores|grades) (?:with|against|to) (?:the )?([a-z]+)(?: and ([a-z]+))?"
-    r"(?: (?:marks|scores|grades))?[ ?!.]*$", re.I)
-
-
-def comparison_requested(question: str) -> bool:
-    if _PEER_COMPARISON.search(question):
-        return True
-    marks = _MARKS_COMPARISON.search(question)
-    return bool(marks) and all(any(word == term or is_slip(word, term) for term in ("mean", "median", "average"))
-                               for word in (w.casefold() for w in marks.groups() if w))
-
-
 # ---- corrections of the previous request ----------------------------------------------------------
 # "no" only opens a correction before punctuation or another such word: "no more than 70" is a bound.
 _CORRECTION = re.compile(r"(?i)^\s*(?:(?:(?:no|nope)\b(?:\s*[,.!;:-]|(?=\s+(?:i mean|sorry|actually)))|"
@@ -160,630 +120,10 @@ def _unsupported(r: Reading, memory: Memory) -> dict | None:
     return offer(limitation, f"Show the distribution of {measure[0]}", plan(step("chart", chart_type="histogram", x=measure[0], **rows)))
 
 
-# ---- shared slot helpers --------------------------------------------------------------------------
-def _aggregates(r: Reading) -> list[str]:
-    found = []
-    if r.search(r"\bstandard deviation\b"):
-        found.append("std")
-    if r.search(r"\badd(?:s|ed|ing)? up\b"):
-        found.append("sum")
-        r.consume_words("add", "adds", "added", "adding")
-    for i, word in enumerate(r.words):
-        if not r.used[i] and word.key in AGGREGATES and AGGREGATES[word.key] not in found:
-            found.append(AGGREGATES[word.key])
-    return found
-
-
-def _groups(r: Reading, where: Restriction, kinds: list[str]) -> list[str]:
-    """Columns the question asks about or splits by: mentions that are not part of a condition."""
-    return list(dict.fromkeys(c for at, c in sorted(r.columns) if c in kinds and at not in where.subjects))
-
-
-def _measures(r: Reading, where: Restriction) -> list[str]:
-    """The numeric columns asked about; when every mention restricts rows, those columns."""
-    return _groups(r, where, r.schema.numeric) or r.column_list(r.schema.numeric)
-
-
-def _labels(schema: Schema) -> list[str]:
-    return schema.categories + [n for n in schema.names if n not in schema.categories]
-
-
-def _paired(r: Reading) -> list[str]:
-    """Columns with two or more values named ("East and North"): the question compares them."""
-    return list(dict.fromkeys(c for _, c, _ in r.values if len({v for _, other, v in r.values if other == c}) > 1))
-
-
 def _row_words(schema: Schema) -> set[str]:
     """Words that mean rows in this file: the usual row nouns and the nouns its identifier and name columns use."""
     named = {tokens(c)[0] for c in schema.identifiers + schema.names if tokens(c)}
     return ROW_NOUNS | _ROW_WORDS | named | {word + "s" for word in named | _ROW_WORDS}
-
-
-def top_count(r: Reading) -> tuple[str, int] | None:
-    """"top 3", "five largest", "bottom two": how many leading or trailing items are asked for."""
-    keys = [w.key for w in r.words]
-    for i in range(len(keys) - 1):
-        for rank_at, count_at in ((i, i + 1), (i + 1, i)):
-            count = keys[count_at]
-            number = NUMBER_WORDS.get(count) or (int(count) if count.isdigit() and len(count) <= 3 else None)
-            bound = count_at and keys[count_at - 1] in ("above", "below", "over", "under", "than", "least", "most", "between", "to")
-            if keys[rank_at] in _LEADING + _TRAILING and number and not bound and not r.used[count_at]:
-                r.consume(i, i + 2)
-                return ("bottom" if keys[rank_at] in _TRAILING else "top"), number
-    return None
-
-
-def merge(earlier: list[dict], new: list[dict], adding: bool) -> list[dict]:
-    """Conditions after a follow-up: a new one replaces what it speaks about and keeps the rest.
-
-    Exclusions accumulate ("and exclude West"). "But below 60" or "also below 60" narrows "above 40"
-    into a range; "and below 15?" after "above 20" asks the parallel question instead.
-    """
-    def survives(old: dict) -> bool:
-        rivals = [f for f in new if f["column"] == old["column"]]
-        if not rivals:
-            return True
-        if old["op"] == "ne":
-            return all(f["op"] == "ne" and f != old for f in rivals)
-        return adding and all(_range(old, f) for f in rivals)
-
-    return [f for f in earlier if survives(f)] + new
-
-
-def _range(a: dict, b: dict) -> bool:
-    """Whether a lower and an upper bound together leave room between them."""
-    low, high = (a, b) if a["op"] in _LOWER else (b, a)
-    return low["op"] in _LOWER and high["op"] in _UPPER and low["value"] < high["value"]
-
-
-def adding(r: Reading) -> bool:
-    return bool(re.match(r"(?:but|also|and also)\b", r.low)) or r.has("also", "too")
-
-
-def _binning(r: Reading) -> dict:
-    """Explicit edges, a bin width, or a bin count. A width of 10 is never read as ten bins."""
-    text = r.text.casefold()
-    ranges = re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)(?![\w.])", text)
-    if len(ranges) >= 2:
-        edges = sorted({float(v) for pair in ranges for v in pair})
-        if len(edges) == len(ranges) + 1:
-            for i, word in enumerate(r.words):
-                if re.fullmatch(r"\d+(?:\.\d+)?(?:[-–]\d+(?:\.\d+)?)?", word.key) or word.key in ("to", "-"):
-                    r.used[i] = True
-            return {"bin_edges": [int(e) if e.is_integer() else e for e in edges]}
-    nouns = r"(?:intervals?|bins?|bands?|buckets?|ranges?|steps?)"
-    width = (re.search(nouns + r"\s+(?:of\s+|with\s+|at\s+)?(?:an?\s+)?(?:width\s+|size\s+)?(?:of\s+)?(\d+(?:\.\d+)?)(?!\s*-)", text)
-             or re.search(r"(\d+(?:\.\d+)?)[\s-]*(?:marks?|points?|units?|scores?)[\s-]*(?:wide\s+)?" + nouns, text)
-             or re.search(r"width\s+(?:of\s+)?(\d+(?:\.\d+)?)", text))
-    if width:
-        r.consume_words(width[1])
-        return {"bin_width": float(width[1]) if "." in width[1] else int(width[1])}
-    count = re.search(r"(\d+)(?:\s+(?:equal(?:ly)?[\s-]+(?:sized\s+|spaced\s+)?)?(?:bins|buckets|intervals|bands)"
-                      r"|-(?:bin|bucket|interval|band))\b", text)
-    if count:
-        r.consume_words(count[1], *(w.key for w in r.words if w.key.startswith(count[1] + "-")))
-        return {"bins": int(count[1])}
-    return {}
-
-
-# ---- charts ---------------------------------------------------------------------------------------
-def _chart_type(r: Reading) -> str | None:
-    if r.has("missing", "missingness") and r.has(*_CHART_NOUNS):
-        return "missing"
-    text = r.low.replace("trend line", "trendline")
-    words = set(text.split())
-    for word, kind in _CHARTS:
-        if word in words and not (word == "line" and "fit" in words):
-            return kind
-    return None
-
-
-def _chart_options(r: Reading) -> dict:
-    """Styling and layout choices shared by new charts and changes to the previous one."""
-    options: dict = _binning(r)
-    text = r.low.replace("trend line", "trendline")
-    colour = re.search(r"\b(?:colou?r\w*|make|turn|paint)\b[^.]*?\b(" + "|".join(_COLOURS) + r")\b|(#[0-9a-f]{6})\b", r.text.casefold())
-    if colour:
-        options["colour"] = colour[1] or colour[2]
-        r.consume_words(options["colour"])
-    if re.search(r"\b(?:100%|percent(?:age)?) (?:stacked )?bar|\bstacked (?:to )?(?:100|percent)", text):
-        options["barmode"] = "percent"
-    elif re.search(r"\bstack(?:ed)?\b", text):
-        options["barmode"] = "stack"
-    elif re.search(r"\bgrouped\b|\bside by side\b", text):
-        options["barmode"] = "group"
-    if re.search(r"\btrendline\b|\bline of best fit\b|\bregression line\b", text):
-        options["trendline"] = True
-    if re.search(r"\bascending\b", text):
-        options["sort"] = "ascending"
-    elif re.search(r"\bdescending\b", text):
-        options["sort"] = "descending"
-    title = re.search(r"\btitled?\s+(?:it\s+)?[\"“']([^\"”']{1,100})[\"”']", r.text, re.I)
-    if title:
-        options["title"] = title[1]
-        for i, word in enumerate(r.words):
-            if word.start >= title.start(1) - 1 and word.end <= title.end(1) + 1:
-                r.used[i] = True
-    return options
-
-
-def _axes(r: Reading) -> dict:
-    """Columns placed on a named axis: "Midsem on the x axis", "y axis Total" or "Quiz on x"."""
-    placed = {}
-    for i, word in enumerate(r.words):
-        joined = word.key in ("x-axis", "y-axis")
-        spelled = word.key in ("x", "y") and i + 1 < len(r.words) and r.words[i + 1].key == "axis"
-        before = i
-        while before and r.words[before - 1].key in ("the", "its", "a"):
-            before -= 1
-        bare = word.key in ("x", "y") and before and r.words[before - 1].key == "on"
-        if not (joined or spelled or bare):
-            continue
-        end = i + (2 if spelled else 1)
-        if before and r.words[before - 1].key in ("on", "along", "as", "for", "in"):  # the column came first
-            near = [c for at, c in sorted(r.columns) if at < i][-1:]
-        else:
-            near = [c for at, c in sorted(r.columns) if at >= end][:1]
-        if near:
-            placed[word.key[0]] = near[0]
-            r.consume(i, end)
-            r.consume_words("along")
-    return placed
-
-
-def _time_interval(r: Reading) -> str | None:
-    match = r.search(r"\b(daily|weekly|monthly|quarterly|yearly|annually)\b|\b(?:per|by|each|every) (day|week|month|quarter|year)\b")
-    return _INTERVALS[match[1] or match[2]] if match else None
-
-
-def _default_agg(r: Reading, measure: str) -> str:
-    asked = _aggregates(r)
-    if asked:
-        return asked[0]
-    if r.has("most", "contributed", "sold", "earns", "earned", "earn") or ADDITIVE_NAMES.search(measure):
-        return "sum"
-    return "mean"
-
-
-def _bands(r: Reading, memory: Memory) -> dict | None:
-    """Counts or summaries per value band: "how many students are in each 10 mark band of Total?"."""
-    if not r.search(_BAND_WORDS) or _chart_type(r) or r.has(*_CHART_NOUNS):
-        return None
-    if not (_aggregates(r) or r.search(_COUNTING + r"|\btable\b|\bfrequency\b")):
-        return None
-    binning = _binning(r)
-    where = restrict(r)
-    numeric = _measures(r, where)
-    if where.problem or not binning or not numeric or len(numeric) > 2:
-        return None
-    asked = _aggregates(r)
-    params: dict = {"column": numeric[0], **binning}
-    if len(numeric) == 2:
-        if not asked:
-            return None
-        # "average Attendance per band of Total": the column named after the band word is the one cut up.
-        word = next(i for i, w in enumerate(r.words) if re.fullmatch(_BAND_WORDS, w.key))
-        banded = next((c for at, c in sorted(r.columns) if at > word and c in numeric), numeric[-1])
-        params.update(column=banded, target=next(c for c in numeric if c != banded), agg=asked[0])
-    groups = _groups(r, where, r.schema.categories)
-    if groups:
-        params["group_by"] = groups[0]
-    r.consume_words("frequency")
-    return plan(step("bin_counts", **params, **where.params()))
-
-
-def _chart(r: Reading, memory: Memory) -> dict | None:
-    kind = _chart_type(r)
-    schema = r.schema
-    over_time = bool(r.search(r"\bover time\b|\btrend\b|\bchanged? over\b")) or _time_interval(r) is not None
-    generic = r.has(*_CHART_NOUNS)
-    distribution = r.has("distribution", "distributions")
-    if not (kind or generic or distribution or over_time or r.search(_BAND_WORDS)):
-        return None
-    if r.search(_COUNTING) and not kind:
-        return None
-    options = _chart_options(r)
-    top = top_count(r)
-    if top:
-        options["top_n"] = top[1]
-        if top[0] == "bottom":
-            options["sort"] = "ascending"
-    interval = _time_interval(r)
-    where = restrict(r)
-    if where.problem:
-        return None
-    rows = where.params()
-    numeric, dates = _measures(r, where), _groups(r, where, schema.dates)
-    groups = _groups(r, where, _labels(schema)) or _paired(r)[:1]
-    if not kind:
-        if over_time and (dates or schema.dates):
-            kind = "line"
-        elif any(k in options for k in banding.KEYS) or (distribution and numeric):
-            kind = "histogram"
-        elif distribution and groups:
-            kind = "bar"
-        elif generic:
-            if r.has("this", "that", "it") and not (numeric or groups):
-                return None
-            kind = "scatter" if len(numeric) >= 2 else "bar" if groups else "histogram"
-        else:
-            return None
-    if top and top[0] == "bottom" and kind != "bar":
-        return None
-    if kind == "line" and not (numeric or dates or schema.dates):
-        return None
-    spec: dict = {"chart_type": kind}
-
-    def choose(message: str, columns: list[str], make) -> dict | None:
-        return _choose_column(message, columns, lambda c: plan(step("chart", **{**spec, **make(c), **options, **rows})))
-
-    if kind == "heatmap":
-        if len(numeric) >= 2:
-            spec["columns"] = numeric[:15]
-    elif kind == "scatter":
-        if len(numeric) < 2:
-            return clarify("A scatter plot needs two numeric columns. Which two?") if numeric else None
-        spec.update(x=numeric[0], y=numeric[1], color=groups[0] if groups else None)
-    elif kind in ("histogram", "ecdf"):
-        if not numeric and groups and kind == "histogram":
-            spec.update(chart_type="bar", x=groups[0])
-        elif not numeric:
-            return choose(f"Which column should the {kind} show?", schema.numeric, lambda c: {"x": c})
-        else:
-            spec.update(x=numeric[0], color=groups[0] if groups else None)
-    elif kind in ("box", "violin"):
-        if not numeric:
-            x = {"x": groups[0]} if groups else {}
-            return choose(f"Which measurement should the {kind} plot show?", schema.numeric, lambda c: {"y": c, **x})
-        spec.update(y=numeric[0], x=groups[0] if groups else None)
-    elif kind == "line":
-        x = (dates or schema.dates[:1] or numeric[1:2])
-        if not x:
-            return None
-        measures = [c for c in numeric if c != x[0]]
-        spec.update(x=x[0], y=measures[0] if measures else None, color=groups[0] if groups else None, interval=interval)
-        if measures and (asked := _aggregates(r)):
-            spec["agg"] = asked[0]
-        elif measures and interval and ADDITIVE_NAMES.search(measures[0]):
-            spec["agg"] = "sum"  # "monthly revenue" is each month's total, not its average row
-            r.notes.append(f"Plotted the total {measures[0]} of each {interval}.")
-    elif kind in ("bar", "pie", "donut"):
-        if groups:
-            spec["x"] = groups[0]
-            if kind == "bar" and len(groups) > 1:
-                spec["color"] = groups[1]
-            if numeric:
-                # A pie shows parts of a whole, so a measure is summed unless something else was asked.
-                default = _default_agg(r, numeric[0]) if kind == "bar" else (_aggregates(r) or ["sum"])[0]
-                spec.update(y=numeric[0], agg=default)
-        elif numeric:
-            spec["x"] = numeric[0]
-        else:
-            return choose(f"Which column should the {kind} chart show?", schema.categories, lambda c: {"x": c})
-    axes = _axes(r)
-    if axes and kind in ("scatter", "line", "bar", "box", "violin"):
-        if kind == "scatter" and len(axes) == 1:  # the other numeric column takes the other axis
-            (axis, column), = axes.items()
-            axes["y" if axis == "x" else "x"] = next((c for c in numeric if c != column), None)
-        spec.update({axis: column for axis, column in axes.items() if column})
-    spec = {k: v for k, v in {**spec, **options}.items() if v is not None}
-    return plan(step("chart", **spec, **rows))
-
-
-def _converted(spec: dict, kind: str) -> dict:
-    """Carry the previous chart's columns over to another chart type."""
-    spec, old = dict(spec), spec.get("chart_type")
-    if kind in ("box", "violin") and old in ("histogram", "ecdf", None):
-        spec["y"], spec["x"] = spec.get("x"), spec.pop("color", None)
-    elif kind in ("histogram", "ecdf") and old in ("box", "violin"):
-        spec["x"], spec["color"], spec["y"] = spec.get("y"), spec.get("x"), None
-    elif kind in ("histogram", "ecdf") and old in ("bar", "pie", "donut") and spec.get("y"):
-        spec["x"], spec["y"] = spec["y"], None
-    if kind not in ("bar", "line", "pie", "donut"):
-        spec.pop("agg", None)
-    if kind not in ("histogram", "bar", "pie", "donut"):
-        for key in banding.KEYS:
-            spec.pop(key, None)
-    if kind != "bar":
-        spec.pop("barmode", None)
-    if kind != "scatter":
-        spec.pop("trendline", None)
-    if kind != "line":
-        spec.pop("interval", None)
-    spec["chart_type"] = kind
-    return {k: v for k, v in spec.items() if v is not None}
-
-
-def _previous_chart(memory: Memory) -> dict | None:
-    """The chart being discussed: the latest one drawn, or one that shows the latest grouped table.
-
-    Nothing is returned when a later result cannot be drawn faithfully, so "plot that" never
-    silently redraws something older or drops part of the table.
-    """
-    last = memory.last["operation"] if memory.last else None
-    if last == "bin_counts":
-        p = memory.last["params"]
-        return {"chart_type": "histogram", "x": p["column"], "color": p.get("group_by"),
-                **{k: p[k] for k in (*banding.KEYS, "filters", "filter_mode") if k in p}}
-    if last in ("group_aggregate", "value_counts") and memory.query:
-        p = memory.query["params"]
-        if memory.query["operation"] == "value_counts":
-            return {"chart_type": "bar", "x": p["column"]}
-        if p.get("having") or p.get("metrics"):
-            return None
-        keys = p["group_by"] if isinstance(p["group_by"], list) else [p["group_by"]]
-        spec = {"chart_type": "line" if "interval" in p else "bar", "x": keys[0], "color": keys[1] if len(keys) > 1 else None,
-                "y": p.get("target"), "agg": p.get("agg"), "interval": p.get("interval"), "top_n": p.get("top_n"),
-                "sort": "ascending" if p.get("order") == "asc" and "interval" not in p else None,
-                "filters": p.get("filters"), "filter_mode": p.get("filter_mode")}
-        return {k: v for k, v in spec.items() if v}
-    if last in ("aggregate", "rank", "share") and memory.focus == "query":
-        return None
-    return dict(memory.chart) if memory.chart else None
-
-
-def _tabled(spec: dict) -> dict | None:
-    """The table behind a summarising chart. A chart of individual points has none."""
-    kind, rows = spec.get("chart_type"), {k: spec[k] for k in ("filters", "filter_mode") if k in spec}
-    bands = {k: spec[k] for k in banding.KEYS if k in spec}
-    metric = {"target": spec["y"], "agg": spec.get("agg") or ("sum" if kind in ("pie", "donut") else "mean")} if spec.get("y") else {}
-    split = {"group_by": spec["color"]} if spec.get("color") else {}
-    if kind == "histogram" or (bands and kind in ("bar", "pie", "donut")):
-        return step("bin_counts", column=spec["x"], **split, **bands, **metric, **rows)
-    if kind not in ("bar", "line", "pie", "donut") or not spec.get("x"):
-        return None
-    keys = [spec["x"], *split.values()]
-    extra = {k: spec[k] for k in ("interval", "top_n") if k in spec}
-    if spec.get("sort") == "ascending":
-        extra["order"] = "asc"
-    return step("group_aggregate", group_by=keys if len(keys) > 1 else keys[0], **(metric or {"agg": "count_rows"}), **extra, **rows)
-
-
-_AS_TABLE = re.compile(r"(?:and |now )?(?:(?:show|give|make|put)(?: me)? (?:it |that |this )?)?(?:as|in(?:to)?) (?:a )?table(?: form)?(?: instead| please)?")
-# Openings that carry on from a chart without saying "it". "Now show the distribution of …" is a new request.
-_CHART_FRAGMENT = re.compile(r"(?:and|what about|how about|only|just|show only|show just|in|for|by|exclude|excluding|without|but|also)\b")
-
-
-def _follow_up_chart(r: Reading, memory: Memory) -> dict | None:
-    base = _previous_chart(memory)
-    if not base:
-        return None
-    drawn = bool(memory.last and memory.last["operation"] == "chart")
-    if drawn and _AS_TABLE.fullmatch(r.low.strip(" .?!")):
-        r.consume(0, len(r.words))
-        table = _tabled(base)
-        return plan(table) if table else decline("That chart plots individual values, so it has no summary table. "
-                                                 "Ask for the statistics you need instead.")
-    fragment = drawn and bool(_CHART_FRAGMENT.match(r.low)) and not r.search(r"\b(?:distribution|correlation|relationship|compare)\b")
-    refers = bool(fragment or r.has("it", "that", "this", "instead") or r.search(r"\b(?:the|this|that|same) (?:chart|graph|plot)\b")
-                  or re.match(r"(?:now|change|make|switch|turn|add|use|stack|group|split|sort|colou?r)\b", r.low))
-    if not refers:
-        return None
-    kind = _chart_type(r)
-    options = _chart_options(r)
-    if top := top_count(r):
-        options.update(top_n=top[1], **({"sort": "ascending"} if top[0] == "bottom" else {}))
-    regroup = r.search(r"\b(?:group|split|colou?r|break)(?:ed)? (?:it |this |them |that )?(?:down )?by\b")
-    where = restrict(r, previous=base.get("filters"))
-    if where.problem:
-        return None
-    columns = _groups(r, where, r.schema.columns)
-    asked = _aggregates(r) if drawn and (fragment or r.has("instead", "use")) else []  # "use the average instead"
-    swap = columns and (fragment or r.has("instead"))
-    # "plot it" after a grouped table draws that table.
-    draw = (memory.last and memory.last["operation"] in ("group_aggregate", "value_counts", "bin_counts")
-            and r.search(r"\b(?:plot|chart|graph|visuali[sz]e|draw) (?:it|this|that|them)\b"))
-    narrowed = drawn and where.conditions and not _aggregates(r)
-    restyled = any(k in options for k in ("barmode", "colour", "trendline", *banding.KEYS))
-    if not (kind or options or regroup or swap or draw or narrowed or asked):
-        return None
-    if not (drawn or kind or draw or regroup or restyled):
-        return None  # "by units instead" after a table changes the table, not its presentation
-    r.consume_words("add", "switch", "convert", "turn", "change", "swap", "redraw", "replace", "keep", "use")
-    spec = _converted(base, kind) if kind else base
-    if asked:
-        if spec["chart_type"] not in ("bar", "line", "pie", "donut") or (asked[0] != "count_rows" and not spec.get("y")):
-            return None
-        spec = {**spec, "agg": "count" if asked[0] == "count_rows" else asked[0]}
-    if columns:
-        if regroup:
-            spec["color"] = columns[-1]
-        elif numeric := _groups(r, where, r.schema.numeric):
-            spec["y" if spec["chart_type"] in ("box", "violin") or spec.get("y") else "x"] = numeric[0]
-        else:
-            spec["x"] = columns[0]
-    if "barmode" in options and spec["chart_type"] != "bar":
-        spec = _converted(spec, "bar")
-    if any(k in options for k in banding.KEYS):
-        spec = {k: v for k, v in spec.items() if k not in banding.KEYS}
-        if spec["chart_type"] not in ("histogram", "bar", "pie", "donut"):
-            spec = _converted(spec, "histogram")
-    spec.update(options)
-    if new := where.filters():
-        if spec.get("filter_mode") == "any" or (where.any_of and spec.get("filters")):
-            return None
-        spec["filters"] = merge(spec.get("filters", []), new, adding(r))
-        if where.any_of and len(new) > 1:
-            spec["filter_mode"] = "any"
-    return plan(step("chart", **{k: v for k, v in spec.items() if v is not None}))
-
-
-# ---- comparisons ----------------------------------------------------------------------------------
-def _record_target(r: Reading) -> dict | None:
-    """How to compare the one record named by an identifier."""
-    column, value = r.records[0]["column"], r.records[0]["value"]
-    rows = r.schema.df[r.schema.df[column].astype("string").str.casefold() == str(value).casefold()]
-    if len(rows) != 1 or not r.schema.names:
-        return None
-    name = r.schema.names[0]
-    return {"entity_column": name, "entity": str(rows[name].iloc[0]), "target_filters": r.records[:1]}
-
-
-def answer_open(pending: dict, text: str, df, overview: dict) -> dict | None:
-    """Fill an open question ("Who do you mean?") from a reply that is only a name or identifier."""
-    text = re.sub(r"(?i)^\s*(?:i meant?|it'?s|its|for|use)\s+", "", text.strip()).strip(" .?!")
-    r = Reading(text, Schema(df, overview))
-    template = steps_of(pending["template"])[0]
-    if r.records and not r.leftover():
-        target = _record_target(r)
-    else:
-        r.late_names()
-        if r.entity and r.entity["column"] in r.schema.names and not r.leftover() and not _aggregates(r):
-            target = {"entity_column": r.entity["column"], "entity": r.entity["value"]}
-        elif r.schema.names and re.fullmatch(r"(?:[A-Z][\w.'’-]*\s*){1,5}", text) and text.split()[0].casefold() not in KEYWORDS:
-            target = {"entity_column": r.schema.names[0], "entity": text}  # unknown label: the search reports it
-        else:
-            return None
-    return plan(step(template["operation"], **{**template["params"], **target})) if target else None
-
-
-def answer_identifier(pending: dict, text: str, df, overview: dict) -> dict | None:
-    """A reply to "which one?" that is only an identifier, even one that is not among the options."""
-    r = Reading(text, Schema(df, overview))
-    if not r.records or r.leftover() or any(c not in r.schema.identifiers for c in r.column_list()):
-        return None
-    target, chosen = _record_target(r), next((p for p in pending["plans"] if p), None)
-    if not target or not chosen or not any("entity" in s["params"] for s in steps_of(chosen)):
-        return None
-    return plan(*(step(s["operation"], **{**{k: v for k, v in s["params"].items() if k != "target_filters"}, **target, "match": "eq"})
-                  if "entity" in s["params"] else s for s in steps_of(chosen)))
-
-
-def _comparison_params(r: Reading, column: str, value: str) -> dict | None:
-    """Parameters of a peer comparison: the target, the measurements and the reference cohort."""
-    params: dict = {"entity_column": column, "entity": value}
-    where = restrict(r, identities=False)  # the named record is the target, not a condition on the cohort
-    if where.problem:
-        return None
-    metrics = _groups(r, where, r.schema.numeric)
-    if not metrics and r.has("marks", "mark", "scores", "score", "grades", "grade"):
-        metrics = [c for c in r.schema.numeric if _MEASURE_WORDS.search(c) and c not in {x.column for x in where.conditions}]
-    if metrics:
-        params["columns"] = metrics[:20]
-    params.update(where.params(skip={column}))
-    if r.has(*_CHART_NOUNS):
-        params["visualize"] = True
-    if r.search(r"\btop quartile\b"):
-        choose = metrics or r.schema.numeric
-        totals = [c for c in choose if "total" in c.casefold()]
-        if len(choose) == 1 or len(totals) == 1:
-            params["top_quartile_of"] = (totals or choose)[0]
-    if r.has("exclude", "excluding") and r.has("incomplete"):
-        params["complete_cases"] = r.schema.numeric[:20]
-        r.consume_words("exclude", "excluding")
-    return params
-
-
-def _comparing(r: Reading, column: str, value: str, **extra) -> dict | None:
-    params = _comparison_params(r, column, value)
-    return plan(step("compare_entity", **params, **extra)) if params else None
-
-
-def _compare(r: Reading, memory: Memory) -> dict | None:
-    stacked = r.search(r"\b(?:stacks?|measures?|sizes?) up\b")
-    if stacked:
-        r.consume_words("stack", "stacks", "measure", "measures", "size", "sizes")
-    performing = r.search(r"\bhow (?:did|has|is|was|does) .+? (?:do|done|doing)\b")
-    if performing:
-        r.consume_words("do", "done", "doing")
-    peers, doing = r.has(*_PEERS), r.has(*_COMPARE) or bool(stacked or performing)
-    if not (peers or doing) or not r.schema.names:
-        return None
-    r.late_names()
-    if r.entity and r.entity["column"] in r.schema.names:
-        return _comparing(r, r.entity["column"], r.entity["value"])
-    if r.records:  # a record named by identifier
-        target = _record_target(r)
-        if not target:
-            return None
-        return _comparing(r, target["entity_column"], target["entity"], target_filters=target["target_filters"])
-    named = re.match(r"(?i)(?:please )?compare (.+?)(?:['’]s [\w ]+?)? (?:with|to|against|versus|vs\.?) (?:the |his |her |their )?"
-                     r"(?:rest|class|classmates|peers|others|other \w+|everyone|cohort|dataset)\b", r.text)
-    if named and named[1][:1].isupper() and not r.has(*_PEOPLE):
-        for i, word in enumerate(r.words):
-            if named.start(1) <= word.start < named.end(1):
-                r.used[i] = True
-        return _comparing(r, r.schema.names[0], named[1])
-    return None
-
-
-def _follow_up_compare(r: Reading, memory: Memory) -> dict | None:
-    people = r.has(*_PEOPLE)
-    singular = r.has("he", "she", "him", "his", "her", "hers")
-    if r.has("they", "them", "their") and not singular and memory.focus in ("rows", "query"):
-        return None  # after a list or a total, "their" means those rows, not the person discussed earlier
-    compared = bool(memory.last and memory.last["operation"] == "compare_entity")  # "this" is the comparison
-    if not memory.entity:
-        # "their average Total" after a condition speaks of the rows just described, not of one person.
-        rows = not singular and (_aggregates(r) or r.values or restrict(r.copy(), identities=False).conditions)
-        if people and not rows and r.schema.names and (r.has(*_COMPARE) or r.column_list(r.schema.numeric)):
-            r.late_names()
-            if not r.entity and (template := _comparing(r, r.schema.names[0], "")):
-                return clarify("Who do you mean? Type a name or an identifier.", kind="open", template=template)
-        return None
-    base = {"entity_column": memory.entity["column"], "entity": memory.entity["value"], "match": "eq",
-            **({"target_filters": memory.entity["target_filters"]} if memory.entity.get("target_filters") else {}),
-            **(memory.comparison or {})}
-    if compared:
-        previous = memory.last["params"]
-        if re.fullmatch(r"(?:now )?(?:show|chart|plot|graph|visuali[sz]e) (?:this|that|it)(?: comparison)?(?: graphically| as a (?:bar )?(?:chart|graph|plot))?[ .?!]*|show (?:this|that|it) graphically", r.low):
-            return plan(step("compare_entity", **{**previous, "visualize": True}))
-        if r.has("incomplete") and r.has("exclude", "excluding"):
-            r.consume_words("exclude", "excluding", "assessments", "assessment", "scores")
-            return plan(step("compare_entity", **{**previous, "complete_cases": r.schema.numeric[:20]}))
-        if r.search(r"\btop quartile\b"):
-            metrics = previous.get("columns") or r.schema.numeric
-            totals = [c for c in metrics if "total" in c.casefold()]
-            if len(metrics) == 1 or len(totals) == 1:
-                return plan(step("compare_entity", **{**previous, "top_quartile_of": (totals or metrics)[0]}))
-        if r.search(r"^(?:and |now )?(?:(?:only|just) )?(?:against|versus|vs|within|among|only|just)\b"):  # another cohort
-            probe = r.copy()
-            where = restrict(probe, identities=False)
-            cohort = where.filters(skip={memory.entity["column"]})
-            if cohort and not (where.problem or where.any_of):
-                r.used, r.restriction = probe.used, where
-                return plan(step("compare_entity", **{**previous, "filters": merge(previous.get("filters", []), cohort, adding(r))}))
-    returning = re.fullmatch(r"(?i)(?:and |now |ok(?:ay)?,? )?(?:go(?:ing)? )?back to (.+?)[ .?!]*", r.text)
-    if returning and memory.comparison is not None:
-        r.consume_words("go", "going", "back")
-        r.late_names()
-        if r.entity and r.entity["column"] in r.schema.names:
-            return plan(step("compare_entity", **memory.comparison, entity_column=r.entity["column"], entity=r.entity["value"]))
-    other = re.fullmatch(r"(?i)(?:and |now )?(?:do (?:the )?same(?: comparison)? for|same(?: comparison| thing)? for|how about|"
-                         r"what about|and for|now for|and|also) (.+?)[ .?!]*", r.text)
-    comparing = memory.focus == "compare"  # an overview or chart in between does not change the subject
-    if other and memory.focus in ("compare", "lookup"):  # the same question about someone else
-        r.late_names()
-        if r.entity and r.entity["column"] in r.schema.names:
-            who = {"entity_column": r.entity["column"], "entity": r.entity["value"]}
-            if comparing:
-                return plan(step("compare_entity", **(memory.comparison or {}), **who))
-            if memory.last and memory.last["operation"] == "lookup_rows":
-                shown = {k: v for k, v in memory.last["params"].items() if k == "columns"}
-                return plan(step("lookup_rows", **who, **shown))  # the typed name is resolved like any other
-    metrics = r.column_list(r.schema.numeric)
-    if not metrics and r.has("marks", "mark", "scores", "grades"):
-        metrics = [c for c in r.schema.numeric if _MEASURE_WORDS.search(c)]
-    about_person = people and (r.has(*_COMPARE) or r.has("do", "did", "about", "score", "scored", "get", "got") or metrics)
-    fragment = (memory.focus in ("compare", "lookup") and metrics and not _aggregates(r)
-                and re.match(r"(?:and|what about|how about|now|also|only|just|in)\b", r.low))
-    if not (about_person or fragment) or r.entity:
-        return None
-    asks_value = metrics and r.search(r"^(?:and )?what(?: is| was| are| were)? (?:his|her|their) ")
-    wants_value = memory.focus == "lookup" if fragment else asks_value or (r.has("score", "scored", "get", "got") and not comparing)
-    if wants_value and not r.has(*_COMPARE):
-        one = {"filters": base["target_filters"]} if base.get("target_filters") else {}  # tells shared names apart
-        return plan(step("lookup_rows", entity_column=base["entity_column"], entity=base["entity"], match="eq",
-                         **({"columns": metrics} if metrics else {}), **one))
-    extra = _comparison_params(r, base["entity_column"], base["entity"])
-    if extra is None:
-        return None
-    params = {**base, **extra}
-    if "filters" in extra:
-        params["filters"] = merge(base.get("filters", []), extra["filters"], adding(r))
-    if "columns" not in extra or r.has("improve", "improvement", "weak", "weakest"):
-        params.pop("columns", None)
-    return plan(step("compare_entity", **params))
 
 
 # ---- shares and thresholds ------------------------------------------------------------------------
@@ -1237,6 +577,71 @@ def _edit_previous(r: Reading, memory: Memory) -> dict | None:
     return plan(step(operation, **params))
 
 
+def _rerank(params: dict, numeric: list[str], top: tuple[str, int] | None, sorting: str | None) -> bool:
+    """Change which column a ranking orders, how many rows it keeps or from which end."""
+    if numeric:
+        params["column"] = numeric[0]
+    if top:
+        params.update(order=top[0], top_n=top[1])
+    elif sorting:
+        params["order"] = "bottom" if sorting == "asc" else "top"
+    return bool(numeric or top or sorting)
+
+
+def _recalculate(r: Reading, operation: str, params: dict, numeric: list[str], groups: list[str], asked: list[str],
+                 top: tuple[str, int] | None, sorting: str | None) -> tuple[str, bool] | None:
+    """Change the measure, grouping, aggregation or order of a calculation: the operation that now applies and
+    whether anything changed, or None when the change does not fit this calculation."""
+    changed = False
+    if numeric:
+        params.pop("metrics", None)
+        params["target"], changed = numeric[0], True
+        if params.get("agg") in (None, "count_rows"):
+            params["agg"] = "mean"
+    if groups and (operation == "group_aggregate" or r.search(r"\b(?:by|per|each)\b")):
+        operation, params["group_by"], changed = "group_aggregate", groups[0], True
+        params.pop("interval", None)
+        kept = [f for f in params.get("filters", []) if not (f["column"] == groups[0] and f["op"] in ("eq", "in"))]
+        if len(kept) < len(params.get("filters", [])):
+            r.notes.append(f"Removed the earlier {groups[0]} condition to show every group.")
+            params["filters"] = kept
+    if asked:
+        params.pop("metrics", None)
+        params["agg"], changed = asked[0], True
+        if asked[0] != "count_rows" and not params.get("target"):
+            return None
+    if top or sorting:
+        if operation != "group_aggregate":
+            return None
+        params["order"] = ("asc" if top[0] == "bottom" else "desc") if top else sorting
+        if top:
+            params["top_n"] = top[1]
+        changed = True
+    return operation, changed
+
+
+def _refilter(r: Reading, operation: str, params: dict, where: Restriction, dropped: set[str]) -> bool | None:
+    """Apply a follow-up's conditions to the calculation: whether anything changed, or None when they cannot combine."""
+    new = where.filters()
+    if not (new or dropped):
+        return False
+    # After a share, a condition on a column of the part changes the part; any other changes the whole.
+    of_part = operation == "share" and new and {f["column"] for f in new} <= {f["column"] for f in params["part"]}
+    key, mode = ("part", "part_mode") if of_part else ("filters", "filter_mode")
+    earlier = [f for f in params.get(key, []) if f["column"] not in dropped]
+    if earlier and (params.get(mode) == "any" or where.any_of):
+        return None
+    merged = merge(earlier, new, adding(r))
+    params.pop(key, None)
+    if merged:
+        params[key] = merged
+    if where.any_of and len(new) > 1:
+        params[mode] = "any"
+    elif not earlier:
+        params.pop(mode, None)
+    return True
+
+
 def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     """A fragment that changes one part of the previous calculation and keeps the rest."""
     if not memory.query or memory.focus != "query" or (memory.last or {}).get("operation") == "chart":
@@ -1277,59 +682,19 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     elif operation == "rank":
         if groups or asked:
             return None
-        if numeric:
-            params["column"], changed = numeric[0], True
-        if top:
-            params.update(order=top[0], top_n=top[1])
-            changed = True
-        elif sorting:
-            params["order"], changed = "bottom" if sorting == "asc" else "top", True
+        changed = _rerank(params, numeric, top, sorting) or changed
     elif operation == "share":
         if numeric or groups or asked or top or sorting:
             return None
     else:
-        if numeric:
-            params.pop("metrics", None)
-            params["target"], changed = numeric[0], True
-            if params.get("agg") in (None, "count_rows"):
-                params["agg"] = "mean"
-        if groups and (operation == "group_aggregate" or r.search(r"\b(?:by|per|each)\b")):
-            operation, params["group_by"], changed = "group_aggregate", groups[0], True
-            params.pop("interval", None)
-            kept = [f for f in params.get("filters", []) if not (f["column"] == groups[0] and f["op"] in ("eq", "in"))]
-            if len(kept) < len(params.get("filters", [])):
-                r.notes.append(f"Removed the earlier {groups[0]} condition to show every group.")
-                params["filters"] = kept
-        if asked:
-            params.pop("metrics", None)
-            params["agg"], changed = asked[0], True
-            if asked[0] != "count_rows" and not params.get("target"):
-                return None
-        if top or sorting:
-            if operation != "group_aggregate":
-                return None
-            params["order"] = ("asc" if top[0] == "bottom" else "desc") if top else sorting
-            if top:
-                params["top_n"] = top[1]
-            changed = True
-    new = where.filters()
-    if new or dropped:
-        # After a share, a condition on a column of the part changes the part; any other changes the whole.
-        of_part = operation == "share" and new and {f["column"] for f in new} <= {f["column"] for f in params["part"]}
-        key, mode = ("part", "part_mode") if of_part else ("filters", "filter_mode")
-        earlier = [f for f in params.get(key, []) if f["column"] not in dropped]
-        if earlier and (params.get(mode) == "any" or where.any_of):
+        edited = _recalculate(r, operation, params, numeric, groups, asked, top, sorting)
+        if edited is None:
             return None
-        merged = merge(earlier, new, adding(r))
-        params.pop(key, None)
-        if merged:
-            params[key] = merged
-        if where.any_of and len(new) > 1:
-            params[mode] = "any"
-        elif not earlier:
-            params.pop(mode, None)
-        changed = True
-    return plan(step(operation, **{k: v for k, v in params.items() if v != []})) if changed else None
+        operation, changed = edited[0], edited[1] or changed
+    filtered = _refilter(r, operation, params, where, dropped)
+    if filtered is None or not (filtered or changed):
+        return None
+    return plan(step(operation, **{k: v for k, v in params.items() if v != []}))
 
 
 # Order matters: more specific readings of a question are tried first.
@@ -1338,15 +703,6 @@ _BUILDERS = (_edit_previous, _follow_up_chart, _threshold, _share, _bands, _char
              _aggregate, _describe)
 # These carry the previous request forward themselves; the others read a message on its own.
 _FOLLOW_UPS = (_follow_up_chart, _follow_up_compare, _follow_up_query)
-
-
-# ---- checks on a finished plan --------------------------------------------------------------------
-def strings(value) -> list[str]:
-    if isinstance(value, dict):
-        return [s for v in value.values() for s in strings(v)]
-    if isinstance(value, list):
-        return [s for v in value for s in strings(v)]
-    return [str(value)]
 
 
 def covers(r: Reading, result: dict, *, listings: bool = False) -> bool:

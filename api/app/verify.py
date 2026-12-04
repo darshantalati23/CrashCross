@@ -16,8 +16,9 @@ import pandas as pd
 from .conditions import NUMBER, Restriction, restrict
 from .entities import tokens
 from .filters import OpError, filter_rows, resolve_filters
-from .intent import (FOLLOW_UP_OPENING, NUMBER_WORDS, adding, comparison_requested, covers, lifted, merge, revise, strings,
-                     top_count, unapplied)
+from .intent import FOLLOW_UP_OPENING, covers, lifted, revise, unapplied
+from .intent_compare import comparison_requested
+from .intent_slots import NUMBER_WORDS, adding, merge, strings, top_count
 from .memory import Memory
 from .plans import plan as make_plan, step, steps_of
 from .reading import AGGREGATES, Reading, Schema

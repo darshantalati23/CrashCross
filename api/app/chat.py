@@ -16,7 +16,8 @@ from .config import settings
 from .entities import MARGIN, fold, ratio
 from .filters import NeedsChoice
 from .ingest import analysis_view
-from .intent import answer_identifier, answer_open, comparison_requested, local_plan
+from .intent import local_plan
+from .intent_compare import answer_identifier, answer_open, comparison_requested
 from .memory import MAX_REPEATS, Memory, interpret_reply
 from .narrate import INTERPRET_SYSTEM, checked_interpretation, evidence_for_ai, explain, grounded  # noqa: F401
 from .operations import OPERATIONS, OpError, run_operation
