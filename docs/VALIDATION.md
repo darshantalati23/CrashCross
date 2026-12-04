@@ -7,7 +7,7 @@ datasets are synthetic. Nothing was deployed.
 
 ### Automated checks
 
-- API tests: 438 passed (208 before the upgrade), with one existing Starlette/AnyIO deprecation warning.
+- API tests: 439 passed (208 before the upgrade), with one existing Starlette/AnyIO deprecation warning.
 - Frontend tests (`node --test scripts/test-api-timeout.mjs`): 10 of 10. Three failed after the interface gained new
   modules; the test loader was updated, and one expectation changed because the server now writes suggestions.
 - Production web build and type check: succeeded.
@@ -66,6 +66,11 @@ letter is suggested, not assumed), and “Stark Industrys” is declined without
 Every failure was a plan rejected by validation. After two planner instructions about parameter shape, and dropping
 null parameters, `openai/gpt-oss-120b` passed 12 / 12 (mean 1.6 s). The questions are the same, so this confirms the
 fix and does not estimate accuracy. It remains the default.
+
+AI interpretation was tried live on two synthetic results (a grouped mean and a correlation) with
+`openai/gpt-oss-120b`. Both replies passed the checks. The first attempt quoted long unrounded decimals in quotation
+marks, so the evidence is now rounded before it is sent; the repeat read normally. Two replies do not measure how
+often the model is accepted or useful.
 
 ### Time and memory
 

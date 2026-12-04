@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app.narrate import checked_interpretation
+from app.narrate import checked_interpretation, evidence_for_ai
 from app.plans import MAX_STEPS, StepError, check_steps, fill
 from datasets import csv_bytes, sales, students
 from test_api import _fake, client, upload
@@ -99,6 +99,16 @@ def test_interpretations_must_match_the_evidence(text, reason):
         assert accepted is None and reason in why
     else:
         assert accepted.startswith("Ada scored 71")
+
+
+def test_the_interpreter_is_given_readable_numbers():
+    result = {"operation": "aggregate", "facts": {"column": "Revenue", "value": 283.1333333333333},
+              "table": {"rows": [{"r": 0.5706154795615992, "value": 1234567.891, "n": 240}]},
+              "evidence": {"rows_matched": 240, "rows_searched": 240}}
+    evidence, _ = evidence_for_ai([result], set())
+    sent = json.loads(evidence)[0]
+    assert sent["facts"]["value"] == 283.13
+    assert sent["rows"] == [{"r": 0.5706, "value": 1234567.89, "n": 240}]
 
 
 def test_interpretation_needs_its_own_consent_and_sends_no_names(monkeypatch):

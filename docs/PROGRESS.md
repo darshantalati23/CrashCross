@@ -10,7 +10,7 @@ Newest first. Keep short; details live in HANDOFF / VALIDATION.
 - Analytical roles and date formats, automatic analysis, more chart types with explicit bins, shared global filters,
   offline EDA reports, state across tabs, optional saved copies and server work limits.
 - The local planner no longer drops part of a question; it declines instead.
-- 438 API tests, 10 frontend tests and the build pass. Independent question sets scored 73.3% and 71.9% on their
+- 439 API tests, 10 frontend tests and the build pass. Independent question sets scored 73.3% and 71.9% on their
   first runs, below the targets for unseen wording. See VALIDATION.
 
 ## 2026-12-03 — EDAgent identifier display and spelling correction
