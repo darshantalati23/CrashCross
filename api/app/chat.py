@@ -117,8 +117,7 @@ class _Llm:
 async def _llm(provider: str | None, byok_key: str | None, model: str | None) -> _Llm:
     if byok_key and not provider and settings.allow_byok:
         raise ChatUnavailable("Select which provider your API key belongs to.")
-    if not provider and not byok_key and not settings.server_key(settings.default_provider):
-        provider = next(iter(settings.server_providers), None)  # the default has no key on this server
+    # Without a choice the default provider is used or nothing is: another one, possibly paid, is never substituted.
     p = get_provider(provider)
     key = resolve_key(p, byok_key)
     fallbacks: tuple = ()

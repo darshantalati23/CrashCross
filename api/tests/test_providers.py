@@ -296,6 +296,15 @@ def test_groq_failures_are_distinguished_and_local_analysis_continues(groq_serve
     assert local["type"] == "answer" and local["provider"] == "local"
 
 
+def test_a_missing_default_key_never_selects_another_provider(monkeypatch):
+    calls = mock(monkeypatch, lambda req: pytest.fail("No provider was chosen, so nothing may be sent"))
+    monkeypatch.setattr(type(providers.settings), "server_key", lambda self, p: "PAIDKEY" if p in ("anthropic", "grok") else "")
+    monkeypatch.setattr(providers, "anthropic_client", lambda key: pytest.fail("A paid provider was substituted"))
+    sid = upload().json()["session_id"]
+    r = client.post(f"/api/sessions/{sid}/chat", json=QUESTION)
+    assert r.status_code == 503 and "Groq" in r.json()["error"]["message"] and not calls
+
+
 def test_a_user_key_needs_an_explicit_provider(groq_server):
     calls = groq_server(lambda req: pytest.fail("A key with no selected provider must not be sent anywhere"))
     sid = upload().json()["session_id"]

@@ -13,6 +13,7 @@ const GEMINI_PRESETS = [
   { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (preview)' },
 ];
 const defaultModel = (provider: string) => (provider === 'gemini' ? GEMINI_PRESETS[0].id : 'auto');
+const FREE_TIER = ['groq', 'gemini'];
 
 // What the server last observed for its own key. "Configured" means present but not yet proven to work.
 const STATUS: Record<ProviderStatus, [string, 'ok' | 'neutral' | 'warn']> = {
@@ -52,10 +53,12 @@ export function Chat({ session, health, onResultsChange }: {
   const [ai, setAi] = useState(health.ai); // refreshed after a provider failure so its status stays current
   const providers = ai.providers;
   const usable = providers.filter((p) => p.server_configured || ai.byok_allowed);
-  // The server's default (Groq) comes first; otherwise a provider the server already holds a key for.
+  // The server's default (Groq) comes first, then another free-tier provider it holds a key for.
+  // A paid provider is only used once the visitor selects it.
   const preferred = usable.find((p) => p.id === ai.default_provider);
+  const free = usable.find((p) => p.server_configured && FREE_TIER.includes(p.id));
   const [provider, setProvider] = useSessionState(sid, 'chat.provider',
-    (preferred?.server_configured ? preferred : usable.find((p) => p.server_configured) ?? preferred ?? usable[0])?.id ?? 'groq');
+    (preferred?.server_configured ? preferred : free ?? preferred)?.id ?? 'groq');
   const [model, setModel] = useSessionState(sid, 'chat.model', defaultModel(provider));
   const [discovered, setDiscovered] = useSessionState<string[]>(sid, 'chat.models', []);
   const [check, setCheck] = useSessionState<ModelCheck | null>(sid, 'chat.check', null); // last successful discovery/validation
@@ -169,6 +172,7 @@ export function Chat({ session, health, onResultsChange }: {
           <div>
             <label htmlFor="llm-provider" className="block text-sm font-semibold text-ink">Provider</label>
             <select id="llm-provider" className="input mt-1" value={provider} disabled={busy} onChange={(e) => { setProvider(e.target.value); setByok(''); resetCheck(e.target.value); }}>
+              {!cur || !usable.includes(cur) ? <option value={provider}>Choose a provider…</option> : null}
               {usable.map((p) => <option key={p.id} value={p.id}>{p.label}{p.server_configured ? ' (server key)' : ''}</option>)}
             </select>
           </div>

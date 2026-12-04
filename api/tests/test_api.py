@@ -171,6 +171,7 @@ class FakeClient:
 def _fake(monkeypatch, replies):
     fake = FakeClient(replies)
     monkeypatch.setattr(type(chat_mod.settings), "server_key", lambda self, p: "test-server-key" if p == "anthropic" else "")
+    monkeypatch.setitem(chat_mod.settings.__dict__, "default_provider", "anthropic")
     monkeypatch.setattr(providers, "anthropic_client", lambda key: fake)
     return fake
 
