@@ -6,115 +6,17 @@ from these functions. No model-generated code is executed.
 
 from __future__ import annotations
 
-import math
-from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
 import pandas as pd
 
 from .charts import ChartError, build_chart
-from .entities import match_entity, normalized as _text
+from .entities import normalized as _text
+from .filters import NeedsChoice, OpError, _col, filter_rows, resolve_filters, search_entity
 from .ingest import analysis_view
 from .profile import build_overview, column_kind, correlation, numeric_summary, strongest_pairs
 from .statistics import AGGREGATIONS, NUMERIC_AGGREGATIONS, aggregate
 from .util import clean
-
-
-class OpError(ValueError):
-    pass
-
-
-def _col(df: pd.DataFrame, name: Any) -> str:
-    if not isinstance(name, str) or name not in df.columns:
-        raise OpError(f'Column "{name}" does not exist in this dataset.')
-    return name
-
-
-def search_entity(df: pd.DataFrame, ov: dict, column: str, value: str, mode: str = "smart") -> tuple[pd.DataFrame, dict]:
-    column = _col(df, column)
-    if not isinstance(value, str) or not value.strip() or len(value) > 500 or mode not in ("smart", "eq", "contains", "starts_with"):
-        raise OpError("Search needs a non-empty value and a valid search mode.")
-    if mode != "smart" or column in ov["kinds"]["identifier"] or pd.api.types.is_numeric_dtype(df[column]):
-        applied = "eq" if mode == "smart" else mode
-        rows = filter_rows(df, [{"column": column, "op": applied, "value": value}])
-        return rows, clean({"status": "matched" if len(rows) else "unmatched", "method": applied,
-                            "matched_rows": len(rows), "candidates": rows[column].drop_duplicates().head(4).tolist()})
-    hits, resolution = match_entity(df[column], value)
-    return df.loc[hits], resolution
-
-
-def filter_rows(df: pd.DataFrame, filters: Any, mode: str = "all") -> pd.DataFrame:
-    """Validated filters scan the complete table, never a preview or a top-N result."""
-    if not isinstance(filters, list) or len(filters) > 10 or mode not in ("all", "any"):
-        raise OpError("Use up to 10 filters with filter_mode 'all' or 'any'.")
-    if not filters:
-        return df
-    mask = pd.Series(mode == "all", index=df.index)
-    for f in filters:
-        if not isinstance(f, dict) or set(f) - {"column", "op", "value"}:
-            raise OpError("Each filter needs column, op and value (except is_null/not_null).")
-        c = _col(df, f.get("column"))
-        op, value, s = f.get("op"), f.get("value"), df[c]
-        if op in ("is_null", "not_null"):
-            hit = s.isna() if op == "is_null" else s.notna()
-        else:
-            values = value if op == "in" else [value]
-            if not isinstance(values, list) or not 1 <= len(values) <= 100 or any(
-                not isinstance(v, (str, int, float, bool)) or isinstance(v, str) and len(v) > 500
-                or isinstance(v, float) and not math.isfinite(v) for v in values
-            ):
-                raise OpError("Filter values must be text, numbers or booleans; use is_null for missing values.")
-            if op in ("contains", "starts_with"):
-                if not isinstance(value, str) or not value.strip():
-                    raise OpError("Text search needs a non-empty value.")
-                target = _text(pd.Series([value])).iloc[0]
-                text = _text(s)
-                hit = text.str.contains(target, regex=False, na=False) if op == "contains" else text.str.startswith(target, na=False)
-            elif op in ("eq", "ne", "in", "gt", "gte", "lt", "lte"):
-                if pd.api.types.is_bool_dtype(s):
-                    values = [v.strip().casefold() == "true" if isinstance(v, str) and v.strip().casefold() in ("true", "false") else v for v in values]
-                    if any(not isinstance(v, bool) for v in values) or op not in ("eq", "ne", "in"):
-                        raise OpError("Boolean columns need true/false equality filters.")
-                    target, source = values, s
-                elif pd.api.types.is_numeric_dtype(s):
-                    if any(isinstance(v, bool) for v in values):
-                        raise OpError("Numeric filters need finite numbers.")
-                    try:
-                        numbers = [Decimal(str(v)) for v in values]
-                        if not all(v.is_finite() and (v.is_zero() or -323 <= v.adjusted() <= 308) for v in numbers):
-                            raise ValueError
-                        # Keep integer identifiers exact above 2**53; float coercion can match a neighbour.
-                        target = [int(v) if v == v.to_integral_value() else float(v) for v in numbers]
-                    except (InvalidOperation, ValueError, TypeError, OverflowError):
-                        raise OpError("Numeric filters need finite numbers.") from None
-                    if not all(not isinstance(v, float) or math.isfinite(v) for v in target):
-                        raise OpError("Numeric filters need finite numbers.")
-                    source = s
-                elif pd.api.types.is_datetime64_any_dtype(s):
-                    try:
-                        target = [pd.Timestamp(v) for v in values if isinstance(v, str)]
-                        if len(target) != len(values) or any(pd.isna(v) for v in target):
-                            raise ValueError
-                    except (ValueError, TypeError):
-                        raise OpError("Date filters need valid date strings.") from None
-                    source = s
-                else:
-                    if op not in ("eq", "ne", "in"):
-                        raise OpError("Use equality or text search for text columns; ordered comparisons need numbers or dates.")
-                    target, source = _text(pd.Series(values)).tolist(), _text(s)
-                try:
-                    if op == "in":
-                        hit = source.isin(target)
-                    else:
-                        hit = getattr(source, {"gte": "ge", "lte": "le"}.get(op, op))(target[0])
-                except (TypeError, ValueError):
-                    raise OpError(f'The filter value cannot be compared with "{c}".') from None
-                hit = hit & s.notna()  # missing values never silently satisfy ne/comparisons
-            else:
-                raise OpError(f"Unknown filter operator '{op}'.")
-        hit = hit.fillna(False)
-        mask = mask & hit if mode == "all" else mask | hit
-    return df.loc[mask]
 
 
 def _integer(value: Any, name: str, low: int, high: int) -> int:
@@ -150,6 +52,15 @@ def op_lookup_rows(df: pd.DataFrame, ov: dict, p: dict) -> dict:
             "table": {"columns": columns, "rows": clean(part.to_dict(orient="records"))}}
 
 
+def _tell_apart(rows: pd.DataFrame, ov: dict) -> list[dict]:
+    """Up to four filters that each select one of several records sharing a label."""
+    for column in ov["kinds"]["identifier"]:
+        values = rows[column].head(4)
+        if values.notna().all() and rows[column].nunique() == len(rows):
+            return [{"column": column, "value": clean(v)} for v in values]
+    return []
+
+
 def op_compare_entity(df: pd.DataFrame, ov: dict, p: dict, *, target_df: pd.DataFrame | None = None) -> dict:
     entity_column = _col(df, p.get("entity_column"))
     metrics = p.get("columns", ov["kinds"]["numeric"])
@@ -162,6 +73,8 @@ def op_compare_entity(df: pd.DataFrame, ov: dict, p: dict, *, target_df: pd.Data
     target_pool = filter_rows(df if target_df is None else target_df, target_filters)
     found, resolution = search_entity(target_pool, ov, entity_column, p.get("entity"), p.get("match", "smart"))
     if len(found) != 1:
+        if len(found) > 1:
+            resolution = {**resolution, "records": _tell_apart(found, ov)}
         return {"title": "Entity comparison", "resolution": resolution, "notes": [
             "Multiple records match. Choose an exact label or use a record identifier." if len(found) > 1
             else "No record was resolved. Check the label or choose a suggested match."]}
@@ -472,6 +385,12 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
         if key in params and type(params[key]) is not bool:
             raise OpError(f"{key} must be true or false.")
     source = df if name == "lookup_rows" else analysis_view(df, include_structural=params.get("include_structural", False))
+    corrections: list[str] = []
+    for key in ("filters", "target_filters"):
+        if params.get(key):
+            resolved, notes = resolve_filters(source, overview, params[key], key)
+            params = {**params, key: resolved}
+            corrections += notes
     selected = filter_rows(source, params.get("filters", []), params.get("filter_mode", "all"))
     ov = build_overview(selected) if (len(selected) != total_rows or params.get("filters")) and name in ("overview", "missingness") else overview
     out = (op_compare_entity(selected, ov, params, target_df=source) if name == "compare_entity"
@@ -483,6 +402,7 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
     out["evidence"] = {"rows_searched": total_rows, "rows_matched": matched, "search_complete": True,
                        "results_total": total_results, "results_returned": returned, "output_truncated": truncated}
     notes = out.setdefault("notes", [])
+    notes[:0] = corrections
     if len(source) != total_rows:
         out["evidence"]["structural_rows_excluded"] = total_rows - len(source)
         notes.append(f"Excluded {total_rows - len(source):,} structural rows flagged during import. Review their original values in Rows.")
