@@ -56,7 +56,9 @@ def test_duplicate_names_stay_separate_and_offer_identifiers():
     ov = build_overview(STUDENTS)
     result = run_operation("compare_entity", STUDENTS, ov, {"entity_column": "Student Name", "entity": "Aarav Mehta"})
     assert "table" not in result and result["resolution"]["matched_rows"] == 2
-    assert result["resolution"]["records"] == [{"column": "Roll No", "value": "21CS003"}, {"column": "Roll No", "value": "21CS004"}]
+    records = result["resolution"]["records"]
+    assert [(r["column"], r["value"]) for r in records] == [("Roll No", "21CS003"), ("Roll No", "21CS004")]
+    assert len({r["detail"] for r in records}) == 2  # something besides the identifier separates them
 
 
 def test_identifiers_are_never_corrected():

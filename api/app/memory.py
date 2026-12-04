@@ -27,7 +27,7 @@ _YES = re.compile(r"(?:(?:yes|yeah|yep|sure|ok|okay|alright|fine)[ ,.!]*)?(?:ple
                   r"go ahead|sounds good|correct|right|that one)?[ ,.!]*(?:please|instead)?[ ,.!]*")
 _NO = re.compile(r"(?:no|nope|nah|cancel|never ?mind|stop|don'?t|neither|none)(?:[ ,.!]+(?:thanks|thank you|of (?:these|them)))?[ .!]*")
 _PADDING = {"i", "mean", "meant", "the", "please", "use", "choose", "select", "pick", "go", "with", "one", "option", "number",
-            "instead", "yes", "its", "it", "is", "that", "a", "an", "of", "record", "no"}
+            "instead", "yes", "its", "it", "is", "that", "a", "an", "of", "record", "no", "in", "from"}
 
 
 @dataclass
@@ -63,6 +63,11 @@ class Memory:
             self.last = {"operation": operation, "params": dict(params)}
         self.turns.append({"question": question[:500], "operations": [s["operation"] for s in steps], "summary": summary[:300]})
         del self.turns[:-MAX_TURNS]
+
+    def point_at(self, column: str, value: str, target_filters: list[dict]) -> None:
+        """One record was singled out (the top scorer, a record found by identifier): "his" now means it."""
+        self.entity = {"column": column, "value": value, **({"target_filters": target_filters} if target_filters else {})}
+        self.comparison, self.focus = None, "lookup"
 
     def forget_columns(self, columns: set[str]) -> None:
         """Drop state that depends on columns whose meaning changed."""

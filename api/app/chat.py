@@ -331,8 +331,9 @@ def _unresolved(item: dict, resolution: dict) -> dict:
             return {**_choice(question, labels, plans), "kind": "offer"}  # one clear candidate, so "yes" accepts it
         return _choice("Which of these labels identifies the record to analyse?", labels, plans)
     if records := resolution.get("records"):  # one label shared by several records
-        options = [f"{r['column']} {r['value']}" for r in records][:4]
-        plans = [step(item["operation"], **{**params, "target_filters": [{**r, "op": "eq"}]}) for r in records[:4]]
+        options = [f"{r['column']} {r['value']}" + (f" ({r['detail']})" if r.get("detail") else "") for r in records[:4]]
+        plans = [step(item["operation"], **{**params, "target_filters": [{"column": r["column"], "op": "eq", "value": r["value"]}]})
+                 for r in records[:4]]
         return _choice(f"{resolution['matched_rows']} records share the label “{params['entity']}”. Which one do you mean?",
                        options, plans)
     message = ("More than one record uses this label. Specify a record identifier or a filter." if resolution["matched_rows"]
@@ -374,6 +375,19 @@ def _remembered(item: dict, result: dict) -> dict:
     if not item["params"].get("entity") or not resolution or len(resolution.get("candidates", [])) != 1:
         return item
     return {**item, "params": {**item["params"], "entity": str(resolution["candidates"][0]), "match": "eq"}}
+
+
+def _singled_out(item: dict, result: dict, df, overview: dict) -> tuple[str, str, list[dict]] | None:
+    """The one record a ranking or a search by condition returned: (name column, name, identifying filters)."""
+    rows = result.get("table", {}).get("rows", [])
+    if item["operation"] not in ("rank", "lookup_rows") or item["params"].get("entity") or len(rows) != 1:
+        return None
+    row, schema = rows[0], Schema(df, overview)
+    name = next((c for c in schema.names if row.get(c) is not None), None)
+    if not name:
+        return None
+    keys = [{"column": c, "op": "eq", "value": row[c]} for c in schema.identifiers if row.get(c) is not None]
+    return name, str(row[name]), keys[:1]
 
 
 async def run_steps(steps: list[dict], df, overview: dict) -> tuple[list[dict], list[dict], list[str], dict | None]:
@@ -453,6 +467,8 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
     reply = {"question": question, "type": "answer", **computed(steps, executed, results),
              **(provider_used or {"provider": "local", "model": None})}
     memory.record(question, [_remembered(item, result) for item, result in zip(executed, results)], reply["explanation"])
+    if one := _singled_out(executed[-1], results[-1], view, overview):
+        memory.point_at(*one)
     if interpret and allow_ai:
         extra, note = await _interpretation(results, view, overview, byok_key, provider, model)
         reply.update(extra)

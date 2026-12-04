@@ -60,7 +60,12 @@ def _tell_apart(rows: pd.DataFrame, ov: dict) -> list[dict]:
     for column in ov["kinds"]["identifier"]:
         values = rows[column].head(4)
         if values.notna().all() and rows[column].nunique() == len(rows):
-            return [{"column": column, "value": clean(v)} for v in values]
+            # Up to two categories in which every record differs help the reader pick one.
+            shown = rows.head(4)
+            traits = [c["name"] for c in ov["column_info"] if c["kind"] in ("categorical", "boolean")
+                      and shown[c["name"]].notna().all() and shown[c["name"]].nunique() == len(shown)][:2]
+            return [{"column": column, "value": clean(v), "detail": ", ".join(f"{c} {shown[c].iloc[i]}" for c in traits)}
+                    for i, v in enumerate(values)]
     return []
 
 
