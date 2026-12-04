@@ -6,6 +6,8 @@ from these functions. No model-generated code is executed.
 
 from __future__ import annotations
 
+import math
+import operator
 from typing import Any, Callable
 
 import pandas as pd
@@ -216,6 +218,21 @@ def op_group_aggregate(df: pd.DataFrame, ov: dict, p: dict) -> dict:
     return out
 
 
+_HAVING = {"gt": (operator.gt, "above"), "gte": (operator.ge, "at least"), "lt": (operator.lt, "below"),
+           "lte": (operator.le, "at most"), "eq": (operator.eq, "exactly"), "ne": (operator.ne, "other than")}
+
+
+def _having(result: pd.DataFrame, column: str, rule: Any, metric: str) -> tuple[pd.DataFrame, dict, str]:
+    """Keep the groups whose own figure passes the threshold. Groups without a figure never do."""
+    if (not isinstance(rule, dict) or set(rule) != {"op", "value"} or rule["op"] not in _HAVING
+            or type(rule["value"]) not in (int, float) or not math.isfinite(rule["value"])):
+        raise OpError("A group threshold is {op, value}, with a comparison operator and a number.")
+    compare, words = _HAVING[rule["op"]]
+    kept = result[compare(result[column], rule["value"]).fillna(False) & result[column].notna()]
+    facts = {"groups_total": len(result), "groups_meeting": len(kept)}
+    return kept, facts, f"Kept {len(kept):,} of {len(result):,} groups whose {metric} is {words} {rule['value']:,}."
+
+
 def _aggregate(df: pd.DataFrame, ov: dict, p: dict, keys: list[str], *, groupers: list | None = None) -> dict:
     specs = p.get("metrics", [{k: v for k, v in p.items() if k in ("target", "agg", "quantile")}])
     if not isinstance(specs, list) or not 1 <= len(specs) <= 12:
@@ -252,11 +269,57 @@ def _aggregate(df: pd.DataFrame, ov: dict, p: dict, keys: list[str], *, groupers
         denominator = result[first].sum(min_count=1)
         result["percent_of_total"] = 100 * result[first] / denominator if pd.notna(denominator) and denominator else None
         notes.append(f"Percentage denominator is the {clean(denominator)} total across all groups before display limits.")
+    facts = {"group_by": ", ".join(keys), "metrics": ", ".join(f"{m} {t or ''}".strip() for m, t, _ in metrics)}
+    if p.get("having") is not None:
+        result, counted, note = _having(result, first, p["having"], facts["metrics"].split(", ")[0].replace("_", " "))
+        facts.update(counted)
+        notes.append(note)
     result.index.names = ["group"] if len(keys) == 1 else [f"group_{i}" for i in range(1, len(keys) + 1)]
     table = result.head(p.get("top_n", 20)).reset_index()
-    return {"title": f"Aggregates by {', '.join(keys)}", "total_results": len(result), "notes": notes,
-            "facts": {"group_by": ", ".join(keys), "metrics": ", ".join(f"{m} {t or ''}".strip() for m, t, _ in metrics)},
+    return {"title": f"Aggregates by {', '.join(keys)}", "total_results": len(result), "notes": notes, "facts": facts,
             "table": {"columns": list(table.columns), "rows": clean(table.to_dict("records"))}}
+
+
+def op_share(df: pd.DataFrame, ov: dict, p: dict) -> dict:
+    """What share of the analysed rows, or of a nonnegative total, also meets a second set of conditions."""
+    part, method = p.get("part"), p.get("agg") or "count_rows"
+    if not isinstance(part, list) or not part:
+        raise OpError("A share needs the conditions that define the part.")
+    if method not in ("count_rows", "sum"):
+        raise OpError("A share counts rows or adds up a measurement.")
+    inside = df.index.isin(filter_rows(df, part, p.get("part_mode", "all")).index)
+    target, values = None, pd.Series(1, index=df.index)
+    if method == "sum":
+        target = _col(df, p.get("target"))
+        if target not in ov["kinds"]["numeric"] or (df[target] < 0).any():
+            raise OpError("A share of a total needs a measurement without negative values.")
+        values = df[target]
+    frame = pd.DataFrame({"whole": values, "part": values.where(inside, 0)}).dropna(subset=["whole"])
+    group = p.get("group_by")
+    if group is not None:
+        group = _col(df, group)
+        if df[group].nunique() > 50:
+            raise OpError("Split a share by a column with at most 50 values.")
+        frame = frame.groupby(df.loc[frame.index, group], dropna=False, sort=False).sum()
+    else:
+        frame = frame.sum().to_frame().T
+    frame["percent"] = 100 * frame["part"] / frame["whole"].where(frame["whole"] != 0)
+    if method == "count_rows":
+        frame[["part", "whole"]] = frame[["part", "whole"]].astype(int)
+    if group is not None:
+        frame = frame.sort_values("percent", ascending=False, kind="stable").rename_axis("group").reset_index()
+    notes = [f"The share is the part divided by the whole, {'in rows' if target is None else f'adding up {target}'}."]
+    for column in dict.fromkeys(f["column"] for f in part if f.get("op") not in ("is_null", "not_null")):
+        if missing := int(df[column].isna().sum()):
+            notes.append(f"{missing:,} rows have no {column}: they count in the whole but not in the part.")
+    if target and (missing := int(df[target].isna().sum())):
+        notes.append(f"{missing:,} rows have no {target} and are left out of both.")
+    total = frame[["part", "whole"]].sum()
+    facts = {"measure": f"total {target}" if target else "rows", "group_by": group,
+             **({"part": total["part"], "whole": total["whole"], "percent": 100 * total["part"] / total["whole"] if total["whole"] else None}
+                if group is None else {"groups": len(frame)})}
+    return clean({"title": f"Share of {facts['measure']}", "facts": facts, "notes": notes,
+                  "table": {"columns": list(frame.columns), "rows": frame.to_dict("records")}})
 
 
 def op_rank(df: pd.DataFrame, ov: dict, p: dict) -> dict:
@@ -440,7 +503,8 @@ OPERATIONS: dict[str, tuple[Callable[[pd.DataFrame, dict, dict], dict], str]] = 
     "overview": (op_overview, "Shape, duplicate rows, and each column's kind, missing % and distinct count. params: {}"),
     "describe_column": (op_describe, "Summary statistics (numeric) or category frequencies of one column. params: {column}"),
     "value_counts": (op_value_counts, "Most frequent values of a column. params: {column, top_n?}"),
-    "group_aggregate": (op_group_aggregate, "Compare groups. params: {group_by: column or list of up to 3, target?, agg?, quantile?, metrics?: [{target?, agg, quantile?}], interval?: day|week|month|quarter|year (when group_by is one date column), top_n?, order?: asc|desc, percent_contribution?: boolean}."),
+    "group_aggregate": (op_group_aggregate, "Compare groups. params: {group_by: column or list of up to 3, target?, agg?, quantile?, metrics?: [{target?, agg, quantile?}], interval?: day|week|month|quarter|year (when group_by is one date column), top_n?, order?: asc|desc, percent_contribution?: boolean, having?: {op: gt|gte|lt|lte|eq|ne, value: number} to keep groups by their first metric}."),
+    "share": (op_share, "Percentage of rows, or of a nonnegative sum, that also meets a second condition. filters define the whole and part the subset. params: {part: [filters], part_mode?: all|any, agg?: count_rows|sum, target?, group_by?}."),
     "aggregate": (op_aggregate, "Ungrouped metrics. params: {metrics: [{target?, agg: count_rows|count_valid|count_missing|count_distinct|sum|mean|median|min|max|std|quantile, quantile?: 0..1}]}"),
     "rank": (op_rank, "Rank records by a numeric metric with ties. params: {column, columns?: [identifying columns], order?: top|bottom, top_n?}"),
     "outliers": (op_outliers, "Screen quantitative values with Tukey fences. params: {column, top_n?}"),
@@ -458,7 +522,8 @@ _PARAMS = {
     "lookup_rows": {"columns", "sort_by", "sort_desc", "limit", "offset", "entity_column", "entity", "match"}, "overview": set(),
     "compare_entity": {"columns", "entity_column", "entity", "match", "target_filters", "complete_cases", "top_quartile_of", "visualize", "include_target"},
     "describe_column": {"column"}, "value_counts": {"column", "top_n"},
-    "group_aggregate": {"group_by", "target", "agg", "top_n", "metrics", "quantile", "percent_contribution", "order", "interval"},
+    "group_aggregate": {"group_by", "target", "agg", "top_n", "metrics", "quantile", "percent_contribution", "order", "interval", "having"},
+    "share": {"part", "part_mode", "agg", "target", "group_by"},
     "aggregate": {"target", "agg", "metrics", "quantile"}, "rank": {"column", "columns", "order", "top_n"},
     "outliers": {"column", "top_n"},
     "correlation": {"columns", "method"},
@@ -484,7 +549,7 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
             raise OpError(f"{key} must be true or false.")
     source = df if name == "lookup_rows" else analysis_view(df, include_structural=params.get("include_structural", False))
     corrections: list[str] = []
-    for key in ("filters", "target_filters"):
+    for key in ("filters", "target_filters", "part"):
         if params.get(key):
             resolved, notes = resolve_filters(source, overview, params[key], key)
             params = {**params, key: resolved}

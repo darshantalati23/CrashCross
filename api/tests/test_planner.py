@@ -122,7 +122,6 @@ def test_conditions_are_applied_in_full(name, question, expected):
     ("students", "average Total of the top 10 students"),
     ("students", "outliers in Midsem and Endsem"),
     ("sales", "total Revenue last month"),
-    ("sensors", "average Temperature where Humidity is missing"),
 ])
 def test_what_cannot_be_applied_is_not_answered_with_something_else(name, question):
     assert say(session(name), question)["type"] != "answer"

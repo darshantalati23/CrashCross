@@ -1,5 +1,7 @@
-"""Bounded multi-step plans. Every step is a validated operation, and a later step may use a
-label found by an earlier one: "$step1.top" (the leading group) or "$step1.entity".
+"""The shapes a planner returns, and bounded multi-step plans.
+
+Every step is a validated operation. A later step may use a label found by an earlier one:
+"$step1.top" (the leading group) or "$step1.entity".
 """
 
 from __future__ import annotations
@@ -15,6 +17,33 @@ _REFERENCE = re.compile(r"\$step([1-4])\.(top|entity)")
 
 class StepError(ValueError):
     pass
+
+
+def step(operation: str, **params) -> dict:
+    return {"operation": operation, "params": params}
+
+
+def plan(*steps: dict) -> dict:
+    return {"type": "plan", **steps[0]} if len(steps) == 1 else {"type": "plan", "steps": list(steps)}
+
+
+def steps_of(value: dict) -> list[dict]:
+    return value.get("steps") or [{"operation": value["operation"], "params": value["params"]}]
+
+
+def clarify(message: str, options=(), plans=(), *, kind: str = "choice", template: dict | None = None) -> dict:
+    """A question for the user. `plans` holds what each option would run."""
+    return {"type": "clarify", "message": message, "options": list(options), "plans": list(plans), "kind": kind,
+            "template": template}
+
+
+def offer(message: str, label: str, alternative: dict) -> dict:
+    """State a limitation up front and offer the closest supported analysis."""
+    return clarify(f"{message} Shall I {label[0].lower()}{label[1:]} instead?", [label, "No thanks"], [alternative, None], kind="offer")
+
+
+def decline(message: str) -> dict:
+    return {"type": "decline", "message": message}
 
 
 def check_steps(steps) -> list[dict]:

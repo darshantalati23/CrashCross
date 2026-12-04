@@ -54,7 +54,9 @@ def classify(s: pd.Series, n_rows: int, *, first: bool = False) -> tuple[str, st
             return "categorical", "a few integer codes"
         return "numeric", "numeric measurements"
     if _ID_NAME.search(name):
-        return "identifier", "the name marks an identifier"
+        # An "Account" column holding only a few repeated words is a type of account, not a record number.
+        if not (n >= 20 and nunique <= min(12, n // 10) and not nn.astype(str).str.contains(r"\d").any()):
+            return "identifier", "the name marks an identifier"
     if _ENTITY_NAME.search(name):
         return "categorical", "labels naming people, places or items"
     if n >= 20 and nunique == n:

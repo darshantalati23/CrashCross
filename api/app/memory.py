@@ -60,7 +60,7 @@ class Memory:
                                    if k not in ("entity_column", "entity", "match", "target_filters", "visualize", "focus")}
             elif operation == "chart":
                 self.chart = dict(params)
-            elif operation in ("aggregate", "group_aggregate", "value_counts", "rank", "correlation", "associations", "bin_counts", "group_compare"):
+            elif operation in ("aggregate", "group_aggregate", "value_counts", "rank", "correlation", "associations", "bin_counts", "group_compare", "share"):
                 self.query = {"operation": operation, "params": dict(params)}
                 self.focus = "query"
             self.last = {"operation": operation, "params": dict(params)}

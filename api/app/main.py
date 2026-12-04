@@ -25,9 +25,8 @@ from .config import settings
 from .eda import suggestions
 from .eda_report import build_report
 from .ingest import DATE_FORMATS, SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_dates, parse_upload, with_dates
-from .intent import steps_of
 from .memory import Memory
-from .plans import check_steps
+from .plans import check_steps, steps_of
 from .profile import build_overview, column_kind, preview
 from .operations import OpError, search_entity
 from .report import bundle_zip, html_report, results_json
