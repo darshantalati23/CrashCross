@@ -9,7 +9,7 @@ from . import bins as banding
 from .conditions import Restriction, restrict
 from .intent_slots import (
     _BAND_WORDS, _CHART_NOUNS, _COUNTING, _INTERVALS, adding, _aggregates, _binning, _chart_type,
-    _choose_column, _groups, _labels, _measures, merge, _paired, top_count)
+    _choose_column, _groups, _labels, _measures, merge, outside_names, _paired, top_count)
 from .memory import Memory
 from .plans import clarify, decline, plan, step
 from .profile import ADDITIVE_NAMES
@@ -72,7 +72,8 @@ def _axes(r: Reading) -> dict:
 
 
 def _time_interval(r: Reading) -> str | None:
-    match = r.search(r"\b(daily|weekly|monthly|quarterly|yearly|annually)\b|\b(?:per|by|each|every) (day|week|month|quarter|year)\b")
+    match = re.search(r"\b(daily|weekly|monthly|quarterly|yearly|annually)\b|\b(?:per|by|each|every) (day|week|month|quarter|year)\b",
+                      outside_names(r))
     return _INTERVALS[match[1] or match[2]] if match else None
 
 
@@ -87,7 +88,7 @@ def _default_agg(r: Reading, measure: str) -> str:
 
 def _bands(r: Reading, memory: Memory) -> dict | None:
     """Counts or summaries per value band: "how many students are in each 10 mark band of Total?"."""
-    if not r.search(_BAND_WORDS) or _chart_type(r) or r.has(*_CHART_NOUNS):
+    if not re.search(_BAND_WORDS, outside_names(r)) or _chart_type(r) or r.has(*_CHART_NOUNS):
         return None
     if not (_aggregates(r) or r.search(_COUNTING + r"|\btable\b|\bfrequency\b")):
         return None
@@ -102,7 +103,7 @@ def _bands(r: Reading, memory: Memory) -> dict | None:
         if not asked:
             return None
         # "average Attendance per band of Total": the column named after the band word is the one cut up.
-        word = next(i for i, w in enumerate(r.words) if re.fullmatch(_BAND_WORDS, w.key))
+        word = next(i for i, key in enumerate(outside_names(r).split(" ")) if re.fullmatch(_BAND_WORDS, key))
         banded = next((c for at, c in sorted(r.columns) if at > word and c in numeric), numeric[-1])
         params.update(column=banded, target=next(c for c in numeric if c != banded), agg=asked[0])
     groups = _groups(r, where, r.schema.categories)
@@ -213,7 +214,8 @@ def _chart(r: Reading, memory: Memory) -> dict | None:
     kind = _chart_type(r)
     schema = r.schema
     over_time = bool(r.search(r"\bover time\b|\btrend\b|\bchanged? over\b")) or _time_interval(r) is not None
-    if not (kind or r.has(*_CHART_NOUNS) or r.has("distribution", "distributions") or over_time or r.search(_BAND_WORDS)):
+    if not (kind or r.has(*_CHART_NOUNS) or r.has("distribution", "distributions") or over_time
+            or re.search(_BAND_WORDS, outside_names(r))):
         return None
     if r.search(_COUNTING) and not kind:
         return None

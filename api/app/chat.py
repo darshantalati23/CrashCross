@@ -450,6 +450,15 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
                  interpret: bool = False, chosen_plan: dict | None = None) -> dict:
     """Answer one message. `memory` is updated in place; the caller keeps it only if this returns."""
     memory = memory or Memory()
+    reply = await _answer(question, df, overview, memory, byok_key, provider, model, allow_ai=allow_ai, interpret=interpret,
+                          chosen_plan=chosen_plan)
+    if reply["type"] in ("decline", "clarify", "error"):
+        memory.unanswered = question[:200]
+    return reply
+
+
+async def _answer(question: str, df, overview: dict, memory: Memory, byok_key: str | None, provider: str | None,
+                  model: str | None, *, allow_ai: bool = True, interpret: bool = False, chosen_plan: dict | None = None) -> dict:
     view = analysis_view(df)
     if chosen_plan:
         plan, memory.pending = chosen_plan, None
@@ -480,6 +489,8 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
     if needs:
         return {"question": question, **_reply(needs, question, memory)}
     results[0]["notes"][:0] = [*plan.get("notes", []), *notes]
+    if provider_used and memory.unanswered and memory.turns:  # an AI plan sees only the last answered step
+        results[0]["notes"].insert(0, memory.skipped())
     reply = {"question": question, "type": "answer", **computed(steps, executed, results),
              **(provider_used or {"provider": "local", "model": None})}
     memory.record(question, [_remembered(item, result) for item, result in zip(executed, results)], reply["explanation"])

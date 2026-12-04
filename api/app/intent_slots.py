@@ -142,6 +142,17 @@ def _chart_type(r: Reading) -> str | None:
 
 
 # ---- checks on a finished plan --------------------------------------------------------------------
+def inside_names(r: Reading) -> set[int]:
+    """Positions of the words that spell the columns the question names."""
+    return {i for at, _ in r.columns for i in range(at, r.spans.get(at, at + 1))}
+
+
+def outside_names(r: Reading) -> str:
+    """The question without those words: "weekly spend" or "age band" names a column, not a period or a binning."""
+    inside = inside_names(r)
+    return " ".join("·" if i in inside else w.key for i, w in enumerate(r.words))
+
+
 def strings(value) -> list[str]:
     if isinstance(value, dict):
         return [s for v in value.values() for s in strings(v)]

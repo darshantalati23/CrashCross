@@ -17,7 +17,7 @@ from .intent_charts import _bands, _chart, _default_agg, _follow_up_chart
 from .intent_compare import _COMPARE, _compare, _follow_up_compare
 from .intent_slots import (
     _CHART_NOUNS, _COUNTING, NUMBER_WORDS, adding, _aggregates, _binning, _chart_type, _choose_column, _groups,
-    _labels, _measures, merge, _paired, strings, top_count)
+    inside_names, _labels, _measures, merge, _paired, strings, top_count)
 from .memory import Memory
 from .plans import MAX_STEPS, clarify, decline, offer, plan, step, steps_of
 from .profile import ADDITIVE_NAMES
@@ -734,6 +734,53 @@ def _shows_shares(item: dict) -> bool:
             or bool(p.get("percent_contribution")) or p.get("barmode") == "percent" or p.get("chart_type") in ("pie", "donut", "missing"))
 
 
+_ONE = ("he", "she", "him", "his", "her", "hers", "its")  # words that refer to one thing
+_CHART_PARTS = ("colour", "color", "title", "bars", "bins", "axis", "axes", "labels", "scale", "legend", "width", "order")
+_COUNT_AGGREGATES = ("count", "count_rows", "count_missing", "nunique")
+_TOTAL_THRESHOLD = (r"\b(?:more|less|fewer|greater|higher|lower|over|under|above|below)(?: than)? [£$€]?[\d.,]+[kKmM]? "
+                    r"(?:in total|total|overall|combined|altogether)\b")
+
+
+def _abbreviates(short: str, word: str) -> bool:
+    """"ord" and "cnt" for "order" and "count": the same first letter, then its letters in order."""
+    letters = iter(word)
+    return short[:1] == word[:1] and all(letter in letters for letter in short)
+
+
+def _wrong_count(r: Reading, steps: list[dict]) -> bool:
+    """A question that counts something and a plan that lists, sums or counts something else instead."""
+    params = [s["params"] for s in steps]
+    keys = [w.key for w in r.words]
+    inside = inside_names(r)
+    asks = r.search(r"\bhow many\b|\bnumber of\b")
+    if asks and not (r.entity or r.records) and all(s["operation"] == "lookup_rows" and not s["params"].get("entity") for s in steps):
+        return True  # a list of rows does not say how many there are
+    counted = any(p.get("agg") in _COUNT_AGGREGATES or any(m.get("agg") in _COUNT_AGGREGATES for m in p.get("metrics", []))
+                  for p in params)
+    for i, key in enumerate(keys):
+        noun = i + 1 if key == "many" and keys[i - 1:i] == ["how"] else i + 2 if keys[i:i + 2] == ["number", "of"] else None
+        if (noun and noun < len(keys) and noun not in inside and keys[noun] in _row_words(r.schema) and not counted
+                and all(s["operation"] in ("aggregate", "group_aggregate") for s in steps)):
+            return True  # "the number of orders, their total revenue" answered with the revenue alone
+        if keys[i + 1:i + 2] == ["count"]:  # "order count" in a file with an ord_cnt column means that column
+            for column in r.schema.numeric:
+                parts = tokens(column)
+                if len(parts) == 2 and _abbreviates(parts[0], key) and _abbreviates(parts[1], "count") and column not in strings(params):
+                    return True
+    return False
+
+
+def _unresolved_one(r: Reading, steps: list[dict]) -> bool:
+    """"his", "she" or "its" with a plan that is not about any one record or leading group."""
+    keys = [w.key for w in r.words]
+    refers = any(key in _ONE and not (key == "its" and keys[i + 1:i + 2] and keys[i + 1] in _CHART_PARTS)
+                 for i, key in enumerate(keys))
+    if not refers or r.entity or r.records:
+        return False
+    return not any("entity" in s["params"] or "$step" in str(s["params"])
+                   or any(f.get("column") in r.schema.identifiers for f in s["params"].get("filters", [])) for s in steps)
+
+
 def unapplied(r: Reading, result: dict) -> bool:
     """Whether wording that changes the answer is missing from the plan, even though each word is familiar."""
     steps = steps_of(result)
@@ -741,11 +788,19 @@ def unapplied(r: Reading, result: dict) -> bool:
     conditions = [f for p in params for key in ("filters", "part") for f in p.get(key, [])]
     dated = any(f["column"] in r.schema.dates for f in conditions)
     keys = [w.key for w in r.words]
-    inside = {i for at, _ in r.columns for i in range(at, r.spans.get(at, at + 1))}  # words of column names
+    inside = inside_names(r)
 
     def says(pattern: str) -> bool:
         return any(i not in inside and re.fullmatch(pattern, key) for i, key in enumerate(keys))
 
+    if _unresolved_one(r, steps) or _wrong_count(r, steps):
+        return True
+    if r.search(_TOTAL_THRESHOLD) and not any("having" in p for p in params):
+        return True  # a threshold on a total applies to groups, not to single rows
+    if says("cumulative") and (says("time|dates?|" + _TIME_WORDS) or any(c in r.schema.dates for c in r.column_list())):
+        return True  # running totals over time are not computed
+    if says("combined|altogether|pooled") and any(p.get("color") or isinstance(p.get("group_by"), list) for p in params):
+        return True  # asked to keep together what the plan splits
     if r.search(r"\b(?:top|bottom) \d+(?:\.\d+)? ?(?:%|percent|per ?cent)"):
         return True  # a share of a ranking is not supported
     if r.search(r"\b(?:top|bottom) (?:\d+|two|three|four|five|ten)\b") and not any("top_n" in p for p in params):
@@ -796,6 +851,9 @@ def _missing_unit(r: Reading) -> str | None:
     return None
 
 
+_RELATIVE = ("who", "with", "whose", "that", "which", "having", "in", "from", "not", "without", "aged", "scoring")
+
+
 def _pointing_back(r: Reading) -> str | None:
     """The word ("them", "those") that refers to rows described in an earlier message, if there is one."""
     keys = [w.key for w in r.words]
@@ -804,6 +862,8 @@ def _pointing_back(r: Reading) -> str | None:
     for i, key in enumerate(keys):
         if key not in ("them", "those", "these", "their") or keys[i + 1:i + 2] in (["columns"], ["variables"], ["two"], ["charts"]):
             continue
+        if key in ("those", "these") and keys[i + 1:i + 2] and keys[i + 1] in _RELATIVE:
+            continue  # "those who scored above 50" describes the rows itself
         grouping = [at for at, c in r.columns if c in r.schema.categories + r.schema.names] if key == "their" else []
         if r.records or (r.entity and r.entity["at"] < i) or any(at < i for at in own + grouping):
             return None
@@ -814,8 +874,12 @@ def _pointing_back(r: Reading) -> str | None:
 def _carry_back(r: Reading, result: dict, memory: Memory) -> dict | None:
     """Apply the previous result's conditions to "those" rows. None when they cannot be restated as filters."""
     word, last = _pointing_back(r), memory.last
-    if not word or not last:
+    if not word:
         return result
+    if not last:
+        return None  # nothing earlier for the word to mean
+    if last["operation"] == "narrowing":
+        return result  # the clause before already says which rows; they are added to every request
     previous = last["params"]
     grouped = last["operation"] in ("group_aggregate", "value_counts", "bin_counts", "group_compare")
     if (last["operation"] in ("compare_entity", "rank", "outliers", "share") or previous.get("entity") or previous.get("having")
@@ -850,6 +914,7 @@ def _unknown_value(question: str, column: str, word, df, overview: dict, memory:
 _CLAUSES = re.compile(
     r"(?i)\s*(?:;|,?\s+and then\s|,?\s+and also\s|,\s*then\s|,?\s+and\s+(?=(?:show|give|list|find|plot|draw|chart|compare|count|check|"
     r"how|which|what|the correlation|an? (?:histogram|bar|pie|box|scatter|line|overview)|outliers)\b))\s*")
+_RANKED = re.compile(r"(?i)\b(?:highest|most|largest|biggest|best|greatest|top|lowest|least|smallest|fewest|worst|bottom)\b")
 _BREAKDOWN = re.compile(r"(?i)how (?:is|are|does) (?:it|that|this|they|those) (?:split|broken down|distributed|divided|break down)"
                         r"(?: down)? (?:across|by|between|among) (.+?)[ ?.!]*")
 _NARROWING = re.compile(r"(?i)(?:please )?(?:first,? )?(?:take|keep|use|consider|select|filter(?: to| for)?|"
@@ -873,6 +938,23 @@ def _breakdown(clause: str, steps: list[dict], df, overview: dict) -> dict | Non
     return step("group_aggregate", group_by=columns[0], target=p["target"], agg=p["agg"], filters=[*p.get("filters", []), leader])
 
 
+def _about_leader(clause: str, asked: str, steps: list[dict], df, overview: dict) -> list[dict] | None:
+    """"... has the highest average Total, and what is its average Midsem?": the second request is about the group
+    the first one found."""
+    previous = steps[-1] if steps else None
+    if (not re.search(r"(?i)\bits\b", clause) or not _RANKED.search(asked) or not previous
+            or previous["operation"] != "group_aggregate" or not isinstance(previous["params"]["group_by"], str)
+            or "interval" in previous["params"]):
+        return None
+    result = local_plan(re.sub(r"(?i)\bits\b", "the", clause), df, overview, Memory())
+    if not result or result["type"] != "plan":
+        return None
+    kept = previous["params"].get("filters", [])
+    leader = {"column": previous["params"]["group_by"], "op": "eq", "value": f"$step{len(steps)}.top"}
+    return [step(p["operation"], **{**p["params"], "filters": [*kept, *(f for f in p["params"].get("filters", []) if f not in kept), leader]})
+            for p in steps_of(result)]
+
+
 def _narrowing(clause: str, df, overview: dict) -> list[dict]:
     """"Take only the students with Attendance above 90": a condition on the requests that follow."""
     if not _NARROWING.match(clause):
@@ -886,12 +968,15 @@ def _narrowing(clause: str, df, overview: dict) -> list[dict]:
 def _compound(clauses: list[str], df, overview: dict, memory: Memory) -> dict | None:
     """One plan for several clauses, or nothing: answering only some of them would mislead."""
     steps, notes, carried, trial = [], [], [], memory.copy()
-    for clause in clauses:
+    for asked, clause in zip(["", *clauses], clauses):
         if not steps and (conditions := _narrowing(clause, df, overview)):
             carried += conditions
+            trial.last = {"operation": "narrowing", "params": {"filters": carried}}
             continue
         if extra := _breakdown(clause, steps, df, overview):
             planned = [extra]
+        elif led := _about_leader(clause, asked, steps, df, overview):
+            planned = led
         else:
             result = local_plan(clause, df, overview, trial)
             if not result or result["type"] != "plan":
@@ -910,6 +995,11 @@ def _compound(clauses: list[str], df, overview: dict, memory: Memory) -> dict | 
     return {**plan(*steps), **({"notes": notes} if notes else {})}
 
 
+def _closing_that(r: Reading) -> str | None:
+    """"How many is that?": a closing "that" with nothing in the message to refer to."""
+    return "that" if r.words and r.words[-1].key == "that" and not (r.entity or r.records or r.values) else None
+
+
 def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None:
     low = " ".join(question.casefold().split()).strip(" ?!.")
     if direct := _meta(low) or _refuse(low):
@@ -917,6 +1007,9 @@ def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None
     schema = Schema(df, overview)
     reading = Reading(revise(question, memory), schema)
     reading.fix_keywords()
+    if memory.unanswered and (word := _pointing_back(reading) or _closing_that(reading)):
+        return decline(f"The message before this one was not answered, so I can't tell what “{word}” refers to. "
+                       "Please say it in full.")
     if limited := _unsupported(reading.copy(), memory):
         return limited
     if unknown := reading.unknown_value():
@@ -938,6 +1031,8 @@ def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None
                 continue
             if build not in _FOLLOW_UPS and not (result := _carry_back(trial, result, memory)):
                 return None
+        if memory.unanswered and memory.turns and result["type"] == "plan" and (build in _FOLLOW_UPS or build is _edit_previous):
+            trial.notes.insert(0, memory.skipped())
         if trial.notes:
             result["notes"] = list(dict.fromkeys(trial.notes))
         if result["type"] == "plan" and (where := trial.restriction):

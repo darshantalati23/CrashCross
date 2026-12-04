@@ -41,12 +41,14 @@ class Memory:
     last: dict | None = None        # last executed step
     focus: str | None = None        # what a fragment such as "and in quiz?" refers to: compare, lookup, query or rows
     pending: dict | None = None     # open clarification
+    unanswered: str = ""            # the latest message, if it got no answer: "that" or "them" may then mean it
 
     def copy(self) -> "Memory":
         return copy.deepcopy(self)
 
     def record(self, question: str, steps: list[dict], summary: str) -> None:
         """Update the analytical state after steps ran successfully."""
+        self.unanswered = ""
         for step in steps:
             operation, params = step["operation"], step["params"]
             if operation == "compare_entity" or (operation == "lookup_rows" and params.get("entity")):
@@ -66,6 +68,11 @@ class Memory:
             self.last = {"operation": operation, "params": dict(params)}
         self.turns.append({"question": question[:500], "operations": [s["operation"] for s in steps], "summary": summary[:300]})
         del self.turns[:-MAX_TURNS]
+
+    def skipped(self) -> str:
+        """What to say with an answer that builds on an earlier one because the latest message got none."""
+        earlier = f"“{self.turns[-1]['question'][:100]}”" if self.turns else "the earlier answer"
+        return f"Your message “{self.unanswered[:100]}” was not answered, so it is not applied here; this builds on {earlier}."
 
     def point_at(self, column: str, value: str, target_filters: list[dict]) -> None:
         """One record was singled out (the top scorer, a record found by identifier): "his" now means it."""
