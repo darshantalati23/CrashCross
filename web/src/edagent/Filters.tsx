@@ -137,7 +137,6 @@ export function FilterBar({ session, onUpdate }: { session: SessionPayload; onUp
         </div>
       )}
       {error && <div className="mt-2"><ErrorNote>{error}</ErrorNote></div>}
-      {session.warning && <p className="mt-2 text-signal-dark">{session.warning}</p>}
     </section>
   );
 }

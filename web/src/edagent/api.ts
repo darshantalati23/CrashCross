@@ -129,6 +129,7 @@ export interface ChartResult extends ResultBody {
   id: string;
   created: string;
   schema_version?: number; // column roles it was computed under
+  global_filters?: boolean;
   retained_result_ids?: string[];
 }
 
@@ -148,6 +149,8 @@ export interface ChatRecord {
   interpreter?: { provider: string; model: string };
   explanation?: string;
   explanation_source?: 'ai' | 'template';
+  plan?: Record<string, unknown>;
+  template?: Record<string, unknown>; // the plan as written, when later steps depend on earlier ones
   withheld_numbers?: string[];
   provider?: string;
   model?: string | null;
@@ -165,6 +168,9 @@ const llmHeaders = (c?: LlmChoice): Record<string, string> => c ? {
 } : {};
 
 export type SessionResult = ChartResult | (ChatRecord & { id: string; created: string });
+
+/** Results are changed from their latest state: a slow request must not overwrite a newer list. */
+export type ResultsChange = (change: (current: SessionResult[]) => SessionResult[]) => void;
 
 export interface SessionPayload {
   session_id: string;
@@ -204,6 +210,9 @@ export const api = {
     `/api/sessions/${encodeURIComponent(sid)}/results/${encodeURIComponent(rid)}/recompute`, { method: 'POST', timeoutMs: 120_000 }),
   filters: (sid: string, filters: Filter[], mode: 'all' | 'any') => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}/filters`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filters, mode }),
+  }),
+  restore: (sid: string, recipe: object) => request<SessionPayload & { skipped: string[] }>(`/api/sessions/${encodeURIComponent(sid)}/restore`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(recipe), timeoutMs: 120_000,
   }),
   remove: (sid: string) => request<{ deleted: boolean }>(`/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }),
   rows: (sid: string, offset: number, limit: number, search?: { column: string; value: string; match: string }) =>

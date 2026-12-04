@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Plot } from '../components/Plot';
 import { DataTable, Disclosure, ErrorNote } from '../components/ui';
-import { api, ApiError, ResultBody, SessionPayload, SessionResult } from './api';
+import { api, ApiError, ResultBody, ResultsChange, SessionPayload } from './api';
 import type { Cell, Row } from '../lib/data';
 
 export const formatResultValue = (v: unknown, identifier = false) => {
@@ -15,7 +15,7 @@ export const formatResultValue = (v: unknown, identifier = false) => {
 /** Shown on a saved result computed before the column roles or date formats last changed. */
 export function Outdated({ session, record, scope, onResultsChange }: {
   session: SessionPayload; record: { id?: string; schema_version?: number }; scope?: { description: string };
-  onResultsChange: (r: SessionResult[]) => void;
+  onResultsChange: ResultsChange;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -28,7 +28,7 @@ export function Outdated({ session, record, scope, onResultsChange }: {
     setError('');
     try {
       const updated = await api.recompute(session.session_id, id);
-      onResultsChange(session.results.map((r) => (r.id === id ? updated : r)));
+      onResultsChange((current) => current.map((r) => (r.id === id ? updated : r)));
     } catch (e) {
       setError((e as ApiError).message);
     } finally {

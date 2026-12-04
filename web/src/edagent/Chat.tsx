@@ -1,7 +1,8 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Send, KeyRound, Bot } from 'lucide-react';
-import { api, ApiError, ChatRecord, Health, ModelCheck, ProviderStatus, SessionPayload } from './api';
+import { api, ApiError, ChatRecord, Health, ModelCheck, ProviderStatus, ResultsChange, SessionPayload } from './api';
 import { Outdated, ResultView } from './ResultView';
+import { sessionRef, useSessionState } from './sessionState';
 import { Badge, Callout, Disclosure, ErrorNote } from '../components/ui';
 
 // Text models with a published free tier; project access and quotas still apply.
@@ -35,32 +36,35 @@ function Explanation({ text }: { text: string }) {
 }
 
 export function Chat({ session, health, onResultsChange }: {
-  session: SessionPayload; health: Health; onResultsChange: (r: SessionPayload['results']) => void;
+  session: SessionPayload; health: Health; onResultsChange: ResultsChange;
 }) {
   const saved = session.results.filter((r) => r.kind === 'chat') as (ChatRecord & { id: string; created: string })[];
-  const [transient, setTransient] = useState<ChatRecord[]>([]);
-  const [q, setQ] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [byok, setByok] = useState(''); // held in memory only; never persisted
-  const [allowAi, setAllowAi] = useState(false);
-  const [interpret, setInterpret] = useState(false); // separate consent: summary statistics leave the server
-  const [reset, setReset] = useState(false);
+  // The conversation and its settings stay with the session while other tabs are open.
+  const sid = session.session_id;
+  const [transient, setTransient] = useSessionState<ChatRecord[]>(sid, 'chat.unsaved', []);
+  const [q, setQ] = useSessionState(sid, 'chat.draft', '');
+  const [busy, setBusy] = useSessionState(sid, 'chat.busy', false);
+  const [error, setError] = useSessionState<string | null>(sid, 'chat.error', null);
+  const [byok, setByok] = useSessionState(sid, 'chat.key', ''); // page memory only; never written to storage
+  const [allowAi, setAllowAi] = useSessionState(sid, 'chat.allowAi', false);
+  const [interpret, setInterpret] = useSessionState(sid, 'chat.interpret', false); // separate consent: summary statistics leave the server
+  const [reset, setReset] = useSessionState(sid, 'chat.reset', false);
   const [ai, setAi] = useState(health.ai); // refreshed after a provider failure so its status stays current
   const providers = ai.providers;
   const usable = providers.filter((p) => p.server_configured || ai.byok_allowed);
   // The server's default (Groq) comes first; otherwise a provider the server already holds a key for.
   const preferred = usable.find((p) => p.id === ai.default_provider);
-  const [provider, setProvider] = useState((preferred?.server_configured ? preferred : usable.find((p) => p.server_configured) ?? preferred ?? usable[0])?.id ?? 'groq');
-  const [model, setModel] = useState(() => defaultModel(provider));
-  const [discovered, setDiscovered] = useState<string[]>([]);
-  const [check, setCheck] = useState<ModelCheck | null>(null); // last successful discovery/validation
+  const [provider, setProvider] = useSessionState(sid, 'chat.provider',
+    (preferred?.server_configured ? preferred : usable.find((p) => p.server_configured) ?? preferred ?? usable[0])?.id ?? 'groq');
+  const [model, setModel] = useSessionState(sid, 'chat.model', defaultModel(provider));
+  const [discovered, setDiscovered] = useSessionState<string[]>(sid, 'chat.models', []);
+  const [check, setCheck] = useSessionState<ModelCheck | null>(sid, 'chat.check', null); // last successful discovery/validation
   const [checking, setChecking] = useState(false);
-  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checkError, setCheckError] = useSessionState<string | null>(sid, 'chat.checkError', null);
   const endRef = useRef<HTMLDivElement>(null);
   const checkRequest = useRef<AbortController | null>(null);
-  const chatRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => { checkRequest.current?.abort(); chatRequest.current?.abort(); }, []);
+  const chatRequest = sessionRef<AbortController>(sid, 'chat.request'); // a question keeps running across tabs
+  useEffect(() => () => checkRequest.current?.abort(), []);
   const cancelCheck = () => {
     checkRequest.current?.abort();
     checkRequest.current = null;
@@ -116,8 +120,10 @@ export function Chat({ session, health, onResultsChange }: {
         choice: options?.choice, reset: !options?.clarificationId && reset,
       });
       if (res.type === 'answer' && res.id) {
-        const retained = new Set(res.retained_result_ids ?? session.results.map((r) => r.id));
-        onResultsChange([...session.results.filter((r) => retained.has(r.id)), res as ChatRecord & { id: string; created: string }]);
+        onResultsChange((current) => {
+          const retained = new Set(res.retained_result_ids ?? current.map((r) => r.id));
+          return [...current.filter((r) => retained.has(r.id) && r.id !== res.id), res as ChatRecord & { id: string; created: string }];
+        });
       }
       else setTransient((t) => [...t, { ...res, _t: new Date().toISOString() } as ChatRecord]);
       if (res.type === 'answer' || res.type === 'clarify' || res.type === 'note') setQ('');

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 import asyncio
 from collections import defaultdict, deque
@@ -15,12 +16,21 @@ import numpy as np
 import pandas as pd
 
 _analysis_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="edagent-analysis")
+MAX_PENDING = 24  # running plus waiting
+_slots = threading.BoundedSemaphore(MAX_PENDING)
+
+
+class Busy(RuntimeError):
+    """The analysis queue is full."""
 
 
 async def calculate(function, /, *args, **kwargs):
-    """Limit concurrent pandas work even when a disconnected request stops waiting."""
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_analysis_workers, partial(function, *args, **kwargs))
+    """Run pandas work two at a time, with a bounded queue, even when a disconnected request stops waiting."""
+    if not _slots.acquire(blocking=False):
+        raise Busy("The server is busy with other analyses. Try again in a few seconds.")
+    job = _analysis_workers.submit(partial(function, *args, **kwargs))
+    job.add_done_callback(lambda _: _slots.release())
+    return await asyncio.wrap_future(job)
 
 
 def clean(v: Any) -> Any:

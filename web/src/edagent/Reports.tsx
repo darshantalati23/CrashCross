@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, Printer, Trash2 } from 'lucide-react';
 import { api, ApiError, ExportKind, ReportDepth, SessionPayload } from './api';
 import { useSessionState } from './sessionState';
+import { KeepCopy } from './Workspaces';
 import { ErrorNote, Segmented, Spinner } from '../components/ui';
 
 const baseName = (filename: string) => filename.replace(/\.[^.]+$/, '') || 'dataset';
@@ -156,6 +157,7 @@ export function ReportsTab({ s, onDelete }: { s: SessionPayload; onDelete: () =>
     <div className="space-y-5">
       <EdaReport s={s} />
       <SessionExport s={s} />
+      <KeepCopy s={s} />
       <div className="rounded-xl border border-signal/35 bg-signal-soft/75 p-4">
         <button type="button" className="btn-secondary text-signal-dark" onClick={onDelete}>
           <Trash2 aria-hidden className="h-4 w-4" /> Delete session now
