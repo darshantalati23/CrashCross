@@ -14,7 +14,7 @@ import pandas as pd
 
 from .entities import is_slip, match_column, tokens
 from .filters import OpError, _col
-from .inference import adjust, association, correlation_p, kruskal
+from .inference import adjust, association, correlation_interval, correlation_p, kruskal
 from .profile import ADDITIVE_NAMES, MAX_CORR_COLUMNS
 from .util import clean, safe_figure
 
@@ -75,13 +75,8 @@ def unusual_values(x: pd.Series) -> pd.Series | None:
 def _quality(frame: _Frame, ov: dict) -> list[dict]:
     rows, found = ov["rows"], []
     everyone = f"all {rows:,} rows"
+    found += _missing_values(ov, everyone)
     for c in ov["column_info"]:
-        if rows and c["missing"] / rows >= .05:
-            share = c["missing"] / rows
-            found.append(_finding("quality", f"{c['name']} has missing values",
-                                  f"{c['missing']:,} of {rows:,} values ({100 * share:.1f}%) are missing.", .3 + share / 2,
-                                  columns=[c["name"]], method="count of empty cells", population=everyone,
-                                  chart={"chart_type": "missing"}, caveats=["Analyses of this column describe only the rows that have it."]))
         if c["unique"] == 1 and rows > 1:
             found.append(_finding("quality", f"{c['name']} never varies", "Every non-missing value is the same.", .25,
                                   columns=[c["name"]], method="distinct count", population=everyone))
@@ -104,6 +99,27 @@ def _quality(frame: _Frame, ov: dict) -> list[dict]:
                                   .6, columns=[c["name"]], method="normalised and near-identical text", population=everyone,
                                   caveats=["Confirm the labels mean the same thing before combining them."]))
     return found
+
+
+def _missing_values(ov: dict, everyone: str) -> list[dict]:
+    """One finding for all the columns with gaps, so a patchy file does not crowd out every other result."""
+    rows = ov["rows"]
+    gaps = sorted((c for c in ov["column_info"] if rows and c["missing"] / rows >= .05), key=lambda c: -c["missing"])
+    if not gaps:
+        return []
+    shares = [f"{c['name']} {100 * c['missing'] / rows:.1f}%" for c in gaps]
+    if len(gaps) == 1:
+        title = f"{gaps[0]['name']} has missing values"
+        summary = f"{gaps[0]['missing']:,} of {rows:,} values ({100 * gaps[0]['missing'] / rows:.1f}%) are missing."
+        table = None
+    else:
+        title = f"{len(gaps)} columns have missing values"
+        summary = f"Share of rows missing: {', '.join(shares[:6])}{', …' if len(gaps) > 6 else ''}."
+        table = {"columns": ["column", "missing", "missing_percent"],
+                 "rows": [{"column": c["name"], "missing": c["missing"], "missing_percent": round(100 * c["missing"] / rows, 1)} for c in gaps]}
+    return [_finding("quality", title, summary, .3 + gaps[0]["missing"] / rows / 2, columns=[c["name"] for c in gaps],
+                     method="count of empty cells", population=everyone, table=table, chart={"chart_type": "missing"},
+                     caveats=["Analyses of a column with gaps describe only the rows that have it."])]
 
 
 def _spelling_variants(s: pd.Series) -> list[list[str]]:
@@ -150,7 +166,12 @@ def _distributions(frame: _Frame) -> list[dict]:
     return found
 
 
-def _numeric_pairs(frame: _Frame, deadline: float) -> list[tuple[dict, float | None]]:
+# Each scan below returns one (finding, p) pair per test it ran, with no finding when the effect is too small
+# to report. Every p-value stays in the list so the adjustment counts all the tests, not only the promising ones.
+Tested = list[tuple[dict | None, float | None]]
+
+
+def _numeric_pairs(frame: _Frame, deadline: float) -> Tested:
     names = frame.numeric[:MAX_CORR_COLUMNS]
     if len(names) < 2:
         return []
@@ -162,22 +183,28 @@ def _numeric_pairs(frame: _Frame, deadline: float) -> list[tuple[dict, float | N
     for i, a in enumerate(names):
         for b in names[i + 1:]:
             r, rho = pearson.at[a, b], spearman.at[a, b]
-            if monotonic() > deadline or frame.related(a, b) or pd.isna(r) or max(abs(r), abs(rho)) < .4:
+            if monotonic() > deadline or frame.related(a, b) or pd.isna(r):
                 continue
             n = int(counts.at[a, b])
             strength = max(abs(r), abs(rho))
+            p = correlation_p(float(r if abs(r) >= abs(rho) else rho), n)
+            p = None if p is None else min(1.0, 2 * p)  # doubled because the stronger of two coefficients is tested
+            if strength < .4:
+                found.append((None, p))
+                continue
             caveats = ["Association does not show that one causes the other."]
             if abs(rho) - abs(r) > .15:
                 caveats.append("The rank correlation is much stronger, so the relationship is probably not a straight line.")
+            interval = correlation_interval(float(r), n)
+            shown = f" (95% CI {interval[0]:.2f} to {interval[1]:.2f})" if interval else ""
             found.append((_finding("relationship", f"{a} and {b} move {'together' if r > 0 else 'in opposite directions'}",
-                                   f"Pearson r = {r:.2f}, Spearman ρ = {rho:.2f}.", .9 * strength, columns=[a, b],
+                                   f"Pearson r = {r:.2f}{shown}, Spearman ρ = {rho:.2f}.", .9 * strength, columns=[a, b],
                                    method="Pearson and Spearman correlation", population=f"{n:,} rows with both values",
-                                   chart={"chart_type": "scatter", "x": a, "y": b, "trendline": True}, caveats=caveats),
-                          correlation_p(float(r), n)))
+                                   chart={"chart_type": "scatter", "x": a, "y": b, "trendline": True}, caveats=caveats), p))
     return found
 
 
-def _group_differences(frame: _Frame, deadline: float) -> list[tuple[dict, float | None]]:
+def _group_differences(frame: _Frame, deadline: float) -> Tested:
     found = []
     for group in frame.groups:
         for measure in frame.numeric:
@@ -195,7 +222,10 @@ def _group_differences(frame: _Frame, deadline: float) -> list[tuple[dict, float
                                        caveats=["This is a property of how the data are built, not a discovered effect."]), None))
                 continue
             test = kruskal([values for _, values in parts]) if len(parts) >= 2 else None
-            if not test or not (test["epsilon_squared"] >= .06 or abs(test.get("rank_biserial", 0)) >= .3):
+            if not test:
+                continue
+            if not (test["epsilon_squared"] >= .06 or abs(test.get("rank_biserial", 0)) >= .3):
+                found.append((None, test["p"]))
                 continue
             rows = sorted(({"group": level, "n": len(v), "median": float(np.median(v)), "mean": float(v.mean())} for level, v in parts),
                           key=lambda row: -row["median"])
@@ -211,14 +241,17 @@ def _group_differences(frame: _Frame, deadline: float) -> list[tuple[dict, float
     return found
 
 
-def _category_pairs(frame: _Frame, deadline: float) -> list[tuple[dict, float | None]]:
+def _category_pairs(frame: _Frame, deadline: float) -> Tested:
     found = []
     for i, a in enumerate(frame.groups):
         for b in frame.groups[i + 1:]:
             if monotonic() > deadline:
                 return found
             test = association(pd.crosstab(frame.df[a], frame.df[b]).to_numpy())
-            if not test or test["v"] < .25:
+            if not test:
+                continue
+            if test["v"] < .25:
+                found.append((None, test["p"]))
                 continue
             caveats = ["Association does not show that one causes the other."]
             if not test["reliable"]:
@@ -230,7 +263,7 @@ def _category_pairs(frame: _Frame, deadline: float) -> list[tuple[dict, float | 
     return found
 
 
-def _trends(frame: _Frame) -> list[dict]:
+def _trends(frame: _Frame) -> Tested:
     if not frame.dates:
         return []
     date = frame.dates[0]
@@ -245,15 +278,20 @@ def _trends(frame: _Frame) -> list[dict]:
         if len(series) < 6 or series.nunique() < 2:
             continue
         rho = pd.Series(np.arange(len(series), dtype=float)).corr(pd.Series(series.to_numpy()).rank())
+        p = correlation_p(float(rho), len(series))  # none below ten periods
         if abs(rho) < .6:
+            found.append((None, p))
             continue
         what = f"{'total' if additive else 'average'} {name} per {label}"
-        found.append(_finding("temporal", f"{name} {'rises' if rho > 0 else 'falls'} over time",
-                              f"The {what} went from {series.iloc[0]:,.4g} ({series.index[0]}) to {series.iloc[-1]:,.4g} ({series.index[-1]}).",
-                              .65 * abs(rho), columns=[date, name], method=f"rank correlation of {label} order with the {what} (ρ = {rho:.2f})",
-                              population=f"{len(series)} {label}s",
-                              chart={"chart_type": "line", "x": date, "y": name, "agg": "sum" if additive else "mean", "interval": label},
-                              caveats=["The first and last periods may be incomplete.", "A trend in the past is not a forecast."]))
+        caveats = ["The first and last periods may be incomplete.", "A trend in the past is not a forecast."]
+        if p is None:
+            caveats.insert(0, f"Fewer than ten {label}s: too few to test whether this could be chance.")
+        found.append((_finding("temporal", f"{name} {'rises' if rho > 0 else 'falls'} over time",
+                               f"The {what} went from {series.iloc[0]:,.4g} ({series.index[0]}) to {series.iloc[-1]:,.4g} ({series.index[-1]}).",
+                               .65 * abs(rho), columns=[date, name], method=f"rank correlation of {label} order with the {what} (ρ = {rho:.2f})",
+                               population=f"{len(series)} {label}s",
+                               chart={"chart_type": "line", "x": date, "y": name, "agg": "sum" if additive else "mean", "interval": label},
+                               caveats=caveats), p))
     return found
 
 
@@ -274,15 +312,14 @@ def analyse(df: pd.DataFrame, ov: dict, *, depth: str = "quick", objective: str 
     p-value exists, it survives adjustment for the number of tests run."""
     deadline = monotonic() + TIME_BUDGET_SECONDS
     frame = _Frame(df, ov)
-    tested = _numeric_pairs(frame, deadline) + _group_differences(frame, deadline) + _category_pairs(frame, deadline)
-    adjusted = adjust([p for _, p in tested])
-    findings = _quality(frame, ov) + _distributions(frame) + _trends(frame)
-    for (item, _), p in zip(tested, adjusted):
-        if p is None:
-            findings.append(item)
-        elif p < .05:
+    tested = _numeric_pairs(frame, deadline) + _group_differences(frame, deadline) + _category_pairs(frame, deadline) + _trends(frame)
+    findings = _quality(frame, ov) + _distributions(frame)
+    for (item, _), p in zip(tested, adjust([p for _, p in tested])):
+        if item is None or (p is not None and p >= .05):
+            continue
+        if p is not None:
             item["p_adjusted"] = p
-            findings.append(item)
+        findings.append(item)
     focus = objective_columns(objective, list(df.columns))
     for item in findings:
         if set(focus) & set(item["columns"]):
@@ -295,7 +332,8 @@ def analyse(df: pd.DataFrame, ov: dict, *, depth: str = "quick", objective: str 
     if monotonic() > deadline:
         limitations.append("The time budget was reached, so some column pairs were not tested.")
     limit = DETAILED_FINDINGS if depth == "detailed" else QUICK_FINDINGS
-    return {"findings": findings[:limit], "total": len(findings), "focus": focus, "tests": len(tested), "limitations": limitations}
+    return {"findings": findings[:limit], "total": len(findings), "focus": focus, "tests": sum(p is not None for _, p in tested),
+            "limitations": limitations}
 
 
 # ---- operations -----------------------------------------------------------------------------------

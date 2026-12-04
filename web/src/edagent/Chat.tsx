@@ -166,7 +166,7 @@ export function Chat({ session, health, onResultsChange }: {
         <label className="flex items-start gap-2 text-sm text-ink">
           <input type="checkbox" className="mt-1" checked={interpret} disabled={!allowAi} onChange={(e) => setInterpret(e.target.checked)} />
           <span>Also ask for an AI interpretation. This shares computed summary statistics (never row listings), with record names replaced.
-            It is shown only if every number it quotes matches the computed results.</span>
+            It is withheld when a figure or comparison in it does not match the computed results; that check cannot catch every mistake.</span>
         </label>
         <div className="flex flex-wrap items-end gap-3">
           <div>

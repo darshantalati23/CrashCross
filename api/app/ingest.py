@@ -251,6 +251,8 @@ def _tidy(p: Parsed) -> Parsed:
     structure = p.details.setdefault("structure", {"excluded_rows": [], "derived_missing_cells": []})
     structure["excluded_rows"].extend({"row": int(i) + 2, "reason": "Repeated column headers suggest a new table block."} for i in df.index[repeated.fillna(False)])
     keep = df.notna().any(axis=1)
+    if blank := int((~keep).sum()):
+        p.notes.append(f"{blank:,} entirely blank row{'s were' if blank > 1 else ' was'} left out.")
     df = df.loc[keep].copy()
     if df.empty or len(df.columns) == 0:
         raise IngestError("No data rows were found in the file.")
