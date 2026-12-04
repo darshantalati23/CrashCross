@@ -93,7 +93,15 @@ export interface Figure {
   layout: Partial<Plotly.Layout>;
 }
 
+export interface Filter { column: string; op: string; value?: unknown }
+
+/** The global filters in force, and the rows they leave. */
+export interface Scope { description: string; rows: number; total_rows: number }
+export interface ActiveScope extends Scope { filters: Filter[]; mode: 'all' | 'any'; notes: string[] }
+
 export interface ResultBody {
+  table_role?: 'plotted' | 'summary';
+  scope?: Scope; // global filters it was computed under
   kind: 'chart' | 'analysis';
   title: string;
   figure?: Figure;
@@ -170,6 +178,8 @@ export interface SessionPayload {
   schema_version?: number;
   date_formats?: Record<string, string>;
   suggestions?: string[];
+  scope?: ActiveScope | null;
+  warning?: string | null;
   results: SessionResult[];
 }
 
@@ -189,6 +199,9 @@ export const api = {
     }),
   recompute: (sid: string, rid: string) => request<SessionResult>(
     `/api/sessions/${encodeURIComponent(sid)}/results/${encodeURIComponent(rid)}/recompute`, { method: 'POST', timeoutMs: 120_000 }),
+  filters: (sid: string, filters: Filter[], mode: 'all' | 'any') => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}/filters`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filters, mode }),
+  }),
   remove: (sid: string) => request<{ deleted: boolean }>(`/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }),
   rows: (sid: string, offset: number, limit: number, search?: { column: string; value: string; match: string }) =>
     request<{ total: number; rows_searched: number; columns: string[]; rows: Record<string, unknown>[]; offset: number; resolution?: Resolution; source_rows?: number[] }>(

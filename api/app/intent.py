@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from . import bins as banding
 from .entities import is_slip
 from .memory import Memory
 from .plans import MAX_STEPS
@@ -37,6 +38,9 @@ _COMPARATORS = ((("between",), "between"), (("no", "more", "than"), "lte"), (("g
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _INSIGHTS = r"\binsights?\b|\binteresting\b|\bkey findings?\b|\bexploratory\b|\beda\b|\banaly[sz]e (?:this|the|my) (?:data|dataset|file|table)\b"
 _CAUSE_WORDS = r"\b(?:influences?|affects?|drives?|determines?|impacts?)\b"
+_BAND_WORDS = r"\b(?:bands?|bins?|intervals?|buckets?)\b"
+_COUNTING = r"\bhow many\b|\bcount\b|\bnumber of\b"
+_DIFFERENCE = r"\b(?:differ|differs|differences?|differently)\b|\bsignificantly different\b"
 _ASSOCIATED = r"\b(?:associated|related|linked|correlated|connected|factors?|distinguish(?:es)?|differentiates?)\b|" + _CAUSE_WORDS
 
 
@@ -285,15 +289,42 @@ def _default_agg(r: Reading, measure: str) -> str:
     return "mean"
 
 
+def _bands(r: Reading, memory: Memory) -> dict | None:
+    """Counts or summaries per value band: "how many students are in each 10 mark band of Total?"."""
+    if not r.search(_BAND_WORDS) or _chart_type(r) or r.has(*_CHART_NOUNS):
+        return None
+    asked = _aggregates(r)
+    if not (asked or r.search(_COUNTING + r"|\btable\b|\bfrequency\b")):
+        return None
+    binning = _binning(r)
+    numeric = r.column_list(r.schema.numeric)
+    if not binning or not numeric or len(numeric) > 2:
+        return None
+    params: dict = {"column": numeric[0], **binning}
+    if len(numeric) == 2:
+        if not asked:
+            return None
+        # "average Attendance per band of Total": the column named after the band word is the one cut up.
+        word = next(i for i, w in enumerate(r.words) if re.fullmatch(_BAND_WORDS, w.key))
+        banded = next((c for at, c in sorted(r.columns) if at > word and c in numeric), numeric[-1])
+        params.update(column=banded, target=next(c for c in numeric if c != banded), agg=asked[0])
+    groups = r.column_list(r.schema.categories)
+    if groups:
+        params["group_by"] = groups[0]
+    filters = _value_filters(r, skip=set(groups[:1]))
+    r.consume_words("frequency")
+    return plan(step("bin_counts", **params, **({"filters": filters} if filters else {})))
+
+
 def _chart(r: Reading, memory: Memory) -> dict | None:
     kind = _chart_type(r)
     schema = r.schema
     over_time = bool(r.search(r"\bover time\b|\btrend\b|\bchanged? over\b")) or _time_interval(r) is not None
     generic = r.has(*_CHART_NOUNS)
     distribution = r.has("distribution", "distributions")
-    if not (kind or generic or distribution or over_time or re.search(r"\b(?:bins?|intervals?|bands?|buckets?)\b", r.low)):
+    if not (kind or generic or distribution or over_time or r.search(_BAND_WORDS)):
         return None
-    if r.search(r"\bhow many\b|\bcount\b|\bnumber of\b") and not kind:
+    if r.search(_COUNTING) and not kind:
         return None
     options = _chart_options(r)
     numeric, dates = r.column_list(schema.numeric), r.column_list(schema.dates)
@@ -352,7 +383,9 @@ def _chart(r: Reading, memory: Memory) -> dict | None:
             if kind == "bar" and len(groups) > 1:
                 spec["color"] = groups[1]
             if measures:
-                spec.update(y=measures[0], agg=_default_agg(r, measures[0]))
+                # A pie shows parts of a whole, so a measure is summed unless something else was asked.
+                default = _default_agg(r, measures[0]) if kind == "bar" else (_aggregates(r) or ["sum"])[0]
+                spec.update(y=measures[0], agg=default)
         elif measures:
             spec["x"] = measures[0]
         else:
@@ -395,6 +428,10 @@ def _converted(spec: dict, kind: str) -> dict:
 
 def _previous_chart(memory: Memory) -> dict | None:
     """The chart being discussed: the last one drawn, or one implied by the last grouped table."""
+    if memory.last and memory.last["operation"] == "bin_counts":
+        p = memory.last["params"]
+        return {"chart_type": "histogram", "x": p["column"], "color": p.get("group_by"),
+                **{k: p[k] for k in (*banding.KEYS, "filters") if k in p}}
     if memory.last and memory.last["operation"] in ("group_aggregate", "value_counts") and memory.query:
         p = memory.query["params"]
         if memory.query["operation"] == "value_counts":
@@ -628,6 +665,23 @@ def _associations(r: Reading, memory: Memory) -> dict | None:
     return plan(step("associations", target=targets[0], **({"filters": filters} if filters else {})))
 
 
+def _group_difference(r: Reading, memory: Memory) -> dict | None:
+    """"Is there a difference in Total between sections?": group summaries with a test."""
+    if not r.search(_DIFFERENCE) or r.entity or r.records:
+        return None
+    numeric = r.column_list(r.schema.numeric)
+    groups = r.column_list(r.schema.categories)
+    if not groups and len({value for _, _, value in r.values}) > 1:
+        groups = [r.values[0][1]]
+    if len(numeric) != 1 or len(groups) != 1:
+        return None
+    r.consume_words("significant", "significantly", "statistically", "there", "test", "gap", "do", "does")
+    filters = _value_filters(r) + _numeric_filters(r)
+    # One named value of the grouping column still means "compare it with the other groups".
+    filters = [f for f in filters if not (f["column"] == groups[0] and f["op"] == "eq")]
+    return plan(step("group_compare", group_by=groups[0], target=numeric[0], **({"filters": filters} if filters else {})))
+
+
 def _relationship(r: Reading, memory: Memory) -> dict | None:
     if not r.has("correlation", "correlations", "correlated", "correlate", "relationship", "relationships", "related", "association"):
         return None
@@ -768,11 +822,20 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     if not memory.query or memory.focus != "query":
         return None
     operation = memory.query["operation"]
-    if operation not in ("aggregate", "group_aggregate", "associations"):
+    if operation not in ("aggregate", "group_aggregate", "associations", "bin_counts"):
         return None
     if not (re.match(r"(?:and|what about|how about|now|also|only|just|for|by|in)\b", r.low) or r.has("instead")):
         return None
     params = dict(memory.query["params"])
+    if operation == "bin_counts":
+        binning, columns = _binning(r), r.column_list(r.schema.numeric)
+        if not (binning or columns):
+            return None
+        if binning:
+            params = {k: v for k, v in params.items() if k not in banding.KEYS} | binning
+        if columns:
+            params["column"] = columns[0]
+        return plan(step(operation, **params))
     if operation == "associations":
         columns = r.column_list()
         return plan(step(operation, **{**params, "target": columns[0]})) if len(columns) == 1 else None
@@ -796,8 +859,8 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     return plan(step(memory.query["operation"], **params)) if changed else None
 
 
-_BUILDERS = (_follow_up_chart, _chart, _compare, _follow_up_compare, _insights, _missing, _outliers, _associations,
-             _relationship, _count, _follow_up_query, _rank, _lookup, _group, _aggregate, _describe)
+_BUILDERS = (_follow_up_chart, _bands, _chart, _compare, _follow_up_compare, _insights, _missing, _outliers, _associations,
+             _group_difference, _relationship, _count, _follow_up_query, _rank, _lookup, _group, _aggregate, _describe)
 
 
 def _unknown_value(question: str, column: str, word, df, overview: dict, memory: Memory) -> dict | None:
