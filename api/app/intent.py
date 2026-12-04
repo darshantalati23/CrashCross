@@ -12,10 +12,9 @@ import re
 from .entities import is_slip
 from .memory import Memory
 from .plans import MAX_STEPS
+from .profile import ADDITIVE_NAMES
 from .reading import AGGREGATES, FILLER, KEYWORDS, Reading, Schema
 
-# Totals of these are usually meaningful; other measurements default to the mean.
-_ADDITIVE = re.compile(r"revenue|sales|amount|units|quantity|count|cost|price total|spend|profit|volume|footfall", re.I)
 _MEASURE_WORDS = re.compile(r"mark|score|grade", re.I)
 _PEOPLE = ("he", "she", "him", "his", "her", "hers", "they", "them", "their")
 _PEERS = ("classmates", "class", "peers", "peer", "rest", "others", "cohort", "everyone", "everybody")
@@ -36,6 +35,9 @@ _COMPARATORS = ((("between",), "between"), (("no", "more", "than"), "lte"), (("g
                 (("above",), "gt"), (("over",), "gt"), (("exceeding",), "gt"), (("below",), "lt"), (("under",), "lt"),
                 (("exactly",), "eq"), ((">=",), "gte"), (("<=",), "lte"), ((">",), "gt"), (("<",), "lt"), (("=",), "eq"))
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+_INSIGHTS = r"\binsights?\b|\binteresting\b|\bkey findings?\b|\bexploratory\b|\beda\b|\banaly[sz]e (?:this|the|my) (?:data|dataset|file|table)\b"
+_CAUSE_WORDS = r"\b(?:influences?|affects?|drives?|determines?|impacts?)\b"
+_ASSOCIATED = r"\b(?:associated|related|linked|correlated|connected|factors?|distinguish(?:es)?|differentiates?)\b|" + _CAUSE_WORDS
 
 
 # ---- plan shapes ----------------------------------------------------------------------------------
@@ -133,15 +135,14 @@ def _unsupported(r: Reading, memory: Memory) -> dict | None:
     if r.entity and r.entity["column"] in schema.names:
         params = {"entity_column": r.entity["column"], "entity": r.entity["value"], **({"columns": numeric} if numeric else {})}
         return offer(limitation, "Compare the current record with the others", plan(step("compare_entity", **params)))
-    measure = (numeric or [c for c in schema.numeric if _ADDITIVE.search(c)] or schema.numeric)
+    measure = (numeric or [c for c in schema.numeric if ADDITIVE_NAMES.search(c)] or schema.numeric)
     if not measure:
         return decline(limitation)
     if forecast and schema.dates:
-        spec = dict(chart_type="line", x=schema.dates[0], y=measure[0], agg="sum" if _ADDITIVE.search(measure[0]) else "mean")
+        spec = dict(chart_type="line", x=schema.dates[0], y=measure[0], agg="sum" if ADDITIVE_NAMES.search(measure[0]) else "mean")
         return offer(limitation, f"Show how {measure[0]} has changed over {schema.dates[0]}", plan(step("chart", **spec)))
-    if why and len(schema.numeric) > 1:
-        others = [c for c in schema.numeric if c != measure[0]][:14]
-        return offer(limitation, f"Show what moves together with {measure[0]}", plan(step("correlation", columns=[measure[0], *others])))
+    if why and len(schema.columns) > 1:
+        return offer(limitation, f"Show what is associated with {measure[0]}", plan(step("associations", target=measure[0])))
     return offer(limitation, f"Show the distribution of {measure[0]}", plan(step("chart", chart_type="histogram", x=measure[0])))
 
 
@@ -208,11 +209,11 @@ def _binning(r: Reading) -> dict:
              or re.search(r"(\d+(?:\.\d+)?)[\s-]*(?:marks?|points?|units?|scores?)[\s-]*(?:wide\s+)?" + nouns, text)
              or re.search(r"width\s+(?:of\s+)?(\d+(?:\.\d+)?)", text))
     if width:
-        r.consume_numbers(width[1])
+        r.consume_words(width[1])
         return {"bin_width": float(width[1]) if "." in width[1] else int(width[1])}
     count = re.search(r"(\d+)\s+(?:equal(?:ly)?[\s-]+(?:sized\s+|spaced\s+)?)?(?:bins|buckets|intervals|bands)\b", text)
     if count:
-        r.consume_numbers(count[1])
+        r.consume_words(count[1])
         return {"bins": int(count[1])}
     return {}
 
@@ -248,7 +249,7 @@ def _chart_options(r: Reading) -> dict:
     colour = re.search(r"\b(?:colou?r\w*|make|turn|paint)\b[^.]*?\b(" + "|".join(_COLOURS) + r")\b|(#[0-9a-f]{6})\b", r.text.casefold())
     if colour:
         options["colour"] = colour[1] or colour[2]
-        r.consume_numbers(options["colour"])
+        r.consume_words(options["colour"])
     if re.search(r"\b(?:100%|percent(?:age)?) (?:stacked )?bar|\bstacked (?:to )?(?:100|percent)", text):
         options["barmode"] = "percent"
     elif re.search(r"\bstack(?:ed)?\b", text):
@@ -279,7 +280,7 @@ def _default_agg(r: Reading, measure: str) -> str:
     asked = _aggregates(r)
     if asked:
         return asked[0]
-    if r.has("most", "contributed", "sold", "earns", "earned", "earn") or _ADDITIVE.search(measure):
+    if r.has("most", "contributed", "sold", "earns", "earned", "earn") or ADDITIVE_NAMES.search(measure):
         return "sum"
     return "mean"
 
@@ -360,7 +361,7 @@ def _chart(r: Reading, memory: Memory) -> dict | None:
     top = re.search(r"\btop (\d{1,3})\b", r.low)
     if top:
         spec["top_n"] = int(top[1])
-        r.consume_numbers(top[1])
+        r.consume_words(top[1])
     r.late_names()
     used = {spec.get("x"), spec.get("color")}
     filters = _value_filters(r, skip=used - {None}) + _numeric_filters(r) + _entity_as_filter(r)
@@ -539,7 +540,7 @@ def _follow_up_compare(r: Reading, memory: Memory) -> dict | None:
         if re.fullmatch(r"(?:now )?(?:show|chart|plot|graph|visuali[sz]e) (?:this|that|it)(?: comparison)?(?: graphically| as a (?:bar )?(?:chart|graph|plot))?[ .?!]*|show (?:this|that|it) graphically", r.low):
             return plan(step("compare_entity", **{**previous, "visualize": True}))
         if r.has("incomplete") and r.has("exclude", "excluding"):
-            r.consume_numbers("assessments", "assessment", "scores")
+            r.consume_words("assessments", "assessment", "scores")
             return plan(step("compare_entity", **{**previous, "complete_cases": r.schema.numeric[:20]}))
         if r.search(r"\btop quartile\b"):
             metrics = previous.get("columns") or r.schema.numeric
@@ -598,13 +599,42 @@ def _outliers(r: Reading, memory: Memory) -> dict | None:
                           lambda c: plan(step("outliers", column=c)))
 
 
+def _insights(r: Reading, memory: Memory) -> dict | None:
+    """"What is interesting here?": the automatic analysis, with any columns named as its focus."""
+    if not r.search(_INSIGHTS) or r.entity or r.records or r.has("outlier", "outliers", "missing"):
+        return None
+    depth = "detailed" if r.search(r"\b(?:detailed|deep|thorough|comprehensive|full|in.depth)\b") else "quick"
+    r.consume_words("detailed", "deep", "thorough", "comprehensive", "full", "depth", "in-depth", "quick", "brief", "eda",
+                    "exploratory", "tell", "run", "perform", "there", "here")
+    filters = _value_filters(r)
+    focus = [c for c in r.column_list() if c not in {f["column"] for f in filters}]
+    return plan(step("insights", depth=depth, **({"objective": ", ".join(focus)} if focus else {}),
+                     **({"filters": filters} if filters else {})))
+
+
+def _associations(r: Reading, memory: Memory) -> dict | None:
+    """"What goes with Total?": how every other column is associated with the one named."""
+    if not r.search(_ASSOCIATED) or r.entity or r.records:
+        return None
+    filters = _value_filters(r)
+    targets = [c for c in r.column_list() if c not in {f["column"] for f in filters}]
+    if len(targets) != 1:
+        return None
+    if r.search(_CAUSE_WORDS):
+        r.notes.append("EDAgent measures association; it cannot show what causes or drives a value.")
+    r.consume_words("influence", "influences", "affect", "affects", "drive", "drives", "determine", "determines", "impact",
+                    "impacts", "linked", "connected", "differentiate", "differentiates", "matter", "matters", "strongly",
+                    "closely", "variables", "variable")
+    return plan(step("associations", target=targets[0], **({"filters": filters} if filters else {})))
+
+
 def _relationship(r: Reading, memory: Memory) -> dict | None:
     if not r.has("correlation", "correlations", "correlated", "correlate", "relationship", "relationships", "related", "association"):
         return None
     numeric = r.column_list(r.schema.numeric)
     method = "spearman" if r.has("spearman") else "pearson"
     if r.has("spearman", "pearson"):
-        r.consume_numbers("spearman", "pearson")
+        r.consume_words("spearman", "pearson")
     if len(numeric) >= 2:
         return plan(step("correlation", columns=numeric[:15], method=method))
     if not numeric:
@@ -642,7 +672,7 @@ def _rank(r: Reading, memory: Memory) -> dict | None:
         return None
     labels = (schema.names + schema.identifiers)[:4]
     if explicit:
-        r.consume_numbers(explicit[2])
+        r.consume_words(explicit[2])
         order, top_n = explicit[1], int(explicit[2])
     else:
         order, top_n = ("bottom" if r.has("lowest", "least", "worst", "bottom", "minimum") else "top"), 1
@@ -690,7 +720,7 @@ def _group(r: Reading, memory: Memory) -> dict | None:
     top = re.search(r"\b(top|bottom) (\d{1,2})\b", r.low)
     if top:
         extra["top_n"] = int(top[2])
-        r.consume_numbers(top[2])
+        r.consume_words(top[2])
     if r.has("lowest", "least", "worst", "bottom") and not r.has("highest", "most", "best", "top"):
         extra["order"] = "asc"
     asked = [a for a in _aggregates(r)]
@@ -698,7 +728,7 @@ def _group(r: Reading, memory: Memory) -> dict | None:
     if ranking and len(asked) > 1:
         asked = [a for a in asked if a not in ("max", "min")]
     if ranking and (not asked or asked in (["max"], ["min"])):
-        agg = "sum" if r.has("most", "least") or _ADDITIVE.search(numeric[0]) else "mean"
+        agg = "sum" if r.has("most", "least") or ADDITIVE_NAMES.search(numeric[0]) else "mean"
         r.notes.append(f"Interpreted “highest” or “lowest” by comparing the {'total' if agg == 'sum' else 'average'} {numeric[0]} of each {groups[0]}.")
     else:
         agg = asked[0] if asked else _default_agg(r, numeric[0])
@@ -737,11 +767,15 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     """A fragment that changes one part of the previous calculation."""
     if not memory.query or memory.focus != "query":
         return None
-    if memory.query["operation"] not in ("aggregate", "group_aggregate"):
+    operation = memory.query["operation"]
+    if operation not in ("aggregate", "group_aggregate", "associations"):
         return None
     if not (re.match(r"(?:and|what about|how about|now|also|only|just|for|by|in)\b", r.low) or r.has("instead")):
         return None
     params = dict(memory.query["params"])
+    if operation == "associations":
+        columns = r.column_list()
+        return plan(step(operation, **{**params, "target": columns[0]})) if len(columns) == 1 else None
     changed = False
     numeric, groups, asked = r.column_list(r.schema.numeric), r.column_list(r.schema.categories), _aggregates(r)
     filters = _value_filters(r) + _numeric_filters(r)
@@ -762,8 +796,8 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     return plan(step(memory.query["operation"], **params)) if changed else None
 
 
-_BUILDERS = (_follow_up_chart, _chart, _compare, _follow_up_compare, _missing, _outliers, _relationship, _count,
-             _follow_up_query, _rank, _lookup, _group, _aggregate, _describe)
+_BUILDERS = (_follow_up_chart, _chart, _compare, _follow_up_compare, _insights, _missing, _outliers, _associations,
+             _relationship, _count, _follow_up_query, _rank, _lookup, _group, _aggregate, _describe)
 
 
 def _unknown_value(question: str, column: str, word, df, overview: dict, memory: Memory) -> dict | None:

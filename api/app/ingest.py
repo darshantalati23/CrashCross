@@ -327,11 +327,34 @@ def _tidy(p: Parsed) -> Parsed:
     return p
 
 
+DATE_FORMATS = {"dmy": "day-month-year", "mdy": "month-day-year", "ymd": "year-month-day"}
+
+
+def parse_dates(s: pd.Series, order: str) -> pd.Series:
+    """Read separated dates in the order the user chose. Values that do not fit become missing."""
+    parts = s.astype("string").str.strip().str.extract(r"^(\d{1,4})[-/.](\d{1,2})[-/.](\d{1,4})(?:[ T]00:00(?::00)?)?$")
+    found = {letter: pd.to_numeric(parts[i], errors="coerce") for i, letter in enumerate(order)}
+    year = found["y"].where(found["y"] >= 100, found["y"] + np.where(found["y"] < 70, 2000, 1900))
+    return pd.to_datetime(pd.DataFrame({"year": year, "month": found["m"], "day": found["d"]}), errors="coerce")
+
+
+def with_dates(df: pd.DataFrame) -> pd.DataFrame:
+    """The table with user-confirmed date columns converted. The uploaded values are not changed."""
+    pending = {c: order for c, order in df.attrs.get("date_formats", {}).items()
+               if c in df.columns and not pd.api.types.is_datetime64_any_dtype(df[c])}
+    if not pending:
+        return df
+    view = df.copy(deep=False)
+    for column, order in pending.items():
+        view[column] = parse_dates(df[column], order)
+    return view
+
+
 def analysis_view(df: pd.DataFrame, *, include_structural: bool = False) -> pd.DataFrame:
     excluded = [] if include_structural else df.attrs.get("excluded_rows", [])
     masked = df.attrs.get("derived_missing_cells", [])
     if not excluded and not masked:
-        return df
+        return with_dates(df)
     view = df.drop(index=excluded, errors="ignore")
     if excluded and not include_structural and "analysis_types" in df.attrs:
         view = view.astype(df.attrs["analysis_types"])
@@ -339,7 +362,7 @@ def analysis_view(df: pd.DataFrame, *, include_structural: bool = False) -> pd.D
         if i in view.index:
             view.at[i, view.columns[col]] = pd.NA
     view.attrs["structure_applied"] = True
-    return view
+    return with_dates(view)
 
 
 def parse_upload(filename: str, raw: bytes, sheet: str | None = None) -> Parsed:

@@ -152,21 +152,38 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
   const [role, setRole] = useState('');
   const [roleError, setRoleError] = useState('');
   const [savingRole, setSavingRole] = useState(false);
-  const saveRole = async () => {
-    const overrides: Record<string, string> = Object.fromEntries(
-      s.overview.column_info.filter((c) => c.role_source === 'user').map((c) => [c.name, c.role ?? c.kind]),
-    );
-    if (role) overrides[roleColumn] = role;
-    else delete overrides[roleColumn];
+  // Roles chosen earlier are sent again with every change, so one edit never undoes another.
+  const chosenRoles = (): Record<string, string> => Object.fromEntries(
+    s.overview.column_info.filter((c) => c.role_source === 'user').map((c) => [c.name, c.role ?? c.kind]),
+  );
+  const apply = async (roles: Record<string, string>, dateFormats?: Record<string, string>) => {
     setSavingRole(true);
     setRoleError('');
     try {
-      onUpdate(await api.roles(s.session_id, overrides));
+      onUpdate(await api.roles(s.session_id, roles, dateFormats));
     } catch (error) {
       setRoleError((error as ApiError).message);
     } finally {
       setSavingRole(false);
     }
+  };
+  const saveRole = () => {
+    const roles = chosenRoles();
+    if (role) roles[roleColumn] = role;
+    else delete roles[roleColumn];
+    return apply(roles);
+  };
+  const dateColumns = [...new Set([
+    ...(((s.details.import_audit as { ambiguous_date_columns?: string[] } | undefined)?.ambiguous_date_columns) ?? []),
+    ...Object.keys(s.date_formats ?? {}),
+  ])];
+  const setDateFormat = (column: string, order: string) => {
+    const formats = { ...(s.date_formats ?? {}) };
+    if (order) formats[column] = order;
+    else delete formats[column];
+    const roles = chosenRoles();
+    if (!order && roles[column] === 'datetime') delete roles[column];
+    return apply(roles, formats);
   };
   const o = s.overview;
   const tiles: [string, string][] = [
@@ -193,12 +210,46 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
           <ul className="list-disc space-y-0.5 pl-5">{s.notes.map((n) => <li key={n}>{n}</li>)}</ul>
         </div>
       )}
+      {dateColumns.length > 0 && (
+        <div className="card space-y-2.5 p-4 text-sm">
+          <p className="font-semibold text-ink">Dates that could be read two ways</p>
+          <p className="text-ink-soft">These were kept as text. Choose the order to analyse them as dates; the uploaded values are not changed.</p>
+          <div className="flex flex-wrap gap-3">
+            {dateColumns.map((column) => (
+              <label key={column}>{column}
+                <select className="input mt-1 block" value={s.date_formats?.[column] ?? ''} disabled={savingRole}
+                  onChange={(e) => setDateFormat(column, e.target.value)}>
+                  <option value="">Keep as text</option>
+                  <option value="dmy">Day-Month-Year</option>
+                  <option value="mdy">Month-Day-Year</option>
+                  <option value="ymd">Year-Month-Day</option>
+                </select>
+              </label>
+            ))}
+          </div>
+          {roleError && <ErrorNote>{roleError}</ErrorNote>}
+        </div>
+      )}
       <DataTable
         rows={o.column_info as unknown as Row[]}
         maxHeight={520}
         columns={[
           { key: 'name', label: 'Column', format: (v) => <span className="font-semibold text-ink">{String(v)}</span> },
-          { key: 'role', label: 'Role', format: (v) => <Badge tone="accent">{String(v ?? '–')}</Badge> },
+          {
+            key: 'role',
+            label: 'Role and why',
+            format: (v: Cell, r: Row) => {
+              const c = r as unknown as SessionPayload['overview']['column_info'][number];
+              return (
+                <span className="block min-w-40">
+                  <Badge tone="accent">{String(v ?? '–')}</Badge>
+                  <span className="mt-0.5 block text-xs text-ink-faint">
+                    {c.role_reason}{c.derived_from && ` · ${c.derived_from.operation} of ${c.derived_from.parts.join(', ')}`}
+                  </span>
+                </span>
+              );
+            },
+          },
           { key: 'dtype', label: 'Storage', format: (v) => <code className="font-mono text-xs text-ink-soft">{String(v)}</code> },
           { key: 'missing_percent', label: 'Missing %', align: 'right', format: (v) => Number(v).toFixed(1) },
           { key: 'unique', label: 'Distinct', align: 'right', format: (v) => fmt(v) },

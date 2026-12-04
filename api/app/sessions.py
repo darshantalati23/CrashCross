@@ -66,6 +66,16 @@ class Session:
             self.result_sizes.pop(0)
         return result
 
+    def replace_result(self, rid: str, changes: dict) -> dict:
+        """Store a recomputed version of a saved result under the same id."""
+        i = next(i for i, result in enumerate(self.results) if result["id"] == rid)
+        updated = clean({**self.results[i], **changes, "id": rid, "schema_version": self.schema_version})
+        size = len(json.dumps(updated, ensure_ascii=False).encode())
+        if size > MAX_SAVED_RESULT_BYTES or sum(self.result_sizes) - self.result_sizes[i] + size > SESSION_RESULT_BYTES:
+            raise MemoryError("The recomputed result is too large to keep.")
+        self.results[i], self.result_sizes[i] = updated, size
+        return updated
+
     def delete_result(self, rid: str) -> None:
         for i, result in enumerate(self.results):
             if result["id"] == rid:

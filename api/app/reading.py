@@ -156,7 +156,7 @@ class Reading:
     def consume(self, i: int, j: int) -> None:
         self.used[i:j] = [True] * (j - i)
 
-    def consume_numbers(self, *texts: str) -> None:
+    def consume_words(self, *texts: str) -> None:
         for i, word in enumerate(self.words):
             if not self.used[i] and word.key in texts:
                 self.used[i] = True

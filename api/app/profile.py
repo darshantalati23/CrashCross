@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import combinations
 
 import numpy as np
 import pandas as pd
@@ -20,20 +21,24 @@ _ID_NAME = re.compile(
 )
 _CODE_NAME = re.compile(r"(^|[_\s-])(code|cd|type|class|category|status|group)$", re.I)
 _ENTITY_NAME = re.compile(r"(^|[_\s-])(name|student|customer|product|organisation|organization|company|city|place|region)$", re.I)
+# Totals of these are usually meaningful; other measurements default to the mean.
+ADDITIVE_NAMES = re.compile(r"revenue|sales|amount|units|quantity|count|cost|price total|spend|profit|volume|footfall", re.I)
+_ROW_NAME = re.compile(r"(^|[_\s-])(sr|s[.]?no|serial|index|idx|row|no|number|seq|sequence|entry)$|^unnamed", re.I)
+_MEASURE_NAME = re.compile(r"score|mark|grade|total|amount|price|cost|revenue|sales|unit|quantity|count|age|height|weight|salary|income|"
+                           r"rating|point|percent|pct|rate|value|temp|humidity|distance|duration|hour|attendance|quiz|exam|test|gpa", re.I)
 
 
-def column_kind(s: pd.Series, n_rows: int) -> str:
-    """Analytical role guess: numeric, categorical, datetime, boolean, text or identifier.
+def classify(s: pd.Series, n_rows: int, *, first: bool = False) -> tuple[str, str]:
+    """The analytical role of a column and the reason for it. The storage type is reported separately.
 
-    Identifiers: name looks like an id/key/zip/phone and >= 90% of values are distinct, or (any name)
-    every value is distinct in >= 20 rows and the values are text or consecutive-looking integers.
-    Ordinary numeric measurements (floats, or integers with repeats) stay numeric. Integer columns
-    named like a code/type/group with at most 20 levels are treated as categorical labels.
+    Distinct integers are only read as record numbers when something besides their values says so:
+    an identifier-like name, or an ordered run in the first or a row-number column. Unique test
+    scores or prices therefore stay measurements.
     """
     if pd.api.types.is_bool_dtype(s) or str(s.dtype) == "boolean":
-        return "boolean"
+        return "boolean", "true/false values"
     if pd.api.types.is_datetime64_any_dtype(s):
-        return "datetime"
+        return "datetime", "dates or times"
     nn = s.dropna()
     n = len(nn)
     nunique = int(nn.nunique())
@@ -41,25 +46,58 @@ def column_kind(s: pd.Series, n_rows: int) -> str:
     is_int = pd.api.types.is_integer_dtype(nn) or (pd.api.types.is_float_dtype(nn) and n and bool((nn == nn.round()).all()))
     if pd.api.types.is_numeric_dtype(s):
         if _ID_NAME.search(name):
-            return "identifier"
-        if n >= 20 and pd.api.types.is_integer_dtype(nn) and nunique == n and (nn.max() - nn.min() + 1) <= 2 * n:
-            return "identifier"  # e.g. 1001..1250 row numbers
+            return "identifier", "the name marks an identifier"
+        if (n >= 20 and pd.api.types.is_integer_dtype(nn) and nunique == n and (first or _ROW_NAME.search(name))
+                and not _MEASURE_NAME.search(name) and nn.is_monotonic_increasing and nn.max() - nn.min() + 1 <= 2 * n):
+            return "identifier", "unique, increasing row numbers"
         if is_int and _CODE_NAME.search(name) and nunique <= 20:
-            return "categorical"
-        return "numeric"
+            return "categorical", "a few integer codes"
+        return "numeric", "numeric measurements"
     if _ID_NAME.search(name):
-        return "identifier"
+        return "identifier", "the name marks an identifier"
     if _ENTITY_NAME.search(name):
-        return "categorical"
+        return "categorical", "labels naming people, places or items"
     if n >= 20 and nunique == n:
-        avg_len = nn.astype(str).str.len().mean()
-        digit_code = nn.astype(str).str.fullmatch(r"[A-Za-z]*[-_]?\d+(?:[-_]\d+)*").all()
-        return "identifier" if digit_code else "text" if avg_len > 30 else "categorical"
-    if n:
-        avg_len = nn.astype(str).str.len().mean()
-        if nunique > 0.5 * n and avg_len > 30:
-            return "text"
-    return "categorical"
+        text = nn.astype(str)
+        if text.str.fullmatch(r"[A-Za-z]*[-_]?\d+(?:[-_]\d+)*").all():
+            return "identifier", "every value is a distinct code"
+        return ("text", "long free text") if text.str.len().mean() > 30 else ("categorical", "distinct short labels")
+    if n and nunique > 0.5 * n and nn.astype(str).str.len().mean() > 30:
+        return "text", "long free text"
+    return "categorical", "repeated labels"
+
+
+def column_kind(s: pd.Series, n_rows: int, *, first: bool = False) -> str:
+    return classify(s, n_rows, first=first)[0]
+
+
+def derived_columns(df: pd.DataFrame, numeric: list[str]) -> dict[str, dict]:
+    """Columns that are exactly the sum of others, or the product of two. Such pairs correlate by
+    construction, so analyses should not report them as discoveries."""
+    names = numeric[:20]
+    if len(names) < 3:
+        return {}
+    data = df[names].apply(pd.to_numeric, errors="coerce").dropna().head(2000)
+    if len(data) < 10:
+        return {}
+    x = data.to_numpy(dtype=float)
+    found: dict[str, dict] = {}
+    for i, name in enumerate(names):
+        target, others = x[:, i], [j for j in range(len(names)) if j != i]
+        if np.ptp(target) == 0:
+            continue
+        tolerance = 1e-6 * max(1.0, float(np.abs(target).max()))
+        weights = np.linalg.lstsq(x[:, others], target, rcond=None)[0]
+        parts = [j for j, w in zip(others, weights) if abs(w - 1) < 1e-6]
+        if (len(parts) >= 2 and all(abs(w) < 1e-6 or abs(w - 1) < 1e-6 for w in weights)
+                and np.allclose(x[:, parts].sum(axis=1), target, rtol=0, atol=tolerance)):
+            found[name] = {"operation": "sum", "parts": [names[j] for j in parts]}
+        elif len(names) <= 15:
+            pair = next(((a, b) for a, b in combinations(others, 2)
+                         if np.allclose(x[:, a] * x[:, b], target, rtol=0, atol=tolerance)), None)
+            if pair:
+                found[name] = {"operation": "product", "parts": [names[j] for j in pair]}
+    return found
 
 
 def numeric_summary(s: pd.Series) -> dict:
@@ -80,13 +118,18 @@ def build_overview(df: pd.DataFrame) -> dict:
     columns = []
     warnings: list[dict] = []
     dup_rows = int(df.duplicated().sum())
-    for c in df.columns:
+    for position, c in enumerate(df.columns):
         s = df[c]
-        kind = df.attrs.get("roles", {}).get(c) or column_kind(s, n)
+        guess, reason = classify(s, n, first=position == 0)
+        kind = df.attrs.get("roles", {}).get(c) or guess
+        if c in df.attrs.get("role_overrides", {}):
+            reason = "set by you"
+        elif kind != guess:
+            reason = "detected from the whole file"
         missing = int(s.isna().sum())
         nunique = int(s.nunique(dropna=True))
         info = {
-            "name": c, "dtype": str(s.dtype), "kind": kind, "missing": missing,
+            "name": c, "dtype": str(s.dtype), "kind": kind, "role_reason": reason, "missing": missing,
             "role_source": "user" if c in df.attrs.get("role_overrides", {}) else "inferred",
             "role": df.attrs.get("role_overrides", {}).get(c) or (
                 "entity" if kind in ("categorical", "text") and _ENTITY_NAME.search(c) else kind),
@@ -126,6 +169,10 @@ def build_overview(df: pd.DataFrame) -> dict:
                     warnings.append({"column": c, "kind": "mixed_types", "severity": "warning",
                                      "message": f"{100 * share:.0f}% of values look numeric and the rest do not — mixed types."})
         columns.append(clean(info))
+    for name, rule in derived_columns(df, [c["name"] for c in columns if c["kind"] == "numeric"]).items():
+        next(c for c in columns if c["name"] == name)["derived_from"] = rule
+        warnings.append({"column": name, "kind": "derived", "severity": "info",
+                         "message": f"Equals the {rule['operation']} of {', '.join(rule['parts'])} in the checked rows, so it moves with them by construction."})
     if dup_rows:
         warnings.insert(0, {"column": None, "kind": "duplicates", "severity": "warning",
                             "message": f"{dup_rows:,} rows are exact duplicates of an earlier row."})
@@ -178,5 +225,3 @@ def strongest_pairs(corr: dict, k: int = 10) -> list[dict]:
     out.sort(key=lambda d: -abs(d["r"]))
     return out[:k]
 
-
-__all__ = ["build_overview", "correlation", "preview", "column_kind", "strongest_pairs", "np"]

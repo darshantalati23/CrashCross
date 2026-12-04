@@ -11,6 +11,7 @@ from typing import Any, Callable
 import pandas as pd
 
 from .charts import ChartError, build_chart
+from .eda import op_associations, op_insights
 from .entities import normalized as _text
 from .filters import NeedsChoice, OpError, _col, filter_rows, resolve_filters, search_entity
 from .ingest import analysis_view
@@ -357,6 +358,8 @@ OPERATIONS: dict[str, tuple[Callable[[pd.DataFrame, dict, dict], dict], str]] = 
     "correlation": (op_correlation, "Strongest pairwise correlations among numeric columns. params: {columns?, method: pearson|spearman}"),
     "missingness": (op_missingness, "Columns with the most missing values. params: {top_n?}"),
     "crosstab": (op_crosstab, "Count table of two categorical columns (≤ 20 categories each). params: {row, col}"),
+    "insights": (op_insights, "Automatic exploratory analysis: ranked findings on quality, distributions, relationships, groups and trends. params: {depth?: quick|detailed, objective?: text}"),
+    "associations": (op_associations, "Which other columns are associated with one target column, each with a measure suited to its type. params: {target, top_n?}"),
     "chart": (op_chart, "Draw a chart. params: {chart_type: histogram|bar|line|scatter|box|heatmap, x?, y?, color?, agg?, bins?, top_n?, interval?, columns?, method?}"),
 }
 
@@ -368,7 +371,7 @@ _PARAMS = {
     "aggregate": {"target", "agg", "metrics", "quantile"}, "rank": {"column", "columns", "order", "top_n"},
     "outliers": {"column", "top_n"},
     "correlation": {"columns", "method"},
-    "missingness": {"top_n"}, "crosstab": {"row", "col"},
+    "missingness": {"top_n"}, "crosstab": {"row", "col"}, "insights": {"depth", "objective"}, "associations": {"target", "top_n"},
     "chart": {"chart_type", "x", "y", "color", "agg", "bins", "top_n", "interval", "columns", "method"},
 }
 
@@ -395,7 +398,9 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
             params = {**params, key: resolved}
             corrections += notes
     selected = filter_rows(source, params.get("filters", []), params.get("filter_mode", "all"))
-    ov = build_overview(selected) if (len(selected) != total_rows or params.get("filters")) and name in ("overview", "missingness") else overview
+    # Operations that report column profiles need them recomputed for the rows actually analysed.
+    profiled = name in ("overview", "missingness", "insights", "associations")
+    ov = build_overview(selected) if profiled and (len(selected) != total_rows or params.get("filters")) else overview
     out = (op_compare_entity(selected, ov, params, target_df=source) if name == "compare_entity"
            else OPERATIONS[name][0](selected, ov, params))
     returned = len(out.get("table", {}).get("rows", []))

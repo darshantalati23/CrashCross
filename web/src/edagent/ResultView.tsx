@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { Plot } from '../components/Plot';
-import { DataTable, Disclosure } from '../components/ui';
-import type { ResultBody } from './api';
+import { DataTable, Disclosure, ErrorNote } from '../components/ui';
+import { api, ApiError, ResultBody, SessionPayload, SessionResult } from './api';
 import type { Cell, Row } from '../lib/data';
 
 export const formatResultValue = (v: unknown, identifier = false) => {
@@ -10,6 +11,39 @@ export const formatResultValue = (v: unknown, identifier = false) => {
   if (typeof v === 'boolean') return v ? 'true' : 'false';
   return String(v);
 };
+
+/** Shown on a saved result computed before the column roles or date formats last changed. */
+export function Outdated({ session, record, onResultsChange }: {
+  session: SessionPayload; record: { id?: string; schema_version?: number }; onResultsChange: (r: SessionResult[]) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const id = record.id;
+  if (!id || (record.schema_version ?? 1) === (session.schema_version ?? 1)) return null;
+  const recompute = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const updated = await api.recompute(session.session_id, id);
+      onResultsChange(session.results.map((r) => (r.id === id ? updated : r)));
+    } catch (e) {
+      setError((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mb-3 rounded-xl border border-signal/35 bg-signal-soft/75 px-4 py-2.5 text-sm text-ink">
+      <p className="flex flex-wrap items-center justify-between gap-2">
+        <span>Computed before the column settings changed.</span>
+        <button type="button" className="btn-secondary py-1 text-xs" disabled={busy} onClick={recompute}>
+          {busy ? 'Recomputing…' : 'Recompute'}
+        </button>
+      </p>
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </div>
+  );
+}
 
 export function ResultView({ result, compact = false }: { result: ResultBody; compact?: boolean }) {
   const rows = (result.table?.rows ?? []) as Row[];

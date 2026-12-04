@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BarChart3, LineChart, ScatterChart, Grid3x3, BoxSelect, Columns3, Trash2 } from 'lucide-react';
 import { api, ApiError, ChartResult, ColumnInfo, SessionPayload } from './api';
-import { ResultView } from './ResultView';
+import { Outdated, ResultView } from './ResultView';
 import { ErrorNote, Spinner } from '../components/ui';
 
 type ChartType = 'bar' | 'histogram' | 'line' | 'scatter' | 'box' | 'heatmap';
@@ -296,6 +296,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
                 </button>
               </div>
               <div className="p-4 sm:p-6">
+                <Outdated session={session} record={c} onResultsChange={onResultsChange} />
                 <ResultView result={c} compact />
               </div>
             </article>

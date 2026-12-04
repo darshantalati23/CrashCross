@@ -21,8 +21,11 @@ import pandas as pd
 from . import chat as chat_mod
 from .charts import ChartError, build_chart
 from .config import settings
-from .ingest import SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_upload
+from .eda import suggestions
+from .ingest import DATE_FORMATS, SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_dates, parse_upload, with_dates
+from .intent import plan as make_plan, steps_of
 from .memory import Memory
+from .narrate import explain
 from .profile import build_overview, column_kind, preview
 from .operations import OpError, search_entity
 from .report import bundle_zip, html_report, results_json
@@ -96,7 +99,8 @@ async def _while_connected(request: Request, work):
 def _session_payload(s) -> dict:
     return clean({"session_id": s.id, "filename": s.filename, "format": s.file_format, "details": s.details, "notes": s.notes,
                   "overview": s.overview, "expires_at": s.expires_at, "ttl_minutes": settings.session_ttl_minutes,
-                  "schema_version": s.schema_version, "results": s.results})
+                  "schema_version": s.schema_version, "date_formats": s.df.attrs.get("date_formats", {}),
+                  "suggestions": suggestions(s.overview), "results": s.results})
 
 
 def _save(s, result: dict) -> dict:
@@ -146,30 +150,70 @@ def get_session(sid: str):
 
 class RolesIn(BaseModel):
     roles: dict[str, Literal["numeric", "categorical", "datetime", "boolean", "text", "identifier", "entity"]] = Field(max_length=300)
+    date_formats: dict[str, Literal["dmy", "mdy", "ymd"]] | None = Field(default=None, max_length=50)  # None keeps them
 
 
 @app.post("/api/sessions/{sid}/roles")
 async def set_roles(sid: str, body: RolesIn):
     s = _session(sid)
     async with s.chat_lock:
-        if set(body.roles) - set(s.df.columns):
+        if (set(body.roles) | set(body.date_formats or {})) - set(s.df.columns):
             _err(422, "invalid_role", "Choose a role for a column in this dataset.")
         before = {c["name"]: (c["kind"], c.get("role")) for c in s.overview["column_info"]}
+        formats = body.date_formats if body.date_formats is not None else s.df.attrs.get("date_formats", {})
+        for column, order in formats.items():
+            values = s.df[column].drop(index=s.df.attrs.get("excluded_rows", []), errors="ignore")
+            unread = int((parse_dates(values, order).isna() & values.notna()).sum())
+            if unread:
+                _err(422, "invalid_date_format", f"{unread:,} value(s) in {column} are not valid {DATE_FORMATS[order]} dates.")
+        attrs = dict(s.df.attrs)
+        s.df.attrs["date_formats"] = formats
         source = analysis_view(s.df)
         for c, role in body.roles.items():
             series = source[c]
             valid = {"numeric": pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series),
                      "datetime": pd.api.types.is_datetime64_any_dtype(series), "boolean": pd.api.types.is_bool_dtype(series)}
             if role in valid and not valid[role]:
+                s.df.attrs = attrs
                 _err(422, "invalid_role", "The chosen role is incompatible with the column's storage type.")
-        roles = {c: column_kind(source[c], len(source)) for c in source}
+        roles = {c: column_kind(source[c], len(source), first=i == 0) for i, c in enumerate(source)}
         roles.update({col: "categorical" if role == "entity" else role for col, role in body.roles.items()})
         s.df.attrs.update(roles=roles, role_overrides=body.roles)
-        s.overview = await calculate(build_overview, s.df)
+        s.overview = await calculate(build_overview, with_dates(s.df))
         s.schema_version += 1
         # Only context that relied on a changed column is stale.
-        s.memory.forget_columns({c["name"] for c in s.overview["column_info"] if before.get(c["name"]) != (c["kind"], c.get("role"))})
+        s.memory.forget_columns({c["name"] for c in s.overview["column_info"] if before.get(c["name"]) != (c["kind"], c.get("role"))}
+                                | set(body.date_formats or {}))
     return _session_payload(s)
+
+
+@app.post("/api/sessions/{sid}/results/{rid}/recompute")
+async def recompute(sid: str, rid: str):
+    """Run a saved result again under the current column roles and date formats."""
+    s = _session(sid)
+    async with s.chat_lock:
+        record = next((r for r in s.results if r["id"] == rid), None)
+        if not record:
+            _err(404, "result_not_found", "That result is no longer saved in this session.")
+        if record.get("kind") == "chat":
+            steps = [dict(item) for item in steps_of(record.get("template") or record["plan"])]
+            results, executed, _, needs = await chat_mod.run_steps(steps, s.df, s.overview)
+            if needs or not results:
+                _err(422, "cannot_recompute", (needs or {}).get("message", "This result can no longer be computed."))
+            for result in results:
+                result["column_roles"] = {c["name"]: c["role"] for c in s.overview["column_info"]}
+            changes = {"plan": make_plan(*executed), "result": results[0], "more_results": results[1:],
+                       "explanation": explain(results), "interpretation": None}
+        else:
+            view = await calculate(analysis_view, s.df, include_structural=record.get("spec", {}).get("include_structural", False))
+            try:
+                changes = await calculate(build_chart, view, record["spec"])
+            except ChartError as e:
+                _err(422, "cannot_recompute", str(e))
+        try:
+            return s.replace_result(rid, changes)
+        except MemoryError as exc:
+            _err(413, "result_too_large", str(exc))
 
 
 @app.delete("/api/sessions/{sid}")

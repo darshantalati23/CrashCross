@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Send, KeyRound, Bot } from 'lucide-react';
 import { api, ApiError, ChatRecord, Health, ModelCheck, ProviderStatus, SessionPayload } from './api';
-import { ResultView } from './ResultView';
+import { Outdated, ResultView } from './ResultView';
 import { Badge, Callout, Disclosure, ErrorNote } from '../components/ui';
 
 // Text models with a published free tier; project access and quotas still apply.
@@ -96,19 +96,6 @@ export function Chat({ session, health, onResultsChange }: {
   };
   const presets = provider === 'gemini' ? GEMINI_PRESETS : [];
 
-  const ov = session.overview;
-  const suggestions = useMemo(() => {
-    const num = ov.kinds.numeric ?? [];
-    const cat = (ov.column_info.filter((c) => c.kind === 'categorical' && c.unique <= 30)).map((c) => c.name);
-    const date = ov.kinds.datetime?.[0];
-    const s = ['Dataset overview', 'Which columns have the most missing values?'];
-    if (num[0]) s.push(`Show a histogram of ${num[0]}`);
-    if (num[0] && cat[0]) s.push(`Average ${num[0]} by ${cat[0]}`);
-    if (num.length >= 2 && num.length <= 40 && ov.rows * num.length ** 2 <= 100_000_000) s.push('Which numeric columns are most strongly correlated?');
-    if (date && num[0]) s.push(`Show monthly trend of ${num[0]} by ${date}`);
-    if (cat[0]) s.push(`Show a bar chart of ${cat[0]}`);
-    return s.slice(0, 6);
-  }, [ov]);
 
   const thread = useMemo(() => {
     const all = [...saved.map((r) => ({ ...r, t: r.created })), ...transient.map((r, i) => ({ ...r, t: (r as { _t?: string })._t ?? String(i) }))];
@@ -241,6 +228,7 @@ export function Chat({ session, health, onResultsChange }: {
               </p>
               {m.type === 'answer' ? (
                 <>
+                  <Outdated session={session} record={m} onResultsChange={onResultsChange} />
                   {m.explanation && <Explanation text={m.explanation} />}
                   {m.interpretation && (
                     <div className="mt-3 rounded-xl border border-paper-line bg-paper px-4 py-3">
@@ -283,7 +271,7 @@ export function Chat({ session, health, onResultsChange }: {
 
       {error && <ErrorNote>{error}</ErrorNote>}
       <div className="flex flex-wrap gap-2">
-        {suggestions.map((s) => <button key={s} type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => ask(s, { local: true })}>{s}</button>)}
+        {(session.suggestions ?? []).map((s) => <button key={s} type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => ask(s, { local: true })}>{s}</button>)}
         {saved.length > 0 && <button type="button" className="btn-secondary text-xs" disabled={busy || reset}
           onClick={() => { setReset(true); setQ(''); setTransient([]); }}>{reset ? 'Next question starts a new analysis' : 'Start a new analysis'}</button>}
       </div>
