@@ -99,6 +99,12 @@ class _Request:
         raise _Ask(f"I could not tell which column “{_unquote(phrase)}” means. Columns include: {', '.join(map(str, self.columns[:12]))}.",
                    unread=len(phrase.split()) > 4)  # a long phrase is a sentence this reader does not follow
 
+    def unused(self, name: str) -> str:
+        """A name for a new or renamed column, refused at once when a column already has it."""
+        if any(str(c).casefold() == name.casefold() for c in self.columns):
+            raise _Ask(f"A column called “{name}” already exists. Choose another name.")
+        return name
+
     def column_list(self, phrase: str) -> list[str]:
         if exact := [c for c in self.columns if str(c).casefold() == _unquote(phrase).casefold()]:
             return exact
@@ -131,14 +137,22 @@ class _Request:
                                 (r"mode|most (?:frequent|common)(?: value| one)?", "mode")):
             if re.fullmatch(pattern, low):
                 return {"operation": "fill_missing", "params": {"column": column, "method": method}}
-        if ordered := re.fullmatch(r"(previous|last|next|following)(?: value)?(?: (?:by|in order of|ordered by|sorted by) (.+))?", low):
+        if ordered := re.fullmatch(r"(previous|last|next|following)(?: value| one)?(?: (?:by|in order of|ordered by|sorted by) (.+))?", low):
             if not ordered[2]:
                 raise _Ask(f"Which date or numeric column gives the row order for filling {column}?")
             return {"operation": "fill_missing", "params": {"column": column, "order_by": self.column(ordered[2]),
                                                             "method": "ffill" if ordered[1] in ("previous", "last") else "bfill"}}
-        value = re.sub(r"(?i)^(?:the )?(?:value |text |word |number )?", "", how)
+        # The text after "with" is written into every gap, so a condition or reference must never slip into it.
+        raw = m["how"].strip().rstrip(" .!?")
+        value = re.sub(r"(?i)^(?:the )?(?:value |text |word |number )?", "", raw)
+        quoted = re.fullmatch(r"[\"'“‘]([^\"'“”‘’]*)[\"'”’]", value)
+        if not quoted and (re.search(r"(?i)\b(?:where|if|when|unless|for|per|by|from|and|but|except|only|of|in|previous|next|other)\b", value)
+                           or any(re.search(rf"(?i)(?<!\w){re.escape(str(c))}(?!\w)", value) for c in self.columns)):
+            raise _Ask(f"Should every missing {column} be filled with the text “{value}”? If so, put the value in quotes. "
+                       "Conditions on which gaps to fill are not supported.")
+        value = quoted[1] if quoted else _unquote(value)
         return {"operation": "fill_missing", "params": {"column": column, "method": "constant",
-                                                        "value": "0" if value.casefold() == "zero" else _unquote(value)}}
+                                                        "value": "0" if value.casefold() == "zero" else value}}
 
     def drop_missing(self):
         verbs = r"(?i)(?:remove|delete|drop|exclude)(?: all| the| any)? (?:rows|records|entries)"
@@ -150,7 +164,9 @@ class _Request:
 
     def rename(self):
         m = re.fullmatch(r"(?i)rename(?: the)?(?: column)? (?P<old>.+?)(?: column)? (?:to|as) (?P<new>.+)", self.text)
-        return {"operation": "rename_column", "params": {"column": self.column(m["old"]), "to": _unquote(m["new"])}} if m else None
+        if not m:
+            return None
+        return {"operation": "rename_column", "params": {"column": self.column(m["old"]), "to": self.unused(_unquote(m["new"]))}}
 
     def case(self):
         words = r"(?P<case>lower|upper|title) ?case"
@@ -249,6 +265,9 @@ class _Request:
         if not m:
             return None
         condition = " ".join(filter(None, (m["what"], m["rest"].strip())))
+        # "All but the active rows" and "keep the others" turn a condition round; this reader does not.
+        if re.search(r"(?i)\bbut\b|\bdiffer\w*|\bkeep\b|\bretain\b|\s[/*+]\s", condition):
+            return None
         condition = re.sub(r"(?i)^(?:with|where|that have|which have|whose|having|in which|that are|which are|for which|for)\s+", "", condition)
         # "negative revenue" and "revenue is negative" are bounds the planner already reads.
         names = "|".join(re.escape(str(c).casefold()) for c in sorted(self.columns, key=lambda c: -len(str(c))))
@@ -259,6 +278,13 @@ class _Request:
         reading.consume_words("where", "with", "whose", "which", "that", "have", "has", "is", "are", "and", "or", "value", "values")
         where = restrict(reading)
         if where.problem or where.empty or where.assumed or not where.conditions or reading.leftover():
+            return None
+        # Every column named must end up in a condition, and no word that asks for a calculation may be left over:
+        # removing rows on half of what was said is worse than not understanding it.
+        used = {c.column for c in where.conditions}
+        spare = {w.key for i, w in enumerate(reading.words) if not reading.used[i]}
+        if set(reading.column_list()) - used or spare & {"total", "sum", "average", "mean", "median", "percent", "percentage",
+                                                        "per", "by", "combined", "ratio", "difference"}:
             return None
         self.notes += reading.notes
         action = "keep" if m["verb"].lower().startswith("keep") else "remove"
@@ -279,6 +305,8 @@ class _Request:
                                                              "decimals": int(m["places"])}}
         else:
             return None
+        if name:
+            self.unused(name)
         operation, params = self.expression(re.sub(r"(?i)^(?:the )", "", _unquote(expression)))
         if not name:
             sign = {"sum": " + ", "product": " × ", "difference": " − ", "ratio": " ÷ ", "percent": " % of ", "mean": " & "}
@@ -401,12 +429,19 @@ Operations:
 Decline anything else, including changes that need information the request does not give (limits, rates, conversions)."""
 
 # A step is only believed when the request speaks of that kind of change.
-_CUES = {"drop_duplicates": r"duplicat|dedup|repeated|copies", "drop_missing": r"missing|blank|null|empty|incomplete|without",
-         "fill_missing": r"missing|blank|null|empty|fill|impute|gaps?", "standardise_text": r"space|trim|case|capital|upper|lower|tidy|clean|standard",
-         "replace_values": r"replace|change|merge|rename|map|correct|fix|standard|call", "convert_type": r"convert|type|date|number|numeric|text|boolean|parse|read",
-         "rename_column": r"rename|call|name", "select_columns": r"column|remove|drop|delete|keep|reorder|only",
-         "filter_rows": r"row|record|remove|delete|drop|keep|exclude|filter|discard", "derive_column": r"create|add|new|compute|calculate|column|make|derive",
-         "handle_outliers": r"outlier|unusual|extreme|cap|clip|limit"}
+_CUES = {
+    "drop_duplicates": r"duplicat|dedup|repeated|copies|twice|more than once",
+    "drop_missing": r"missing|blank|null|empty|incomplete|without|lack",
+    "fill_missing": r"missing|blank|null|empty|fill|impute|gaps?|holes?|patch",
+    "standardise_text": r"space|blank|trim|case|capital|upper|lower|tidy|clean|standard",
+    "replace_values": r"replace|change|merge|rename|map|correct|fix|standard|call|write",
+    "convert_type": r"convert|type|date|number|numeric|text|boolean|parse|read|treat",
+    "rename_column": r"rename|call|name|heading|title|label|read",
+    "select_columns": r"column|field|remove|drop|delete|keep|reorder|only|take out|get rid|no longer need",
+    "filter_rows": r"row|record|remove|delete|drop|keep|exclude|filter|discard|throw|get rid|only",
+    "derive_column": r"create|add|new|compute|calculate|column|make|derive",
+    "handle_outliers": r"outlier|unusual|extreme|cap|clip|limit",
+}
 _METHODS = ((r"\bmedian\b", "median"), (r"\b(?:mean|average)\b", "mean"), (r"\bmode\b|most (?:frequent|common)", "mode"))
 
 
@@ -423,6 +458,31 @@ def _literals(step: dict) -> list:
     if step["operation"] == "rename_column":
         found.append(p.get("to"))
     return [v for v in found if v is not None and not isinstance(v, bool)]
+
+
+_REMOVING = r"\b(?:remove|delete|drop|discard|throw|exclude|rid|take out|lose|no longer need)\b"
+
+
+def _keeps(low: str) -> bool:
+    """Whether the request says what to keep rather than what to take away. "Only" alone does not decide it:
+    "remove only the odd rows" removes."""
+    if re.search(r"\b(?:everything else|all else|all others|the rest)\b", low):
+        return True
+    return not re.search(_REMOVING, low) and bool(re.search(r"\b(?:keep|retain|only)\b", low))
+
+
+def _named(operation: str, p: dict) -> list:
+    """Existing columns a step would change, each of which the request must speak of. Conditions on rows are
+    compared with the request row by row instead."""
+    if operation == "filter_rows":
+        return []
+    found = [p.get("column"), p.get("order_by")]
+    columns = p.get("columns")
+    return [c for c in [*found, *(columns if isinstance(columns, list) else [])] if isinstance(c, str)]
+
+
+def _speaks_of(low: str, words: set[str], column: str) -> bool:
+    return column.casefold() in low or any(len(t) > 1 and (t in words or t + "s" in words) for t in tokens(column))
 
 
 def check_proposal(question: str, steps: list[dict], df: pd.DataFrame, overview: dict) -> str | None:
@@ -449,9 +509,12 @@ def check_proposal(question: str, steps: list[dict], df: pd.DataFrame, overview:
                 return f"fills with something other than the {asked[0]} asked for"
         if name == "drop_duplicates" and p.get("keep") == "last" and "last" not in low:
             return "keeps the last occurrence without being asked"
+        if missing := [c for c in _named(name, p) if not _speaks_of(low, words, c)]:
+            return f"changes {', '.join(map(str, missing))}, which the request does not name"
+        if name == "select_columns" and p.get("mode") != ("keep" if _keeps(low) else "remove"):
+            return "keeps the columns the request removes, or the reverse"
         if name == "filter_rows":
-            keeping = bool(re.search(r"\bkeep\b|\bretain\b|\bonly\b", low))
-            if p.get("action") != ("keep" if keeping else "remove"):
+            if p.get("action") != ("keep" if _keeps(low) else "remove"):
                 return "keeps the rows the request removes, or the reverse"
             reading = Reading(question, Schema(df, overview))
             where = restrict(reading)

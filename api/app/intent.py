@@ -94,7 +94,10 @@ def _unsupported(r: Reading, memory: Memory) -> dict | None:
     forecast = r.search(r"\b(?:predict|prediction|forecast|forecasting)\b|\bnext (?:year|month|week|semester|quarter|term)\b")
     # A column that happens to be called "Cause" has already been consumed, so it does not count.
     causal = any(not r.used[i] and w.key in ("cause", "causes", "caused", "causing") for i, w in enumerate(r.words))
-    why = causal or r.search(r"\bwhy\b|\bwhat caus\w+\b|\breason for\b")
+    # "Which reason for choosing the school …" asks about a column called reason; only an unread word asks why.
+    reason = any(not r.used[i] and w.key == "reason" and [x.key for x in r.words[i + 1:i + 2]] == ["for"]
+                 for i, w in enumerate(r.words))
+    why = causal or reason or r.search(r"\bwhy\b|\bwhat caus\w+\b")
     if not (forecast or why):
         return None
     limitation = ("EDAgent describes the data it holds; it does not forecast future values." if forecast
@@ -282,13 +285,15 @@ def _group_difference(r: Reading, memory: Memory) -> dict | None:
     if where.problem or "sum" in _aggregates(r):  # a difference between totals is a grouped total, not a rank test
         return None
     numeric = _measures(r, where)
-    groups = _groups(r, where, r.schema.categories) or _paired(r)[:1]
+    paired = _paired(r)
+    groups = _groups(r, where, r.schema.categories) or paired[:1]
     if not groups and len(r.values) == 1:
         groups = [r.values[0][1]]
     if len(numeric) != 1 or len(groups) != 1:
         return None
-    # One named value of the grouping column still means "compare it with the other groups".
-    return plan(step("group_compare", group_by=groups[0], target=numeric[0], **where.params(skip=set(groups))))
+    # One named value of the grouping column still means "compare it with the other groups"; two or more
+    # name the groups to compare.
+    return plan(step("group_compare", group_by=groups[0], target=numeric[0], **where.params(skip=set(groups) - set(paired))))
 
 
 def _relationship(r: Reading, memory: Memory) -> dict | None:
@@ -543,8 +548,8 @@ def _group(r: Reading, memory: Memory) -> dict | None:
         return None
     paired = _paired(r)
     split = split_columns(r, where)
-    labelled = _groups(r, where, _labels(schema))
-    groups = list(dict.fromkeys(split + labelled)) if split else labelled or paired[:1]
+    # An explicit "by X" says what to group by; another label mentioned elsewhere is then not a grouping.
+    groups = split or _groups(r, where, _labels(schema)) or paired[:1]
     numeric = [c for c in _measures(r, where) if c not in groups]
     cue = split or r.search(r"\b(?:by|per|each|across|between|which|rank|compare|top|bottom|for every)\b")
     if not (groups and numeric and (cue or top)):
@@ -1168,8 +1173,10 @@ def _compound(clauses: list[str], df, overview: dict, memory: Memory) -> dict | 
 
 
 def _closing_that(r: Reading) -> str | None:
-    """"How many is that?": a closing "that" with nothing in the message to refer to."""
-    return "that" if r.words and r.words[-1].key == "that" and not (r.entity or r.records or r.values) else None
+    """"How many is that?" or "split that one by season": a "that" with nothing in the message to refer to."""
+    keys = [w.key for w in r.words]
+    pointing = keys[-1:] == ["that"] or any(keys[i:i + 2] == ["that", "one"] for i in range(len(keys)))
+    return "that" if pointing and not (r.entity or r.records or r.values) else None
 
 
 def local_plan(question: str, df, overview: dict, memory: Memory, *, offer_values: bool = True) -> dict | None:

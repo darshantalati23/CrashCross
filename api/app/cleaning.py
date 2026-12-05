@@ -206,10 +206,13 @@ def _renames(effects: list[Effect]) -> dict[str, str]:
     return mapping
 
 
-def batch(effects: list[Effect], steps: list[dict]) -> dict:
-    """One entry of the history. The parameters kept are all that replaying the change needs."""
+def batch(effects: list[Effect], steps: list[dict], before: pd.DataFrame, after: pd.DataFrame) -> dict:
+    """One entry of the history. The parameters kept are all that replaying the change needs; the role
+    settings it removed (by converting or dropping their column) are kept so that Undo can bring them back."""
+    renamed, kept = _renames(effects), after.attrs.get("role_overrides", {})
+    lost = {c: r for c, r in before.attrs.get("role_overrides", {}).items() if renamed.get(c, c) not in kept}
     return {"id": secrets.token_hex(6), "at": datetime.now(timezone.utc).isoformat(), "steps": steps,
-            "titles": [e.title for e in effects], "renamed": _renames(effects),
+            "titles": [e.title for e in effects], "renamed": renamed, "lost_roles": lost,
             "rows_removed": sum(len(e.removed) for e in effects), "values_changed": sum(e.values_changed for e in effects),
             "touched": [c for e in effects if e.values_changed and not e.added for c in e.columns],
             "effects": [{"renamed": e.renamed, "touched": e.columns if e.values_changed and not e.added else []} for e in effects]}

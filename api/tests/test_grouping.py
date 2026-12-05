@@ -184,3 +184,55 @@ def test_numbers_and_signs_keep_labels_apart_in_variant_findings():
 def test_units_and_numbers_stay_protected_when_discovering(labels, typed):
     hits, found = match_entity(pd.Series(labels), typed, discovering=True)
     assert not hits.any() and found["candidates"] == []
+
+
+# ---- defects found by the independent holdout, kept as regressions ----------------------------------
+SCHOOL = pd.DataFrame({
+    "internet": ["yes", "no"] * 30, "Mjob": ["at_home", "teacher", "other"] * 20, "studytime": [1, 2, 3, 4] * 15,
+    "reason": ["course", "home", "other"] * 20, "G1": [8 + i % 7 for i in range(60)], "G3": [7 + i % 9 for i in range(60)],
+})
+WINES = pd.DataFrame({"Cultivar": ["a", "b", "c"] * 20, "Alcohol": [12 + i % 30 / 10 for i in range(60)],
+                      "Proline": [500 + i * 7 for i in range(60)], "OD280/OD315 of diluted wines": [1 + i % 20 / 10 for i in range(60)]})
+
+
+def test_a_phrase_that_cannot_be_placed_is_not_answered_with_a_guessed_condition():
+    result = local_plan("For students with internet at home, what's the mean G3 for each study time level?",
+                        SCHOOL, build_overview(SCHOOL), Memory())
+    assert result is None or result["type"] != "plan"
+
+
+def test_a_column_called_reason_is_not_a_request_for_causes():
+    result = local_plan("Which reason has the lowest mean G1?", SCHOOL, build_overview(SCHOOL), Memory())
+    assert result["type"] == "plan" and result["params"]["group_by"] == "reason" and result["params"]["order"] == "asc"
+    why = local_plan("why is G3 low", SCHOOL, build_overview(SCHOOL), Memory())
+    assert why["type"] != "plan"
+
+
+def test_a_row_noun_inside_a_long_column_name_does_not_select_that_column():
+    overview, memory = build_overview(WINES), Memory()
+    for question in ("average Proline for each Cultivar", "use the median instead"):
+        memory.record(question, steps_of(local_plan(question, WINES, overview, memory)), "")
+    result = local_plan("now only include wines with alcohol above 13", WINES, overview, memory)
+    assert result is None or result["params"].get("target") == "Proline"
+
+
+def test_a_difference_between_two_named_groups_compares_only_those():
+    result = local_plan("difference in Proline between Cultivar a and b", WINES, build_overview(WINES), Memory())
+    assert result["operation"] == "group_compare"
+    assert result["params"]["filters"] == [{"column": "Cultivar", "op": "in", "value": ["a", "b"]}]
+
+
+def test_that_one_after_an_unanswered_message_is_not_guessed():
+    overview, memory = build_overview(SCHOOL), Memory()
+    memory.unanswered = "total G1 in the odd year"
+    result = local_plan("split that one by studytime", SCHOOL, overview, memory)
+    assert result["type"] == "decline"
+
+
+def test_an_ai_plan_may_not_pick_one_of_several_like_named_columns(monkeypatch):
+    acids = pd.DataFrame({"fixed acidity": [7.0, 8.0, 9.0], "volatile acidity": [0.2, 0.4, 0.6], "grade": [1, 2, 3]})
+    path = f"/api/sessions/{upload('acids.csv', acids.to_csv(index=False).encode()).json()['session_id']}"
+    guess = json.dumps({"type": "plan", "operation": "aggregate", "params": {"metrics": [{"target": "fixed acidity", "agg": "mean"}]}})
+    _fake(monkeypatch, [guess, guess])
+    reply = post_chat(path, "kindly tabulate the average acidity", allow_ai=True)
+    assert reply["type"] == "decline" and "volatile acidity" in reply["message"]

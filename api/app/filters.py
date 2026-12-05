@@ -206,6 +206,8 @@ def _condition(s: pd.Series, column: str, op: Any, value: Any) -> pd.Series:
             target = [pd.Timestamp(v) for v in values if isinstance(v, str)]
             if len(target) != len(values) or any(pd.isna(v) for v in target):
                 raise ValueError
+            if zone := getattr(s.dtype, "tz", None):  # a date without a zone means the column's own
+                target = [v.tz_localize(zone) if v.tzinfo is None else v for v in target]
         except (ValueError, TypeError):
             raise OpError("Date filters need valid date strings.") from None
         source = s

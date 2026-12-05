@@ -18,6 +18,7 @@ import pandas as pd
 from .cleaning import preparation, public as public_cleaning
 from .scope import public as public_scope
 from .sessions import Session
+from .transforms import date_text
 from .svg import render
 from .util import clean
 
@@ -201,17 +202,14 @@ CSV_CHUNK = 5000
 def cleaned_csv(df: pd.DataFrame) -> Iterator[bytes]:
     """The working data as CSV, written a few thousand rows at a time. Text that a spreadsheet would
     read as a formula is prefixed with an apostrophe; numbers are written in full."""
-    forms = {}
-    for column in df.columns:
-        if pd.api.types.is_datetime64_any_dtype(df[column]):  # one format for the whole column
-            dates = df[column].dropna()
-            forms[column] = "%Y-%m-%d" if (dates == dates.dt.normalize()).all() else "%Y-%m-%dT%H:%M:%S"
+    # Dates are written once for the whole column, so that every chunk uses the same form.
+    dated = {c: date_text(df[c]) for c in df.columns if pd.api.types.is_datetime64_any_dtype(df[c])}
     text = [c for c in df.columns if df[c].dtype == object or isinstance(df[c].dtype, (pd.StringDtype, pd.CategoricalDtype))]
     header = [_spreadsheet_cell(c) for c in df.columns]
     for start in range(0, len(df) or 1, CSV_CHUNK):
         part = df.iloc[start:start + CSV_CHUNK].copy()
-        for column, form in forms.items():
-            part[column] = part[column].dt.strftime(form)
+        for column, written in dated.items():
+            part[column] = written.iloc[start:start + CSV_CHUNK]
         for column in text:
             part[column] = part[column].astype("object").map(_spreadsheet_cell, na_action="ignore")
         yield part.to_csv(index=False, header=header if start == 0 else False, lineterminator="\n").encode("utf-8")

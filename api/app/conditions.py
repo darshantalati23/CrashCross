@@ -145,7 +145,9 @@ def _negation(r: Reading, at: int) -> int | None:
     """Where the words that leave out the phrase starting at `at` begin, if there are any."""
     keys = [w.key for w in r.words]
     k = at - 1
-    while k >= 0 and keys[k] in _SKIPPED:
+    # "is not = Active" and "not equal to Active" negate across the words that state the comparison.
+    while k >= 0 and (keys[k] in _SKIPPED or keys[k] in ("=", "equal", "equals")
+                      or keys[k] == "to" and k and keys[k - 1] == "equal"):
         k -= 1
     if k < 0:
         return None
@@ -409,7 +411,9 @@ def _periods(r: Reading, found: Restriction, previous: list[dict]) -> None:
             found.problem = f"Which date column do you mean: {', '.join(r.schema.dates[:4])}?"
             return
         dates = r.schema.df[column].dropna()
-        bounds = [(op, bound) for op, bound in (("gte", low), ("lt", high)) if bound is not None]
+        zone = getattr(dates.dtype, "tz", None)  # a period is read in the column's own time zone
+        bounds = [(op, bound.tz_localize(zone) if zone and bound.tzinfo is None else bound)
+                  for op, bound in (("gte", low), ("lt", high)) if bound is not None]
         inside = pd.Series(True, index=dates.index)
         for op, bound in bounds:
             inside &= dates >= bound if op == "gte" else dates < bound

@@ -160,3 +160,16 @@ def test_instructions_inside_the_data_do_not_trigger_changes():
     path = f"/api/sessions/{sid}"
     reply = post_chat(path, "how many rows are there")
     assert reply["type"] == "answer" and client.get(path).json()["cleaning"] is None
+
+
+def test_a_change_phrased_beyond_the_local_gate_is_handed_to_the_cleaning_planner(monkeypatch):
+    path = open_session()
+    fake = _fake(monkeypatch, [json.dumps({"type": "clean"}), proposal("fill_missing", column="Quiz", method="median")])
+    reply = propose(path, "the Quiz column has some holes, please patch them up using the middle value", allow_ai=True)
+    assert reply["steps"][0]["operation"] == "fill_missing" and len(fake.messages.calls) == 2
+
+
+def test_altogether_means_a_total():
+    reply = post_chat(open_session(), "how much revenue did each Section bring in altogether?")
+    found = {row["group"]: row["value"] for row in reply["result"]["table"]["rows"]}
+    assert found == pytest.approx(DATA.groupby("Section")["revenue"].sum().to_dict())

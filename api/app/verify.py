@@ -21,7 +21,7 @@ from .intent_compare import comparison_requested
 from .intent_slots import NUMBER_WORDS, adding, merge, strings, top_count
 from .memory import Memory
 from .plans import plan as make_plan, step, steps_of
-from .reading import AGGREGATES, Reading, Schema
+from .reading import AGGREGATES, FILLER, KEYWORDS, Reading, Schema
 
 _SHAPES = ("group_by", "x", "color", "row", "col")  # parameters that split a result by a column
 _LOWS = ("lowest", "smallest", "fewest", "least", "worst", "bottom", "minimum")
@@ -198,6 +198,18 @@ def _excludes(f: dict, condition: Condition) -> bool:
     return f.get("column") == condition.column and f.get("op") == "ne" and str(f.get("value")).casefold() == condition.value.casefold()
 
 
+def _one_of_several(r: Reading, steps: list[dict]) -> str | None:
+    """"Average acidity" in a file with fixed and volatile acidity: a plan that picks one has guessed."""
+    used = set(strings([s["params"] for s in steps]))
+    for i, word in enumerate(r.words):
+        if r.used[i] or len(word.key) < 4 or word.key in FILLER | KEYWORDS:
+            continue
+        sharing = [c for c in r.schema.numeric if word.key in tokens(c)]
+        if len(sharing) > 1 and len(used & set(sharing)) == 1:
+            return f"“{word.text}” could mean {', '.join(sharing[:5])}. Name the column you mean."
+    return None
+
+
 def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Review:
     """Check one AI plan against the question that asked for it."""
     if not all(_well_formed(item["params"]) for item in steps_of(plan)):
@@ -218,6 +230,8 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
     steps = steps_of(plan)
     params = [s["params"] for s in steps]
     problems = result.problems
+    if unnamed := _one_of_several(r, steps):
+        return Review(plan, refusal=unnamed)
     if comparison_requested(question) and not any(s["operation"] == "compare_entity" for s in steps):
         problems.append("only looks the record up, without a reference distribution to compare it with")
     # An unsettled exclusion must be repeated as written, so that running the plan asks which label was meant;

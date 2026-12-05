@@ -476,7 +476,7 @@ async def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int =
     table, overview = scoped(s.df, s.overview, scope)
     # Turning pages repeats a search, so the positions of the last one are kept: under 1 MB, replaced by the
     # next search, and ignored once the column settings or global filters change.
-    key = (s.schema_version, search.column, search.value, search.match)
+    key = (s.schema_version, s.data_version, search.column, search.value, search.match)  # read before any waiting
     cached = s.last_search
     if cached is None or cached[0] is not scope or cached[1] != key:
         try:
@@ -614,8 +614,9 @@ async def _apply_batch(s, steps: list[dict], *, guard: bool = True) -> dict:
     history = list(s.cleaning.history) if s.cleaning else []
 
     def build():
-        table, effects = run_cleaning(cleaning.working(s), steps, guard=guard)
-        done = cleaning.batch(effects, steps)
+        view = cleaning.working(s)
+        table, effects = run_cleaning(view, steps, guard=guard)
+        done = cleaning.batch(effects, steps, view, table)
         return table, build_overview(table), [], [*history, done], [], done["renamed"]
 
     return await _change(s, build)
@@ -674,7 +675,7 @@ async def undo_cleaning(sid: str, body: HistoryIn):
             _err(422, "nothing_to_undo", "There is no change to undo.")
         last, remaining = state.history[-1], state.history[:-1]
         back = {new: old for old, new in last["renamed"].items()}
-        roles = {back.get(c, c): r for c, r in s.df.attrs.get("role_overrides", {}).items()}
+        roles = {**last["lost_roles"], **{back.get(c, c): r for c, r in s.df.attrs.get("role_overrides", {}).items()}}
         return await _change(s, lambda: (*cleaning.rebuild(state.source, remaining, roles), remaining, [*state.undone, last], back))
 
 
@@ -775,18 +776,17 @@ async def restore(sid: str, body: RestoreIn, request: Request):
     s = _session(sid)
     skipped, started = [], monotonic()
     async with s.chat_lock:
-        # Dates are read first, then the cleaning is repeated. Roles of columns the file already has are set
-        # before it and the rest after, on the columns it leaves.
-        first = {c: r for c, r in body.roles.items() if c in s.df.columns} if body.cleaning else body.roles
+        # With cleaning to repeat, dates are read first and the chosen roles are set afterwards, on the columns
+        # the changes leave: a role may only fit a column once it has been converted.
         try:
-            if first or body.date_formats:
-                await _apply_roles(s, first, body.date_formats)
+            if body.date_formats or body.roles and not body.cleaning:
+                await _apply_roles(s, {} if body.cleaning else body.roles, body.date_formats)
         except HTTPException as e:
             skipped.append(f"Column settings: {e.detail['message']}")
         if body.cleaning:
             skipped += await _replay_saved(s, body, started)
             try:
-                if body.roles.keys() - first.keys():
+                if body.roles:
                     await _apply_roles(s, body.roles, None)
             except HTTPException as e:
                 skipped.append(f"Column settings: {e.detail['message']}")
@@ -825,14 +825,19 @@ class ChatIn(BaseModel):
     reset: bool = False
 
 
-async def _cleaning_chat(s, question: str, allow_ai: bool, llm: tuple) -> dict | None:
+async def _cleaning_chat(s, question: str, allow_ai: bool, llm: tuple, *, handed_over: bool = False) -> dict | None:
     """A request to change the data, answered with a proposal that waits for Apply. None for any other message.
 
-    The whole working data is read, whatever the global filters show. The caller holds the session's lock.
+    `handed_over` is for wording only the analysis planner recognised as a change; it goes straight to AI
+    cleaning planning. The whole working data is read, whatever the global filters show. The caller holds
+    the session's lock.
     """
     view = await calculate(cleaning.working, s)
-    ambiguous = (s.details.get("import_audit") or {}).get("ambiguous_date_columns", [])
-    command = await calculate(cleaning_intent.read, question, view, s.overview, ambiguous=ambiguous)
+    if handed_over:
+        command = {"type": "unread"}
+    else:
+        ambiguous = (s.details.get("import_audit") or {}).get("ambiguous_date_columns", [])
+        command = await calculate(cleaning_intent.read, question, view, s.overview, ambiguous=ambiguous)
     if command is None:
         return None
     planned = {"provider": "local", "model": None}
@@ -903,17 +908,21 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
     key = (x_llm_api_key or "").strip() or None
     async with s.chat_lock:
         llm = (key, (x_llm_provider or "").strip() or None, (x_llm_model or "").strip() or None)
-        if body.clarification_id is None and body.choice is None:
+
+        async def proposal(**how) -> dict | None:
             try:
-                proposed = await _cleaning_chat(s, body.question.strip(), body.allow_ai, llm)
+                proposed = await _cleaning_chat(s, body.question.strip(), body.allow_ai, llm, **how)
             except chat_mod.ChatUnavailable as e:
                 _err(503, "ai_unavailable", str(e))
             except chat_mod.ChatProviderError as e:
                 _err(502, f"ai_{e.kind}", e.message + " Cleaning by hand under Quality & Clean needs no AI.")
-            if proposed:
-                if body.reset:
-                    s.memory = Memory()
-                return clean(proposed)
+            if proposed and body.reset:
+                s.memory = Memory()
+            return proposed and clean(proposed)
+
+        if body.clarification_id is None and body.choice is None:
+            if proposed := await proposal():
+                return proposed
         # Work on a copy: a failed or cancelled request must not change what the session remembers.
         memory = Memory() if body.reset else s.memory.copy()
         question, chosen = body.question.strip(), None
@@ -931,6 +940,8 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
             _err(503, "ai_unavailable", str(e))
         except chat_mod.ChatProviderError as e:
             _err(502, f"ai_{e.kind}", e.message + " Local analyses, charts and reports keep working without AI.")
+        if out["type"] == "clean":
+            return await proposal(handed_over=True)
         record = {"kind": "chat", **out}
         if out["type"] != "answer":
             s.memory = memory

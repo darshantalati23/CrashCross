@@ -11,6 +11,7 @@ never renumbered, so a record keeps its source row number through every change.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -112,9 +113,12 @@ def _shown(value) -> str:
 def _with(df: pd.DataFrame, columns: dict[str, pd.Series]) -> pd.DataFrame:
     """A copy with some columns replaced or added; the others share their data with `df`."""
     new = df.copy(deep=False)
-    new.attrs = {key: dict(value) if isinstance(value, dict) else value for key, value in df.attrs.items()}
     for name, values in columns.items():
-        new[name] = values
+        if name in new.columns:
+            new[name] = values
+        else:  # appended by concat: inserting into a wide, many-block table makes pandas warn on every change
+            new = pd.concat([new, values.rename(name)], axis=1, copy=False)
+    new.attrs = {key: dict(value) if isinstance(value, dict) else value for key, value in df.attrs.items()}
     return new
 
 
@@ -352,7 +356,9 @@ def replace_values(df, p, guard):
         if not hit.any():
             raise TransformError(f'{column} has no value “{item["from"]}” (it is matched exactly), so nothing was replaced.')
         if new is None:
-            replacement = np.nan
+            if pd.api.types.is_integer_dtype(values):  # a plain integer column would turn decimal to hold a gap
+                values = values.astype("Int64")
+            replacement = pd.NA if pd.api.types.is_integer_dtype(values) else np.nan
         elif _is_number(series):
             values, replacement = _constant(values, column, new)
         else:
@@ -402,13 +408,20 @@ def _as_number(series: pd.Series, effect: Effect) -> tuple[pd.Series, pd.Series]
     return numbers.reindex(series.index), invalid
 
 
+def date_text(series: pd.Series) -> pd.Series:
+    """Dates as text without losing anything: a plain day when every value is one, else the full time of day
+    with any fraction and time zone."""
+    dates = series.dropna()
+    if series.dt.tz is None and (dates == dates.dt.normalize()).all():
+        return series.dt.strftime("%Y-%m-%d")
+    return series.map(lambda v: v.isoformat(sep=" "), na_action="ignore")
+
+
 def _as_text(series: pd.Series) -> pd.Series:
     if _is_text(series):
         raise TransformError("The column already holds text.")
     if pd.api.types.is_datetime64_any_dtype(series):
-        dates = series.dropna()
-        form = "%Y-%m-%d" if (dates == dates.dt.normalize()).all() else "%Y-%m-%d %H:%M:%S"
-        words = series.dt.strftime(form)
+        words = date_text(series)
     elif pd.api.types.is_bool_dtype(series):
         words = series.map(lambda v: "true" if v else "false", na_action="ignore")
     else:
@@ -691,6 +704,10 @@ def check_steps(steps) -> list[dict]:
             raise TransformError("Each change names an approved cleaning operation and its parameters.")
         if unknown := set(item["params"]) - OPERATIONS[item["operation"]][1]:
             raise TransformError(f"{item['operation']} does not take {', '.join(sorted(map(str, unknown)))}.")
+    try:  # a lone surrogate is valid in JSON but can never be sent back, so it must not enter the data or history
+        json.dumps(steps, ensure_ascii=False, default=str).encode("utf-8")
+    except (UnicodeError, ValueError, RecursionError):
+        raise TransformError("The change holds text or values that cannot be stored.") from None
     return steps
 
 
