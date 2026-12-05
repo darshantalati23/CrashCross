@@ -79,8 +79,8 @@ def _refuse(low: str) -> dict | None:
     if re.match(r"(?:please )?(?:can you )?(?:delete|remove|drop|erase|overwrite|edit|modify|update|replace) ", low) and \
             re.search(r"\b(rows?|records?|values?|data|cells?|entries|columns?)\b", low) and \
             not re.search(r"\b(chart|graph|plot|colou?r|bins?|intervals?|trendline|filter)\b", low):
-        return decline("EDAgent never edits your uploaded data. You can leave rows out of an analysis with a filter instead, "
-                       "for example “average Total for the South section”.")
+        return decline("The imported file is never edited, and I couldn't turn this into a cleaning step. Quality & Clean "
+                       "previews changes to a working copy; a filter leaves rows out of one analysis.")
     if re.match(r"(?:please )?(?:can you )?(?:e-?mail|send|share|post|upload|publish|message|text) ", low):
         return decline("EDAgent only analyses the uploaded file and cannot send or share anything. "
                        "Use the Reports tab to download results.")

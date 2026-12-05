@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import pandas as pd
 
-from . import chat as chat_mod, cleaning, library
+from . import chat as chat_mod, cleaning, cleaning_intent, library
 from .charts import ChartError, build_chart
 from .config import settings
 from .eda import overview_highlights, suggestions
@@ -825,6 +825,53 @@ class ChatIn(BaseModel):
     reset: bool = False
 
 
+async def _cleaning_chat(s, question: str, allow_ai: bool, llm: tuple) -> dict | None:
+    """A request to change the data, answered with a proposal that waits for Apply. None for any other message.
+
+    The whole working data is read, whatever the global filters show. The caller holds the session's lock.
+    """
+    view = await calculate(cleaning.working, s)
+    ambiguous = (s.details.get("import_audit") or {}).get("ambiguous_date_columns", [])
+    command = await calculate(cleaning_intent.read, question, view, s.overview, ambiguous=ambiguous)
+    if command is None:
+        return None
+    planned = {"provider": "local", "model": None}
+    if command["type"] == "unread":
+        if allow_ai:
+            command, planned = await chat_mod.plan_cleaning(question, view, s.overview, *llm)
+        else:
+            command = {"type": "ask", "options": [], "message": "I couldn't turn that into a cleaning step. Use Quality & Clean, "
+                                                               "name the column and values exactly, or allow AI assistance."}
+    s.memory.pending, s.memory.unanswered = None, question[:200]  # "them" in a later question is not about earlier rows
+    reply = {"kind": "chat", "question": question, **planned}
+
+    def said(message: str, options: list[str] = ()) -> dict:
+        return {**reply, "type": "clarify" if options else "decline", "message": message, "options": list(options)}
+
+    if command["type"] == "ask":
+        return said(command["message"], command["options"])
+    if command["type"] == "history":
+        state, action = s.cleaning, command["action"]
+        titles = [] if not state else (state.history[-1]["titles"] if action == "undo" and state.history
+                                       else state.undone[-1]["titles"] if action == "redo" and state.undone
+                                       else cleaning.preparation(s) if action == "reset" else [])
+        if not titles:
+            return said(f"There is nothing to {action}.")
+        return {**reply, "type": "proposal", "action": action, "titles": titles, "data_version": s.data_version}
+    proposal = {**reply, "type": "proposal", "steps": command["steps"], "notes": command["notes"]}
+    try:
+        return {**proposal, "preview": await _prepare(s, command["steps"])}
+    except HTTPException as e:
+        detail = e.detail
+        if detail["code"] == "needs_choice":
+            return {**proposal, "message": detail["message"], "choices": detail["choices"]}
+        if e.status_code != 422:
+            raise
+        if "choose to leave them missing" in detail["message"]:
+            return said(detail["message"], [f"{question.rstrip(' .!?')} and leave unreadable values missing"])
+        return said(detail["message"])
+
+
 def _annotate(s, results: list[dict]) -> None:
     """Record on each chat result the column roles and global filters it was computed under."""
     for result in results:
@@ -855,6 +902,18 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
         _err(429, "rate_limited", "Too many chat requests; wait a minute and try again.")
     key = (x_llm_api_key or "").strip() or None
     async with s.chat_lock:
+        llm = (key, (x_llm_provider or "").strip() or None, (x_llm_model or "").strip() or None)
+        if body.clarification_id is None and body.choice is None:
+            try:
+                proposed = await _cleaning_chat(s, body.question.strip(), body.allow_ai, llm)
+            except chat_mod.ChatUnavailable as e:
+                _err(503, "ai_unavailable", str(e))
+            except chat_mod.ChatProviderError as e:
+                _err(502, f"ai_{e.kind}", e.message + " Cleaning by hand under Quality & Clean needs no AI.")
+            if proposed:
+                if body.reset:
+                    s.memory = Memory()
+                return clean(proposed)
         # Work on a copy: a failed or cancelled request must not change what the session remembers.
         memory = Memory() if body.reset else s.memory.copy()
         question, chosen = body.question.strip(), None
@@ -866,8 +925,7 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
             question = pending["question"] if chosen else pending["options"][body.choice]  # "No thanks" has no plan
         df, overview = scoped(s.df, s.overview, s.scope)
         try:
-            out = await _while_connected(request, chat_mod.answer(question, s.filename, df, overview, memory, key,
-                                       (x_llm_provider or "").strip() or None, (x_llm_model or "").strip() or None,
+            out = await _while_connected(request, chat_mod.answer(question, s.filename, df, overview, memory, *llm,
                                        allow_ai=body.allow_ai, interpret=body.interpret, chosen_plan=chosen))
         except chat_mod.ChatUnavailable as e:
             _err(503, "ai_unavailable", str(e))

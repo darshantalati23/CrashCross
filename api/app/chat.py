@@ -12,6 +12,7 @@ import json
 from contextlib import asynccontextmanager
 from time import monotonic
 
+from . import cleaning_intent
 from .config import settings
 from .entities import MARGIN, fold, ratio
 from .filters import NeedsChoice
@@ -171,6 +172,7 @@ Words such as ENTITY_1 stand for names the user typed; pass them through unchang
 Never decide that an entity is absent. The server scans the rows.
 "Average X by (per, for each) Y" is group_aggregate with group_by Y and target X, even when Y is a number
 such as a rating or year; use order "group" there unless a ranking is asked for. "X and Y" is two separate figures.
+Requests to change, clean or edit the data are prepared elsewhere: decline them.
 Prefer one step. When the question truly needs several, return up to %d steps in order; a later step may
 use "$step1.top" (the leading group of step 1) or "$step1.entity" as a filter value.
 The formats are:
@@ -315,6 +317,15 @@ async def _ai_plan(question: str, df, overview: dict, memory: Memory, byok_key: 
             faults = "; it ".join(found.problems)
             reply = decline(f"The AI's plan was not run because it {faults}. Try naming the columns and conditions directly.")
             retry = f"\nYour previous plan was rejected: it {faults}. Return a corrected JSON object."
+    return reply, {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
+
+
+async def plan_cleaning(question: str, df, overview: dict, byok_key: str | None, provider: str | None,
+                        model: str | None) -> tuple[dict, dict]:
+    """Ask the chosen provider for cleaning steps. They are checked here and only ever previewed."""
+    async with provider_slot():
+        llm = await _llm(provider, byok_key, model)
+        reply = await cleaning_intent.plan_with_ai(question, df, overview, llm, calculate)
     return reply, {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
 
 
