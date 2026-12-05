@@ -544,7 +544,7 @@ export function EDAgentPage() {
 
   return (
     <div>
-      <EDAgentHeader health={health} compact={!!session} />
+      <EDAgentHeader health={health} />
 
       <div className={`mx-auto max-w-7xl px-4 lg:px-8 ${session ? 'py-4' : 'py-8'}`}>
         {healthErr ? (
