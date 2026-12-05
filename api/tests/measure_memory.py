@@ -85,6 +85,26 @@ def run(name: str, path: str) -> None:
     step("detailed report", lambda: client.post(f"{base}/report", json={"depth": "detailed"}))
     step("ZIP export", lambda: client.get(f"{base}/export/bundle.zip"))
 
+    # Cleaning: a row-removing change, a new column, the history moves and the cleaned download.
+    def change(label, *steps):
+        found = step(f"preview {label}", lambda: client.post(f"{base}/transforms/preview", json={"steps": list(steps)}))
+        if found.status_code != 200:
+            return None
+        body = {"preview_id": found.json()["preview_id"], "acknowledge": True}
+        return step(f"apply {label}", lambda: client.post(f"{base}/transforms/apply", json=body)).json()
+
+    def move(label, version):
+        return step(label, lambda: client.post(f"{base}/transforms/{label}", json={"data_version": version, "confirm": True})).json()
+
+    change("row removal", {"operation": "filter_rows", "params": {"filters": [{"column": measure, "op": "lt", "value": 5}], "action": "remove"}})
+    state = change("new column", {"operation": "derive_column", "params": {"name": "total", "operation": "sum", "columns": [measure, other]}})
+    state = move("undo", state["data_version"])
+    state = move("redo", state["data_version"])
+    step("cleaned CSV", lambda: client.get(f"{base}/export/cleaned.csv"))
+    step("report on cleaned", lambda: client.post(f"{base}/report", json={"depth": "quick"}))
+    move("reset", state["data_version"])
+    print(f"  held by the session: {client.get('/api/health').json()['session_memory_mb']} MB of data")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
