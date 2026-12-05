@@ -1,0 +1,244 @@
+[
+  {
+    "id": "penguins",
+    "title": "Palmer Penguins",
+    "category": "Biology",
+    "description": "Body measurements of three penguin species on islands of the Palmer Archipelago, Antarctica. Some values are missing.",
+    "variant": "Simplified penguins.csv, palmerpenguins commit 156daa4",
+    "rows": 344,
+    "columns": 8,
+    "bytes": 15241,
+    "file": "penguins.csv",
+    "filename": "palmer-penguins.csv",
+    "sha256": "f204db2c753b0937caac3cb35258562c14f073e4bbc76be24b4c51ce22767a93",
+    "missing": ["NA"],
+    "roles": {
+      "year": "categorical"
+    },
+    "licence": "CC0 1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "page": "https://allisonhorst.github.io/palmerpenguins/",
+    "citation": "Horst AM, Hill AP, Gorman KB (2020). palmerpenguins: Palmer Archipelago (Antarctica) penguin data. doi:10.5281/zenodo.3960218. Data from Palmer Station LTER.",
+    "column_notes": {
+      "bill_length_mm": "Length of the bill's upper ridge, in millimetres.",
+      "body_mass_g": "Body mass in grams.",
+      "sex": "Blank where it was not recorded (NA in the source file)."
+    },
+    "questions": ["Average body_mass_g by species", "Which columns have the most missing values?", "Show a scatter plot of flipper_length_mm against body_mass_g coloured by species", "Count rows by island"],
+    "preview": {
+      "columns": ["species", "island", "bill_length_mm", "bill_depth_mm", "flipper_length_mm", "body_mass_g", "sex", "year"],
+      "rows": [
+        ["Adelie", "Torgersen", "39.1", "18.7", "181", "3750", "male", "2007"],
+        ["Adelie", "Torgersen", "39.5", "17.4", "186", "3800", "female", "2007"],
+        ["Adelie", "Torgersen", "40.3", "18", "195", "3250", "female", "2007"]
+      ]
+    }
+  },
+  {
+    "id": "iris",
+    "title": "Iris",
+    "category": "Biology",
+    "description": "Fisher's classic measurements of 150 iris flowers from three species.",
+    "variant": "UCI data.csv export (50 flowers of each species)",
+    "rows": 150,
+    "columns": 5,
+    "bytes": 4615,
+    "file": "iris.csv",
+    "filename": "iris.csv",
+    "sha256": "daaeb5e3e889d07fbdd44544f5a39fe2372a07172e25899d577be0ad74df9e65",
+    "licence": "CC BY 4.0",
+    "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+    "page": "https://archive.ics.uci.edu/dataset/53/iris",
+    "citation": "Fisher, R. A. (1936). Iris [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76",
+    "column_notes": {
+      "sepal length": "Centimetres.",
+      "petal length": "Centimetres.",
+      "class": "Species. UCI notes that samples 35 and 38 differ from Fisher's original paper."
+    },
+    "questions": ["Average petal length by class", "Show a box plot of petal width by class", "What is the correlation between petal length and petal width?", "Show a scatter plot of sepal length against sepal width coloured by class"],
+    "preview": {
+      "columns": ["sepal length", "sepal width", "petal length", "petal width", "class"],
+      "rows": [
+        ["5.1", "3.5", "1.4", "0.2", "Iris-setosa"],
+        ["4.9", "3", "1.4", "0.2", "Iris-setosa"],
+        ["4.7", "3.2", "1.3", "0.2", "Iris-setosa"]
+      ]
+    }
+  },
+  {
+    "id": "student-math",
+    "title": "Student Performance (Mathematics)",
+    "category": "Education",
+    "description": "Anonymised records of secondary-school pupils in a mathematics course at two Portuguese schools: background, habits and three grades.",
+    "variant": "student-mat.csv (mathematics course) from the UCI archive",
+    "rows": 395,
+    "columns": 33,
+    "bytes": 56993,
+    "url": "https://archive.ics.uci.edu/ml/machine-learning-databases/00320/student.zip",
+    "member": "student-mat.csv",
+    "filename": "student-math.csv",
+    "sha256": "e47f9ee225e1ee6e69b7564e6dac7123e80b8486677fe111f351964cef5dec80",
+    "roles": {
+      "studytime": "categorical",
+      "traveltime": "categorical"
+    },
+    "licence": "CC BY 4.0",
+    "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+    "page": "https://archive.ics.uci.edu/dataset/320/student+performance",
+    "citation": "Cortez, P. (2008). Student Performance [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5TG7T",
+    "column_notes": {
+      "G1": "First period grade, 0 to 20.",
+      "G2": "Second period grade, 0 to 20.",
+      "G3": "Final grade, 0 to 20.",
+      "studytime": "Weekly study time: 1 under 2 hours, 2 two to 5, 3 five to 10, 4 over 10.",
+      "failures": "Past class failures: the count from 1 to 2, otherwise 4 (0 for none).",
+      "Medu": "Mother's education, 0 none to 4 higher.",
+      "Fedu": "Father's education, 0 none to 4 higher.",
+      "Dalc": "Workday alcohol use, 1 very low to 5 very high.",
+      "Walc": "Weekend alcohol use, 1 very low to 5 very high."
+    },
+    "questions": ["Show a histogram of G3", "Average G3 by studytime", "What factors are associated with G3?", "What is the correlation between G1 and G3?"],
+    "preview": {
+      "columns": ["school", "sex", "age", "address", "famsize", "Pstatus", "Medu", "Fedu", "Mjob", "Fjob", "reason", "guardian", "traveltime", "studytime", "failures", "schoolsup", "famsup", "paid", "activities", "nursery", "higher", "internet", "romantic", "famrel", "freetime", "goout", "Dalc", "Walc", "health", "absences", "G1", "G2", "G3"],
+      "rows": [
+        ["GP", "F", "18", "U", "GT3", "A", "4", "4", "at_home", "teacher", "course", "mother", "2", "2", "0", "yes", "no", "no", "no", "yes", "yes", "no", "no", "4", "3", "4", "1", "1", "3", "6", "5", "6", "6"],
+        ["GP", "F", "17", "U", "GT3", "T", "1", "1", "at_home", "other", "course", "father", "1", "2", "0", "no", "yes", "no", "no", "no", "yes", "yes", "no", "5", "3", "3", "1", "1", "3", "4", "5", "5", "6"],
+        ["GP", "F", "15", "U", "LE3", "T", "1", "1", "at_home", "other", "other", "mother", "1", "2", "3", "yes", "no", "yes", "no", "yes", "yes", "yes", "no", "4", "3", "2", "2", "3", "3", "10", "7", "8", "10"]
+      ]
+    }
+  },
+  {
+    "id": "bike-daily",
+    "title": "Bike Sharing (daily)",
+    "category": "Transport",
+    "description": "Daily bike rentals in Washington D.C. during 2011 and 2012, with season and weather.",
+    "variant": "day.csv (daily totals) from the UCI archive",
+    "rows": 731,
+    "columns": 16,
+    "bytes": 57569,
+    "url": "https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip",
+    "member": "day.csv",
+    "filename": "bike-sharing-daily.csv",
+    "sha256": "a6bcf826782d3c0fbfdcbeead17cd0884185a0dafe8ff10cd48a874ee7ba18be",
+    "roles": {
+      "season": "categorical",
+      "yr": "categorical",
+      "mnth": "categorical",
+      "holiday": "categorical",
+      "weekday": "categorical",
+      "workingday": "categorical",
+      "weathersit": "categorical"
+    },
+    "licence": "CC BY 4.0",
+    "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+    "page": "https://archive.ics.uci.edu/dataset/275/bike+sharing+dataset",
+    "citation": "Fanaee-T, H. (2013). Bike Sharing [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5W894",
+    "column_notes": {
+      "season": "1 winter, 2 spring, 3 summer, 4 autumn, as the dates show (the archive's readme labels them differently).",
+      "yr": "0 is 2011, 1 is 2012.",
+      "weekday": "0 is Sunday through 6, Saturday.",
+      "weathersit": "1 clear or partly cloudy, 2 mist or cloud, 3 light snow or rain, 4 heavy rain, ice or fog.",
+      "temp": "Normalised temperature (the readme: degrees Celsius divided by 41), not degrees.",
+      "hum": "Humidity divided by 100.",
+      "windspeed": "Wind speed divided by 67.",
+      "cnt": "All rentals: casual plus registered users."
+    },
+    "questions": ["Show monthly trend of cnt by dteday", "Average cnt by season", "What factors are associated with cnt?", "What is the correlation between temp and cnt?"],
+    "preview": {
+      "columns": ["instant", "dteday", "season", "yr", "mnth", "holiday", "weekday", "workingday", "weathersit", "temp", "atemp", "hum", "windspeed", "casual", "registered", "cnt"],
+      "rows": [
+        ["1", "2011-01-01", "1", "0", "1", "0", "6", "0", "2", "0.344167", "0.363625", "0.805833", "0.160446", "331", "654", "985"],
+        ["2", "2011-01-02", "1", "0", "1", "0", "0", "0", "2", "0.363478", "0.353739", "0.696087", "0.248539", "131", "670", "801"],
+        ["3", "2011-01-03", "1", "0", "1", "0", "1", "1", "1", "0.196364", "0.189405", "0.437273", "0.248309", "120", "1229", "1349"]
+      ]
+    }
+  },
+  {
+    "id": "wine-quality-red",
+    "title": "Wine Quality (red)",
+    "category": "Chemistry",
+    "description": "Laboratory measurements and a sensory quality score for red vinho verde wines from northern Portugal.",
+    "variant": "winequality-red.csv (red wines only) from the UCI archive",
+    "rows": 1599,
+    "columns": 12,
+    "bytes": 84199,
+    "url": "https://archive.ics.uci.edu/ml/machine-learning-databases/wine-quality/winequality-red.csv",
+    "filename": "wine-quality-red.csv",
+    "sha256": "4a402cf041b025d4566d954c3b9ba8635a3a8a01e039005d97d6a710278cf05e",
+    "licence": "CC BY 4.0",
+    "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+    "page": "https://archive.ics.uci.edu/dataset/186/wine+quality",
+    "citation": "Cortez, P., Cerdeira, A., Almeida, F., Matos, T., & Reis, J. (2009). Wine Quality [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56S3T",
+    "column_notes": {
+      "quality": "Sensory score given by wine experts, on a 0 to 10 scale."
+    },
+    "questions": ["Show a bar chart of quality", "What factors are associated with quality?", "What is the correlation between alcohol and quality?", "Show a scatter plot of alcohol against volatile acidity"],
+    "preview": {
+      "columns": ["fixed acidity", "volatile acidity", "citric acid", "residual sugar", "chlorides", "free sulfur dioxide", "total sulfur dioxide", "density", "pH", "sulphates", "alcohol", "quality"],
+      "rows": [
+        ["7.4", "0.7", "0", "1.9", "0.076", "11", "34", "0.9978", "3.51", "0.56", "9.4", "5"],
+        ["7.8", "0.88", "0", "2.6", "0.098", "25", "67", "0.9968", "3.2", "0.68", "9.8", "5"],
+        ["7.8", "0.76", "0.04", "2.3", "0.092", "15", "54", "0.997", "3.26", "0.65", "9.8", "5"]
+      ]
+    }
+  },
+  {
+    "id": "wine-recognition",
+    "title": "Wine Recognition",
+    "category": "Chemistry",
+    "description": "Thirteen chemical measurements of wines grown in one Italian region from three grape cultivars.",
+    "variant": "wine.data from the UCI archive; column names added from wine.names",
+    "rows": 178,
+    "columns": 14,
+    "bytes": 10782,
+    "url": "https://archive.ics.uci.edu/static/public/109/wine.zip",
+    "member": "wine.data",
+    "filename": "wine-recognition.csv",
+    "sha256": "6be6b1203f3d51df0b553a70e57b8a723cd405683958204f96d23d7cd6aea659",
+    "header": "Cultivar,Alcohol,Malic acid,Ash,Alcalinity of ash,Magnesium,Total phenols,Flavanoids,Nonflavanoid phenols,Proanthocyanins,Color intensity,Hue,OD280/OD315 of diluted wines,Proline",
+    "roles": {
+      "Cultivar": "categorical"
+    },
+    "licence": "CC BY 4.0",
+    "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+    "page": "https://archive.ics.uci.edu/dataset/109/wine",
+    "citation": "Aeberhard, S. & Forina, M. (1992). Wine [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5PC7J",
+    "column_notes": {
+      "Cultivar": "Which of three grape cultivars, numbered 1 to 3."
+    },
+    "questions": ["Average Alcohol by Cultivar", "Show a box plot of Color intensity by Cultivar", "What factors are associated with Alcohol?", "What is the correlation between Flavanoids and Total phenols?"],
+    "preview": {
+      "columns": ["Cultivar", "Alcohol", "Malic acid", "Ash", "Alcalinity of ash", "Magnesium", "Total phenols", "Flavanoids", "Nonflavanoid phenols", "Proanthocyanins", "Color intensity", "Hue", "OD280/OD315 of diluted wines", "Proline"],
+      "rows": [
+        ["1", "14.23", "1.71", "2.43", "15.6", "127", "2.8", "3.06", ".28", "2.29", "5.64", "1.04", "3.92", "1065"],
+        ["1", "13.2", "1.78", "2.14", "11.2", "100", "2.65", "2.76", ".26", "1.28", "4.38", "1.05", "3.4", "1050"],
+        ["1", "13.16", "2.36", "2.67", "18.6", "101", "2.8", "3.24", ".3", "2.81", "5.68", "1.03", "3.17", "1185"]
+      ]
+    }
+  },
+  {
+    "id": "assessment-demo",
+    "title": "Assessment demo (synthetic)",
+    "category": "Demo",
+    "description": "Five invented students with names, marks, sections and dates, for trying search, filters and chat follow-ups. Not real data.",
+    "variant": "Synthetic records written for EDAgent",
+    "rows": 5,
+    "columns": 7,
+    "bytes": 270,
+    "file": "assessment-demo.csv",
+    "filename": "assessment-demo.csv",
+    "sha256": "a2647fc6b54d5add51d08ef5c009b4f436e5a7ffea3168e54e7d149db0c291b4",
+    "licence": "CC0 1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "citation": "Synthetic data created for EDAgent.",
+    "questions": ["Compare Maya Rao with her classmates", "Average Total by Section", "Who got 27 marks?", "Show a bar chart of Section"],
+    "preview": {
+      "columns": ["Name", "Record ID", "Quiz", "Project", "Total", "Section", "Date"],
+      "rows": [
+        ["Maya Avani Rao", "0001", "8", "19", "27", "North", "2026-01-12"],
+        ["Noah Kai Park", "0002", "6", "17", "23", "South", "2026-01-12"],
+        ["Julia Rose Lima", "0003", "8", "19", "27", "North", "2026-02-12"]
+      ]
+    }
+  }
+]

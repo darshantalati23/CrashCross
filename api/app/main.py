@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 import pandas as pd
 
-from . import chat as chat_mod
+from . import chat as chat_mod, library
 from .charts import ChartError, build_chart
 from .config import settings
 from .eda import overview_highlights, suggestions
@@ -179,12 +179,18 @@ async def _while_connected(request: Request, work):
             task.cancel()
 
 
+def _starters(s) -> list[str]:
+    """Starter questions: those written for a catalogue dataset first, then ones that fit any table."""
+    own = (s.source or {}).get("questions") or []
+    return list(dict.fromkeys([*own, *suggestions(s.overview)]))[:6]
+
+
 def _session_payload(s) -> dict:
     return clean({"session_id": s.id, "filename": s.filename, "format": s.file_format, "details": s.details, "notes": s.notes,
                   "overview": s.overview, "expires_at": s.expires_at, "ttl_minutes": settings.session_ttl_minutes,
                   "schema_version": s.schema_version, "date_formats": s.df.attrs.get("date_formats", {}),
-                  "scope": public_scope(s.scope),
-                  "suggestions": suggestions(s.overview), "highlights": overview_highlights(s.overview), "results": s.results})
+                  "scope": public_scope(s.scope), "source": s.source,
+                  "suggestions": _starters(s), "highlights": overview_highlights(s.overview), "results": s.results})
 
 
 def _save(s, result: dict) -> dict:
@@ -203,29 +209,78 @@ def health():
                        "session_ttl_minutes": settings.session_ttl_minutes, "session_memory_budget_mb": settings.session_memory_budget_mb, "supported_extensions": sorted(SUPPORTED_EXTENSIONS)}}
 
 
-@app.post("/api/sessions")
-async def create_session(request: Request, file: UploadFile = File(...), sheet: str | None = Form(None)):
-    _limit_uploads(request)
-    name = re.sub(r"[^\w.\- ()]", "_", (file.filename or "upload"))[:120]
+async def _open_session(name: str, read, sheet: str | None = None, *, missing: tuple[str, ...] = (),
+                        documented: dict | None = None, source: dict | None = None):
+    """Parse one file into a new session. Uploads and catalogue datasets both come through here.
+
+    `documented` gives column roles stated by a dataset's own documentation (numbers that are codes);
+    the user can still change them.
+    """
     try:
         async with _parse_lock:
             # Reading a file needs far more memory for a while than the dataset it leaves, so space is freed first.
             store.trim(settings.session_memory_budget_mb / 2)
             gc.collect()  # buffers left by earlier files sit in reference cycles until a collection
-            raw = await file.read(settings.max_upload_bytes + 1)  # inside the lock: waiting uploads stay on disk
-            parsed = await calculate(parse_upload, name, raw, sheet)
+            raw = await read()  # inside the lock: waiting uploads stay on disk
+            parsed = await calculate(parse_upload, name, raw, sheet, missing)
             view = await calculate(analysis_view, parsed.df)
             inspected = await calculate(build_overview, view)
-            parsed.df.attrs["roles"] = {c["name"]: c["kind"] for c in inspected["column_info"]}
-            overview = inspected if view is parsed.df else await calculate(build_overview, parsed.df)
+            parsed.df.attrs["roles"] = {**{c["name"]: c["kind"] for c in inspected["column_info"]}, **(documented or {})}
+            if documented:
+                parsed.df.attrs["documented_roles"] = documented
+            overview = inspected if view is parsed.df and not documented else await calculate(build_overview, parsed.df)
     except IngestError as e:
         _err(422, "invalid_file", str(e))
     del raw
     try:
-        s = store.create(filename=name, file_format=parsed.file_format, df=parsed.df, overview=overview, details=parsed.details, notes=parsed.notes)
+        s = store.create(filename=name, file_format=parsed.file_format, df=parsed.df, overview=overview, details=parsed.details,
+                         notes=parsed.notes, source=source)
     except MemoryError as e:
         _err(413, "too_large_in_memory", str(e) + " Try a smaller extract or fewer columns.")
     log.info("session created: %s rows x %s cols (%s)", overview["rows"], overview["columns"], parsed.file_format)
+    return s
+
+
+@app.post("/api/sessions")
+async def create_session(request: Request, file: UploadFile = File(...), sheet: str | None = Form(None)):
+    _limit_uploads(request)
+    name = re.sub(r"[^\w.\- ()]", "_", (file.filename or "upload"))[:120]
+    return _session_payload(await _open_session(name, lambda: file.read(settings.max_upload_bytes + 1), sheet))
+
+
+@app.get("/api/library")
+def library_list():
+    return {"datasets": [library.describe(entry) for entry in library.catalogue().values()]}
+
+
+class LibraryOpen(BaseModel):
+    version: str | None = Field(default=None, max_length=64)  # a saved copy asks for the file it was made from
+
+
+@app.post("/api/library/{dataset_id}/sessions")
+async def open_library_dataset(dataset_id: str, request: Request, body: LibraryOpen | None = None):
+    """A session on a catalogue dataset. Only listed ids are accepted; the same limits as uploads apply."""
+    _limit_uploads(request)
+    entry = library.catalogue().get(dataset_id)
+    if not entry:
+        _err(404, "unknown_dataset", "That dataset is not in the library.")
+    if body and body.version and body.version != library.version(entry):
+        _err(409, "dataset_version", f"The library now holds a different version of {entry['title']}, so the saved work cannot be "
+                                     "rebuilt on it. Open the dataset again from the library.")
+    try:
+        data = await library.fetch(entry)
+    except library.LibraryError as e:
+        _err(e.status, e.code, str(e))
+
+    async def read():
+        return library.as_upload(entry, data)
+
+    source = library.provenance(entry)
+    s = await _open_session(entry["filename"], read, missing=tuple(entry.get("missing", ())), documented=entry.get("roles"), source=source)
+    if (s.overview["rows"], s.overview["columns"]) != (entry["rows"], entry["columns"]):
+        store.delete(s.id)
+        _err(502, "dataset_changed", f"{entry['title']} did not read with its recorded shape, so it was not loaded.")
+    s.notes[:0] = [f"{entry['title']}: {entry['variant']}. Licence {entry['licence']}.", *source["notes"]]
     return _session_payload(s)
 
 
@@ -253,6 +308,7 @@ async def _apply_roles(s, roles: dict, date_formats: dict | None) -> str | None:
     table = s.df.copy(deep=False)
     table.attrs = {**s.df.attrs, "date_formats": formats}
     source = analysis_view(table)
+    documented = s.df.attrs.get("documented_roles", {})
     for column, role in roles.items():
         series = source[column]
         valid = {"numeric": pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series),
@@ -260,6 +316,7 @@ async def _apply_roles(s, roles: dict, date_formats: dict | None) -> str | None:
         if role in valid and not valid[role]:
             _err(422, "invalid_role", "The chosen role is incompatible with the column's storage type.")
     kinds = {c: column_kind(source[c], len(source), first=i == 0) for i, c in enumerate(source)}
+    kinds.update(documented)
     kinds.update({c: "categorical" if role == "entity" else role for c, role in roles.items()})
     table.attrs.update(roles=kinds, role_overrides=roles)
     overview = await calculate(build_overview, with_dates(table))
@@ -605,7 +662,7 @@ async def eda_report(sid: str, body: ReportIn):
                 _err(429, "rate_limited", "Too many reports requested; wait a minute and try again.")
             df, overview = scoped(s.df, s.overview, s.scope)
             document = await calculate(build_report, df, overview, filename=s.filename, file_format=s.file_format,
-                                       depth=body.depth, objective=objective, scope=s.scope, notes=s.notes)
+                                       depth=body.depth, objective=objective, scope=s.scope, notes=s.notes, source=s.source)
             s.report = (key, document)
         document = s.report[1]
     return _download(s, document, "text/html; charset=utf-8", f"eda_{body.depth}.html")

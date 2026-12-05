@@ -43,6 +43,7 @@ class Session:
     memory: Memory = field(default_factory=Memory)  # conversation context; see memory.py
     scope: dict | None = None                       # global filters; see scope.py
     schema_version: int = 1
+    source: dict | None = None                      # provenance of a catalogue dataset; see library.provenance
     report: tuple[tuple, str] | None = None         # the last EDA report and what it was computed from
     last_search: tuple | None = None                # positions found by the last row search; see main.search_rows
     chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

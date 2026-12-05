@@ -102,7 +102,7 @@ def _header_width(text: str, sep: str) -> int | None:
     return width
 
 
-def _parse_delimited(raw: bytes, ext: str) -> Parsed:
+def _parse_delimited(raw: bytes, ext: str, missing: tuple[str, ...] = ()) -> Parsed:
     text, enc = _decode(raw)
     if not text.strip():
         raise IngestError("The file is empty.")
@@ -110,7 +110,7 @@ def _parse_delimited(raw: bytes, ext: str) -> Parsed:
     width = _header_width(text, sep)
     try:
         # Read every cell as text; _tidy() converts columns only when it is lossless (keeps leading zeros).
-        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=[""], nrows=settings.max_rows + 1,
+        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=["", *missing], nrows=settings.max_rows + 1,
                          usecols=None if width is None else range(width))  # the named columns only, never surplus as labels
     except (pd.errors.ParserError, ValueError) as e:
         if "out of memory" in str(e):  # pandas reports a failed allocation as a parsing error
@@ -448,7 +448,8 @@ def analysis_view(df: pd.DataFrame, *, include_structural: bool = False) -> pd.D
     return with_dates(view)
 
 
-def parse_upload(filename: str, raw: bytes, sheet: str | None = None) -> Parsed:
+def parse_upload(filename: str, raw: bytes, sheet: str | None = None, missing: tuple[str, ...] = ()) -> Parsed:
+    """`missing` names extra markers of an empty cell in a delimited file whose documentation defines them."""
     ext = _ext(filename)
     if ext not in SUPPORTED_EXTENSIONS:
         raise IngestError(
@@ -459,7 +460,7 @@ def parse_upload(filename: str, raw: bytes, sheet: str | None = None) -> Parsed:
     if len(raw) > settings.max_upload_bytes:
         raise IngestError(f"The file is larger than the {settings.max_upload_mb} MB limit.")
     if ext in {".csv", ".tsv", ".txt"}:
-        p = _parse_delimited(raw, ext)
+        p = _parse_delimited(raw, ext, missing)
     elif ext == ".json":
         p = _parse_json(raw)
     elif ext in {".jsonl", ".ndjson"}:
