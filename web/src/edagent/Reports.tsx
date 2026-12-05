@@ -8,7 +8,7 @@ import { ErrorNote, Segmented, Spinner } from '../components/ui';
 
 const baseName = (filename: string) => filename.replace(/\.[^.]+$/, '') || 'dataset';
 
-function save(content: Blob, name: string) {
+export function save(content: Blob, name: string) {
   const url = URL.createObjectURL(content);
   const a = document.createElement('a');
   a.href = url;
@@ -51,7 +51,7 @@ function EdaReport({ s }: { s: SessionPayload }) {
   const [report, setReport] = useSessionState<Generated | null>(s.session_id, 'report.document', null);
   const [busy, setBusy] = useSessionState(s.session_id, 'report.busy', false);
   const [error, setError] = useSessionState(s.session_id, 'report.error', '');
-  const basis = `${s.schema_version}:${s.scope?.description ?? ''}`;
+  const basis = `${s.schema_version}:${s.data_version}:${s.scope?.description ?? ''}`;
 
   const generate = async () => {
     setBusy(true);
@@ -71,7 +71,7 @@ function EdaReport({ s }: { s: SessionPayload }) {
       <div className="border-b border-paper-line pb-3">
         <h3 id="eda-report" className="font-serif text-xl font-semibold text-ink">Generate EDA report</h3>
         <p className="mt-1.5 text-sm leading-relaxed text-ink-soft">
-          Analyses {s.scope ? 'the filtered rows' : 'the whole file'}. Choose Quick for data quality, typical values and standout patterns.
+          Analyses {s.scope ? 'the filtered rows' : 'the whole file'}{s.cleaning?.history.length ? ' of the cleaned data, and lists the changes made' : ''}. Choose Quick for data quality, typical values and standout patterns.
           Choose Detailed to investigate missingness patterns, group differences, associations and time trends when the data support them.
         </p>
       </div>
@@ -97,7 +97,7 @@ function EdaReport({ s }: { s: SessionPayload }) {
         <>
           {report.basis !== basis && (
             <p role="status" className="text-sm font-medium text-signal-dark">
-              The filters or column settings changed after this report was made. Generate it again to include them.
+              The data, filters or column settings changed after this report was made. Generate it again to include them.
             </p>
           )}
           <Preview report={report} filename={s.filename} />
@@ -107,6 +107,10 @@ function EdaReport({ s }: { s: SessionPayload }) {
   );
 }
 
+const CLEANED: [ExportKind, string, string][] = [
+  ['cleaned.csv', 'CSV', 'The cleaned working data, every row. Cells a spreadsheet would read as formulas start with an apostrophe.'],
+  ['history.json', 'steps', 'The cleaning steps with their parameters and the checksum of the file they apply to.'],
+];
 const EXPORTS: [ExportKind, string, string][] = [
   ['report.html', 'HTML', 'Every chart and chat answer, with its table. Charts become interactive when online.'],
   ['bundle.zip', 'ZIP', 'The HTML export, results JSON, the column profile and every result table as CSV.'],
@@ -139,7 +143,7 @@ function SessionExport({ s }: { s: SessionPayload }) {
         </p>
       </div>
       <ul className="space-y-2.5">
-        {EXPORTS.map(([kind, label, description]) => (
+        {[...(s.cleaning?.history.length ? CLEANED : []), ...EXPORTS].map(([kind, label, description]) => (
           <li key={kind} className="flex flex-wrap items-center justify-between gap-3">
             <p className="min-w-0 flex-1 basis-60 text-sm text-ink-soft">{description}</p>
             <button type="button" className="btn-secondary w-44 justify-center" disabled={!!busy} onClick={() => download(kind)}>

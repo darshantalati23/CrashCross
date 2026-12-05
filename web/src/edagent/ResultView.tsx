@@ -26,7 +26,7 @@ export const formatBytes = (bytes: number) =>
 
 /** Shown on a saved result computed before the column roles or date formats last changed. */
 export function Outdated({ session, record, scope, onResultsChange }: {
-  session: SessionPayload; record: { id?: string; schema_version?: number }; scope?: { description: string };
+  session: SessionPayload; record: { id?: string; schema_version?: number; data_version?: number }; scope?: { description: string };
   onResultsChange: ResultsChange;
 }) {
   const [busy, setBusy] = useState(false);
@@ -34,7 +34,8 @@ export function Outdated({ session, record, scope, onResultsChange }: {
   const id = record.id;
   const retyped = (record.schema_version ?? 1) !== (session.schema_version ?? 1);
   const refiltered = (scope?.description ?? '') !== (session.scope?.description ?? '');
-  if (!id || !(retyped || refiltered)) return null;
+  const cleaned = (record.data_version ?? 1) !== (session.data_version ?? 1);
+  if (!id || !(retyped || refiltered || cleaned)) return null;
   const recompute = async () => {
     setBusy(true);
     setError('');
@@ -50,7 +51,7 @@ export function Outdated({ session, record, scope, onResultsChange }: {
   return (
     <div className="mb-3 rounded-xl border border-signal/35 bg-signal-soft/75 px-4 py-2.5 text-sm text-ink">
       <p className="flex flex-wrap items-center justify-between gap-2">
-        <span>Computed before the {retyped ? 'column settings' : 'global filters'} changed.</span>
+        <span>{cleaned ? 'Outdated: computed before the data was cleaned or restored.' : `Computed before the ${retyped ? 'column settings' : 'global filters'} changed.`}</span>
         <button type="button" className="btn-secondary py-1 text-xs" disabled={busy} onClick={recompute}>
           {busy ? 'Recomputing…' : 'Recompute'}
         </button>
