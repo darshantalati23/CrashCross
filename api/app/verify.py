@@ -9,17 +9,19 @@ values, because a failed check is described back to the provider.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 
 import pandas as pd
 
-from .conditions import NUMBER, Condition, Restriction, restrict
+from .conditions import NUMBER, Condition, Restriction, comparisons, describe, restrict
 from .entities import normalized, tokens
 from .filters import OpError, filter_rows, resolve_filters
 from .intent import FOLLOW_UP_OPENING, covers, lifted, revise, unapplied
 from .intent_compare import comparison_requested
 from .intent_slots import NUMBER_WORDS, adding, merge, strings, top_count
 from .memory import Memory
+from .narrate import _METRICS
 from .plans import plan as make_plan, step, steps_of
 from .reading import AGGREGATES, FILLER, KEYWORDS, Reading, Schema
 
@@ -37,6 +39,7 @@ class Review:
     problems: list[str] = field(default_factory=list)  # faults in the plan, which the provider may correct
     refusal: str | None = None                         # why no plan could answer the question as written
     notes: list[str] = field(default_factory=list)     # assumptions to state with the answer
+    confirm: str | None = None                         # what the user must agree to before the plan runs
 
 
 def _well_formed(params: dict) -> bool:
@@ -106,7 +109,8 @@ def _needs_no_filter(f: dict, params: dict) -> bool:
     """Whether the plan answers a condition by its shape: a row per value, a missing count, or a target record."""
     if f["op"] in ("eq", "in") and f["column"] in strings([params.get(k) for k in _SHAPES]):
         return True
-    if f["op"] == "is_null" and params.get("agg") == "count_missing" and params.get("target") == f["column"]:
+    if f["op"] == "is_null" and all(m.get("agg") == "count_missing" and m.get("target") == f["column"]
+                                    for m in params.get("metrics") or [params]):
         return True
     if any(t["column"] == f["column"] for t in params.get("target_filters", [])):
         return True
@@ -140,6 +144,108 @@ def _rows_differ(where: Restriction, steps: list[dict], df, overview: dict) -> b
     return bool((analysed & ~expected).any() or ((where.any_of or exact) and (analysed != expected).any()))
 
 
+def _in_the_questions_words(plan: dict, where: Restriction, df: pd.DataFrame, overview: dict) -> dict:
+    """A provider may state a condition through another column: "in 2012" as a year code of 1. When that
+    selects exactly the rows the question describes, the question's own condition takes its place. The
+    figures are the same, and follow-ups then build on what the user said."""
+    if where.problem or where.empty or where.having or not where.conditions:
+        return plan
+    read = {c.column for c in where.conditions}
+    steps, changed = [], False
+    try:
+        wanted = _mask(df, overview, where.filters(), "any" if where.any_of else "all")
+        for item in steps_of(plan):
+            p = item["params"]
+            filters = p.get("filters", [])
+            if (filters and not p.get("part") and "$step" not in str(filters) and any(f.get("column") not in read for f in filters)
+                    and _mask(df, overview, filters, p.get("filter_mode", "all")).equals(wanted)):
+                p = {**{k: v for k, v in p.items() if k not in ("filters", "filter_mode")}, **where.params()}
+                changed = True
+            steps.append(step(item["operation"], **p))
+    except (OpError, ValueError, TypeError, KeyError):
+        return plan  # an invalid filter is reported when its step runs
+    return make_plan(*steps) if changed else plan
+
+
+_FLAGS = ({"0", "1"}, {"yes", "no"}, {"true", "false"}, {"y", "n"})
+_TRUTHS = {"1", "yes", "true", "y"}
+# The two loosenings that read a meaning into a phrase (a yes/no property, a column the words do not name) accept
+# only questions built from these words, from what the reading already explains, and from at most one more noun.
+_PLAIN = frozenset("""a an the of in on for only during is are was were what whats how many much there do does did we i me show give
+    tell find get list draw plot make can you please chart bar line histogram number count average avg mean median total sum
+    minimum maximum min max lowest highest smallest largest typical daily day days row rows record records entry entries by per
+    each which who and with has have got whose where""".split())
+# Words that deny what follows or set rows aside; and words that compare, or move away from the rows named.
+_DENIES = re.compile(r"n['’]t\b|\b(?:not|no|never|non|nor|neither|without|unless|minus|save|barring|but|except\w*|exclud\w*|instead|apart|"
+                     r"aside|besides|outside|skip\w*|remov\w*|drop\w*|avoid\w*|disregard\w*|ignor\w*|omit\w*|leaving|left|lack\w*|fail\w*|"
+                     r"cannot|opposed|rather|havent|hasnt|hadnt|wont|cant|arent|isnt|werent|wasnt|dont|doesnt|didnt)\b")
+_RELATES = re.compile(r"\b(?:than|versus|vs|compar\w*|differ\w*|between|higher|lower|more|less|fewer|gap|affect\w*|effect\w*|impact\w*|"
+                      r"influenc\w*|depend\w*|before|after|since|until|preceding|following|other\w*|rest|else|everyone|all|or|status|"
+                      r"categor\w*|types?)\b")
+
+
+def _plainly(r: Reading, skip: set[int], spare: int) -> bool:
+    """Whether the words outside `skip` are all accounted for, save up to `spare` nouns such as a measure's
+    nickname ("rentals")."""
+    extra = [w.key for i, w in enumerate(r.words) if i not in skip and not r.used[i] and w.key not in _PLAIN]
+    return len(extra) <= spare and all(k.isalpha() and not _DENIES.search(k) and not _RELATES.search(k) for k in extra)
+
+
+def _values(r: Reading, column: str) -> set[str]:
+    return {str(v).strip().casefold().removesuffix(".0") for v in r.schema.df[column].dropna().unique()[:3]}
+
+
+def _flag_asked(r: Reading, column: str) -> bool | None:
+    """Whether the question asks for the rows with a yes/no property: True for "rentals on holidays" or "for
+    smokers", False for "non-working days". Only that plain frame counts: the column named once, after "on",
+    "during", "for" or "only" (or as "non-..."), in a question with nothing else to explain away. Names of two or
+    three letters are left alone: they are rarely the words of such a phrase."""
+    name = "".join(tokens(column)) if isinstance(column, str) else ""
+    if len(name) < 4 or column not in r.schema.df:
+        return None
+    values = _values(r, column)
+    if not values or not any(values <= pair for pair in _FLAGS):
+        return None
+    keys = [w.key for w in r.words]
+    parts = ["".join(tokens(w.text)) for w in r.words]
+    found = []  # (first word, word after, whether written as "non-...")
+    i = 0
+    while i < len(parts):
+        for size in (1, 2):
+            said = "".join(parts[i:i + size]).removesuffix("s")
+            if said in (name, "non" + name):
+                found.append((i, i + size, said != name))
+                i += size - 1
+                break
+        i += 1
+    if len(found) != 1:
+        return None
+    (start, end, denied), = found
+    if not (denied or start and keys[start - 1] in ("on", "during", "for", "only")):
+        return None
+    if {*keys[max(start - 2, 1):start], *keys[end:end + 2]} & {"and", "or"}:  # "on holidays or weekends"
+        return None
+    measured = any(c != column and c in r.schema.numeric for _, c in r.columns)  # then no noun is left unexplained
+    return not denied if _plainly(r, set(range(start, end)), 0 if measured else 1) else None
+
+
+def _touches(params: dict, column: str) -> bool:
+    """Whether a step filters or splits by a column."""
+    filtered = [f.get("column") for key in ("filters", "part") for f in params.get(key, [])]
+    return column in filtered or column in strings([params.get(k) for k in _SHAPES])
+
+
+def _states_flag(r: Reading, f: dict) -> bool:
+    """A filter on a yes/no column that says what the question says: the right side of it, not its opposite."""
+    asked = _flag_asked(r, f.get("column"))
+    if asked is None or f.get("op") not in ("eq", "ne"):
+        return False
+    value, values = str(f.get("value")).strip().casefold().removesuffix(".0"), _values(r, f["column"])
+    if value not in values or f["op"] == "ne" and len(values) != 2:  # "is not 5" would keep every row
+        return False
+    return (value in _TRUTHS) == (asked if f["op"] == "eq" else not asked)
+
+
 def _invented(r: Reading, where: Restriction, steps: list[dict], earlier: list[dict]) -> list[str]:
     """Columns the plan filters on a value, and records it analyses, that the question never states."""
     numbers = {float(w.key.rstrip("%+")) for w in r.words if NUMBER.fullmatch(w.key)}
@@ -161,6 +267,12 @@ def _invented(r: Reading, where: Restriction, steps: list[dict], earlier: list[d
     found = []
     for item in steps:
         for f in [*item["params"].get("filters", []), *item["params"].get("part", [])]:
+            either = item["params"].get("filter_mode") == "any" and len(item["params"].get("filters", [])) > 1
+            if _states_flag(r, f) and not either:
+                continue
+            if _flag_asked(r, f.get("column")) is not None:  # the other side, even if an earlier answer used it
+                found.append(f["column"])
+                continue
             if f in earlier:
                 continue
             if f.get("op") in ("is_null", "not_null"):
@@ -216,12 +328,17 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
         return Review(plan, ["has filters or metrics in an unsupported shape"])
     schema, question = Schema(df, overview), revise(question, memory)
     plan = _as_written(plan, Reading(question, schema).uncertain)
-    plan, kept = _keep_earlier_rows(Reading(question, schema), plan, memory)
-    r = Reading(question, schema)
-    r.fix_keywords()
     earlier = _earlier(memory)
-    top = top_count(r)
-    where = restrict(r, previous=earlier, thresholds=True)
+
+    def read() -> tuple[Reading, tuple | None, Restriction]:
+        reading = Reading(question, schema)
+        reading.fix_keywords()
+        count = top_count(reading)
+        return reading, count, restrict(reading, previous=earlier, thresholds=True)
+
+    plan = _in_the_questions_words(plan, read()[2], df, overview)  # before earlier rows are added to it
+    plan, kept = _keep_earlier_rows(Reading(question, schema), plan, memory)
+    r, top, where = read()
     if refusal := where.problem or where.empty:
         return Review(plan, refusal=refusal)
     result = Review(plan, notes=["Kept the conditions of the previous result."] if kept else [])
@@ -251,6 +368,8 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
             problems.append(f"does not apply the question's conditions on {columns}")
     except (OpError, ValueError, TypeError, KeyError):
         pass  # an invalid filter is reported when its step runs
+    if ignored := [c for c in schema.columns if _flag_asked(r, c) is not None and not any(_touches(p, c) for p in params)]:
+        problems.append(f"leaves out the question's condition on {', '.join(ignored)}")
     if extra := _invented(r, where, steps, earlier):
         problems.append(f"adds conditions the question does not state ({', '.join(extra)})")
     for wanted in where.having:
@@ -291,5 +410,102 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
     if not covers(r, plan, listings=True):
         problems.append("leaves out a column or name the question mentions")
     elif unapplied(r, plan):
-        problems.append("does not apply part of the question's wording")
+        problems.append(_WORDING)
+    if problems == [_WORDING] and (asked := _unnamed_comparison(r, result.plan)):
+        result.problems, result.confirm = [], asked
     return result
+
+
+_WORDING = "does not apply part of the question's wording"
+
+
+def _unnamed_comparison(r: Reading, plan: dict) -> str | None:
+    """The question to put when a plan's only fault is a comparison whose column the words do not name ("a
+    final grade above 15" for G3). The number and direction are the user's; the column is the provider's
+    reading, so the user decides. None when anything else is left unexplained."""
+    trial = r.copy()
+    filters = [f for s in steps_of(plan) for f in s["params"].get("filters", [])]
+    phrases = comparisons(trial)
+    for start, end, bounds in phrases:
+        if not all(any(f.get("op") == op and f.get("value") == value and f.get("column") in r.schema.numeric for f in filters)
+                   for op, value in bounds):
+            return None
+        trial.consume(start, end)
+    if not phrases or unapplied(trial, plan) or not covers(trial, plan, listings=True):
+        return None
+    keys = [w.key for w in r.words]
+    skip: set[int] = set()
+    for start, end, _ in phrases:  # "with a final grade above 15": the unnamed column sits between "with" and the number
+        j = start - 1
+        while j >= 0 and start - j <= 5 and keys[j] not in _HAVING:
+            j -= 1
+        if j < 0 or keys[j] not in _HAVING:
+            return None
+        skip.update(range(j + 1, end))
+    if not _plainly(r, skip, 1) or not (described := offerable(r.text, plan)):
+        return None
+    start, end, _ = phrases[0]
+    return f"Your words do not name the column meant by “{r.span(start, end)}”. Should I {described}?"
+
+
+_HAVING = ("with", "has", "have", "whose", "where", "got")
+
+
+def offerable(question: str, plan: dict) -> str | None:
+    """The plan as a sentence to agree to, or None when "yes" could not be an informed answer: the question
+    denies something, which a glance at the offer would not check, or a part of the plan has no wording."""
+    if _DENIES.search(question.lower()):
+        return None
+    sentences = [_in_words(item["operation"], item["params"]) for item in steps_of(plan)]
+    return ", then ".join(sentences) if all(sentences) else None
+
+
+def _figure(metric: dict) -> str | None:
+    agg, target = metric.get("agg"), metric.get("target")
+    if metric.keys() - {"agg", "target"} or agg not in _METRICS and agg != "count_rows":
+        return None
+    return "number of rows" if agg == "count_rows" else f"{_METRICS[agg]} of {target}" if target else None
+
+
+def _in_words(operation: str, params: dict) -> str | None:
+    """One step as a short instruction. Every parameter must find its way into it."""
+    left = dict(params)
+    take = left.pop
+    filters, mode = take("filters", None), take("filter_mode", "all")
+    where = f" where {describe(filters, mode)}" if filters else ""
+    if operation == "lookup_rows":
+        columns, by, down, limit = take("columns", None), take("sort_by", None), take("sort_desc", False), take("limit", None)
+        text = "list the records" + (f" showing {', '.join(strings(columns))}" if columns else "") + where
+        text += f", sorted by {by}{' from the largest' if down else ''}" if by else ""
+        text += f", at most {limit} shown" if limit else ""
+    elif operation in ("aggregate", "group_aggregate"):
+        metrics = take("metrics", None) or [{k: take(k) for k in ("agg", "target") if k in left}]
+        figures = [_figure(m) for m in metrics]
+        if not all(figures):
+            return None
+        text = f"compute the {' and '.join(figures)}"
+        if operation == "group_aggregate":
+            keys, order, top = take("group_by", None), take("order", "desc"), take("top_n", None)
+            if order not in ("asc", "desc"):
+                return None
+            text += f" for each {', '.join(strings(keys))}" + where
+            end = "lowest" if order == "asc" else "highest"
+            text += f", keeping only the {top} {end}" if top else ", lowest first" if order == "asc" else ""
+        else:
+            text += where
+    elif operation == "chart":
+        kind, x, y, color = take("chart_type", None), take("x", None), take("y", None), take("color", None)
+        agg, top, sort = take("agg", None), take("top_n", None), take("sort", None)
+        take("title", None)
+        if y and not agg and kind not in ("scatter", "box", "violin", "histogram"):
+            return None  # the figure drawn would depend on a default the sentence does not name
+        shown = _figure({"agg": agg, "target": y}) if agg and agg != "count" else "number of rows" if agg else y
+        if agg and not shown:
+            return None
+        text = f"draw a {kind} chart of {f'{shown} by {x}' if shown and x else shown or x}"
+        text += (f", split by {color}" if color else "") + where
+        text += f", keeping only {top}" if top else ""
+        text += ", smallest first" if sort == "ascending" else ""
+    else:
+        return None
+    return None if left else text

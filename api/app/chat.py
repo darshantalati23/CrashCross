@@ -22,13 +22,13 @@ from .intent_compare import answer_identifier, answer_open, comparison_requested
 from .memory import MAX_REPEATS, Memory, interpret_reply
 from .narrate import INTERPRET_SYSTEM, checked_interpretation, evidence_for_ai, explain, grounded  # noqa: F401
 from .operations import OPERATIONS, OpError, run_operation
-from .plans import MAX_STEPS, TIME_BUDGET_SECONDS, StepError, check_steps, decline, fill, plan as make_plan, step, steps_of
+from .plans import MAX_STEPS, TIME_BUDGET_SECONDS, StepError, check_steps, clarify, decline, fill, plan as make_plan, step, steps_of
 from .privacy import mask_question, private_columns, restore, schema_for_provider
 from .providers import (PROVIDERS, ChatProviderError, ChatUnavailable, Provider, get_provider, resolve_key,  # noqa: F401
                         resolve_model, GEMINI_DEFAULT_MODEL)
 from .reading import Schema
 from .util import calculate, limiter
-from .verify import review
+from .verify import offerable, review
 
 _verified_models: dict[tuple[str, str], tuple[float, dict]] = {}
 _provider_slots = asyncio.Semaphore(3)
@@ -216,9 +216,19 @@ def _parse_plan(text: str) -> dict:
     options = data.get("options", [])
     if not isinstance(options, list) or len(options) > 4 or any(not isinstance(option, str) for option in options):
         raise ValueError("A clarification requires up to four text options.")
-    for item in data.get("steps", [data]) if kind == "plan" else ():  # a null parameter means "not set"
-        item["params"] = {name: value for name, value in item["params"].items() if value is not None}
+    for item in data.get("steps", [data]) if kind == "plan" else ():
+        item["params"] = _tidy(item["operation"], item["params"])
     return data
+
+
+def _tidy(operation: str, params: dict) -> dict:
+    """Provider habits the operations would reject although the meaning is plain."""
+    params = {name: value for name, value in params.items() if value is not None}  # a null means "not set"
+    if operation == "group_aggregate" and params.get("order") in ("top", "bottom"):  # `rank`'s words for it
+        params["order"] = "desc" if params["order"] == "top" else "asc"
+    if operation == "lookup_rows" and isinstance(params.get("columns"), list) and len(params["columns"]) > 20:
+        del params["columns"]  # "every column": the usual listing, which also shows the filtered ones
+    return params
 
 
 def _reply(plan: dict, question: str, memory: Memory) -> dict:
@@ -312,6 +322,9 @@ async def _ai_plan(question: str, df, overview: dict, memory: Memory, byok_key: 
             if found.refusal:
                 reply = decline(found.refusal)
                 break
+            if found.confirm:
+                reply = _to_confirm(found.confirm, {**found.plan, **({"notes": found.notes} if found.notes else {})})
+                break
             if not found.problems:
                 reply = {**found.plan, **({"notes": found.notes} if found.notes else {})}
                 break
@@ -319,6 +332,30 @@ async def _ai_plan(question: str, df, overview: dict, memory: Memory, byok_key: 
             reply = decline(f"The AI's plan was not run because it {faults}. Try naming the columns and conditions directly.")
             retry = f"\nYour previous plan was rejected: it {faults}. Return a corrected JSON object."
     return reply, {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
+
+
+def _to_confirm(question: str, plan: dict) -> dict:
+    """Offer a plan whose reading of a column the words do not settle. Nothing runs until the user agrees."""
+    plan = {**plan, "notes": [*plan.get("notes", []), "Run as you confirmed it; the column was the AI's reading of your words."]}
+    return clarify(question, ["Yes, run that", "No thanks"], [plan, None], kind="offer")
+
+
+async def _propose_column(refusal: dict, question: str, df, overview: dict, memory: Memory, byok_key: str | None,
+                          provider: str | None, model: str | None) -> tuple[dict, dict]:
+    """"Revenue per employee" in a file without that word: a provider may know which column is meant, but only
+    the user can say. Anything short of a checked plan leaves the local refusal."""
+    try:
+        suggested, used = await _ai_plan(question, df, overview, memory, byok_key, provider, model)
+    except (ChatProviderError, ChatUnavailable):
+        return refusal, {}
+    if suggested["type"] != "plan":
+        return (suggested, used) if suggested.get("plans") else (refusal, {})
+    # "Per" something means a figure for each of it, so a plan that splits by nothing is not a reading of it.
+    split = any(item["params"].get("group_by") or item["operation"] == "chart" and item["params"].get("x")
+                for item in steps_of(suggested))
+    if not (split and (described := offerable(question, suggested))):
+        return refusal, {}
+    return _to_confirm(f"No column is called “{refusal['unit']}”. Should I {described} instead?", suggested), used
 
 
 async def plan_cleaning(question: str, df, overview: dict, byok_key: str | None, provider: str | None,
@@ -476,7 +513,9 @@ async def _answer(question: str, df, overview: dict, memory: Memory, byok_key: s
             return {"question": question, **_asked(memory.pending)}
         plan = plan or await calculate(local_plan, question, view, overview, memory)
     provider_used: dict = {}
-    if plan is None:
+    if plan and plan.get("unit") and allow_ai:
+        plan, provider_used = await _propose_column(plan, question, view, overview, memory, byok_key, provider, model)
+    elif plan is None:
         if not allow_ai:
             return {"question": question, "type": "decline",
                     "message": "Local chat couldn't turn this question into an analysis. Try naming the columns and conditions, or allow AI assistance."}
@@ -485,7 +524,7 @@ async def _answer(question: str, df, overview: dict, memory: Memory, byok_key: s
             return {"question": question, "type": "clean"}
         if plan["type"] == "error":
             return {"question": question, **plan}
-        if plan["type"] == "clarify":
+        if plan["type"] == "clarify" and not plan.get("plans"):  # the provider's own question
             plan = {**plan, "kind": "ai"}
             if comparison_requested(question):
                 plan["message"], plan["options"] = "Which column identifies the entity, and which dataset rows form the reference cohort?", []
