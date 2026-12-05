@@ -252,6 +252,8 @@ class Reading:
                         continue
                 elif n == 1 and keys[0] in ("a", "i", "in", "of", "the", "is", "or", "by"):
                     continue
+                if n == 1 and keys[0] in ("higher", "lower") and self._compares(i):
+                    continue
                 self.columns.append((i, column))
                 self.spans[i] = i + n
                 self.consume(i, i + n)
@@ -349,6 +351,16 @@ class Reading:
     def late_names(self) -> None:
         """Looser pass (single words, spelling slips) once the question is known to be about a record."""
         self._names(strict=False)
+
+    def _compares(self, at: int) -> bool:
+        """"Higher or lower", "higher than": a comparison, not a column called "higher". Never after "by"."""
+        keys = [w.key for w in self.words]
+        before, after = keys[max(at - 2, 0):at], keys[at + 1:at + 3]
+        if before[-1:] == ["by"]:
+            return False
+        pair = ("higher", "lower")
+        return after[:1] == ["than"] or after[:1] == ["or"] and after[1:] != [] and after[1] in pair \
+            or before[-1:] == ["or"] and len(before) == 2 and before[0] in pair
 
     def _category_values(self) -> None:
         values = self.schema.values
