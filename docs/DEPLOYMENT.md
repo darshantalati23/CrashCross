@@ -84,7 +84,7 @@ To rotate a key later, edit that variable and select **Save and deploy** again; 
 The restarted backend clears in-memory upload sessions, so re-upload the dataset if necessary.
 Rows search, visualisations and the supported local chat prompts remain available without provider quota.
 
-For GroqCloud, set one `GROQ_API_KEY` value. Under **Chat → Provider settings**, choose **Groq → Auto → Check key & model**. A local synthetic smoke test verified Groq. Test a production host separately because regional availability and quotas can differ. With `ALLOW_BYOK=true`, a personal Groq key overrides the server key on individual requests from that tab.
+For GroqCloud, set one `GROQ_API_KEY` value. Under **Chat → Chat settings** (beside the question box), choose **Groq → Auto → Check key & model**. A local synthetic smoke test verified Groq. Test a production host separately because regional availability and quotas can differ. With `ALLOW_BYOK=true`, a personal Groq key overrides the server key on individual requests from that tab.
 
 The checked-in blueprint enables auto-deploy (`autoDeploy: true`). Confirm the actual service's linked
 branch and **Auto-Deploy: On Commit** setting in Render; pushing backend changes under `api/` triggers
@@ -97,6 +97,12 @@ Render Free limits ([docs](https://render.com/docs/free), checked 2026-11-20): 0
 service sleeps after 15 minutes idle and takes about a minute to wake. There are 750 instance-hours per
 month, the filesystem is ephemeral, and Render may restart the service at any time. Render says not to use
 it for production. Any sleep, restart or redeploy deletes all EDAgent sessions; the UI explains this.
+
+## Public dataset library
+
+No new environment variables, services or build steps. The API needs outbound HTTPS to `archive.ics.uci.edu` for the four
+fetched datasets; the three bundled ones work without it. After deploying, open one bundled and one fetched dataset. A
+restart empties the small download cache, and the next choice fetches again.
 
 ## Vercel Hobby — dashboard settings
 
@@ -146,7 +152,7 @@ Smoke checklist, in order:
 
 1. API: `/api/health` returns `status: ok`; Groq reads `configured` (or `not_configured` without a key).
 2. Web: `/` and one research chapter look as before; `/edagent` shows **API connected**.
-3. **Try sample dataset**; move between the section tabs with the arrow keys.
+3. **Explore public datasets → Assessment demo → Analyse**; move between the section tabs with the arrow keys.
 4. Chat: “average Total by Section”, then “make it a pie chart”; “compare Maya with the class”; “histogram of Total”.
 5. Upload a CSV whose rows end in a comma: columns line up. Add one extra value to a row: refused, naming the row.
 6. Generate a quick and a detailed report and open the print dialog.

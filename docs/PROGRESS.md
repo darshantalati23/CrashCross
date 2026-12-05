@@ -2,6 +2,19 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-05 — EDAgent Phase 3B: matching, compact chat and public datasets
+
+- Branch `feature/edagent-smart-search-and-dataset-library`; not merged or deployed.
+- Rows offers Matches, Contains and Starts with on one matching engine. Numbers inside labels are never changed;
+  filters substitute only one clear label for “is”, and otherwise ask. Fixed a server error on “average Marks for
+  Section 2”.
+- Chat is a compact workspace with a composer that stays in reach, a short consent notice and settings behind one button.
+- Public library of seven datasets (three bundled, four fetched from UCI with pinned hashes), with preview, provenance,
+  examples, saved-copy and expiry support.
+- Fixed eight findings of an independent review (search cache race, guessed exclusions in AI plans, units beside
+  numbers, filtered-out labels, suggestion cost, late loads, a row note, malformed bodies).
+- See VALIDATION for tests, live-source checks and measurements.
+
 ## 2026-12-05 — EDAgent Phase 3 practical chat and reports
 
 - Groq is offered in Chat with first-use consent. Local planning runs first and interpretation has its own consent.

@@ -30,7 +30,8 @@
 | Query execution | Stable analytical roles, bounded operations and full-table entity resolution | Descriptive findings come directly from typed evidence, including missingness, ties and reference denominators |
 | Local analyses | Rows, charts, chat questions, automatic analysis and reports use the same deterministic functions | They work without a provider and spend no quota |
 | Statistics and reports | A few tests in NumPy; reports as self-contained HTML with server-drawn SVG, printed to PDF by the browser | No SciPy, headless browser or paid PDF service on a 512 MB instance |
-| Saved work | Optional IndexedDB copy of the file and result descriptions; the server recomputes on resume | Survives free-tier restarts without a database or stored results |
+| Saved work | Optional IndexedDB copy of the file (or a public dataset's id and version) and result descriptions; the server recomputes on resume | Survives free-tier restarts without a database or stored results |
+| Public datasets | One manifest; three tiny files bundled, four fetched from UCI when chosen, each pinned by SHA-256 | Useful without a download, with about 20 KB in Git, no new service and no persistent cache |
 
 ## Frontend structure
 
@@ -43,7 +44,8 @@
 
 ## Backend structure (`api/app`)
 
-`main.py` routes and error shape (`{"error": {"code", "message"}}`) · `ingest.py` parsing + limits ·
+`main.py` routes and error shape (`{"error": {"code", "message"}}`) · `library.py` and `public_data/` the public dataset
+catalogue and loader · `ingest.py` parsing + limits ·
 `profile.py` analytical roles and quality checks · `filters.py` and `scope.py` filtering and global filters ·
 `entities.py` name, value and column resolution · `reading.py` the slots in a question · `conditions.py` which rows it
 speaks of · `intent.py` local table plans and follow-ups, with `intent_charts.py`, `intent_compare.py` and the shared
