@@ -35,16 +35,16 @@ def _finding(section: str, title: str, summary: str, score: float, *, columns, m
 class _Frame:
     """The columns an analysis may use, from their roles, with a bounded row sample."""
 
-    def __init__(self, df: pd.DataFrame, ov: dict):
+    def __init__(self, df: pd.DataFrame, ov: dict, *, focus=(), quick: bool = False):
         self.rows = len(df)
         self.df = df.sample(MAX_ROWS, random_state=0).sort_index() if len(df) > MAX_ROWS else df
         info = {c["name"]: c for c in ov["column_info"]}
         self.info = info
         usable = [c for c in df.columns if c in info and info[c].get("unique", 0) > 1]
-        complete = lambda c: info[c].get("missing", 0)
-        self.numeric = sorted((c for c in usable if info[c]["kind"] == "numeric"), key=complete)[:MAX_NUMERIC]
+        priority = lambda c: (c not in focus, info[c].get("missing", 0))
+        self.numeric = sorted((c for c in usable if info[c]["kind"] == "numeric"), key=priority)[:8 if quick else MAX_NUMERIC]
         self.groups = sorted((c for c in usable if info[c]["kind"] in ("categorical", "boolean")
-                              and info[c]["unique"] <= MAX_LEVELS), key=complete)[:MAX_CATEGORICAL]
+                              and info[c]["unique"] <= MAX_LEVELS), key=priority)[:6 if quick else MAX_CATEGORICAL]
         self.dates = [c for c in usable if info[c]["kind"] == "datetime"]
         self.derived = {name: c["derived_from"] for name, c in info.items() if c.get("derived_from")}
         self.values = {c: pd.to_numeric(self.df[c], errors="coerce").astype(float) for c in self.numeric}
@@ -311,8 +311,13 @@ def analyse(df: pd.DataFrame, ov: dict, *, depth: str = "quick", objective: str 
     """Ranked findings. Tested relationships are kept only when their effect is material and, where a
     p-value exists, it survives adjustment for the number of tests run."""
     deadline = monotonic() + TIME_BUDGET_SECONDS
-    frame = _Frame(df, ov)
-    tested = _numeric_pairs(frame, deadline) + _group_differences(frame, deadline) + _category_pairs(frame, deadline) + _trends(frame)
+    focus = objective_columns(objective, list(df.columns))
+    frame = _Frame(df, ov, focus=focus, quick=depth == "quick")
+    tested = _numeric_pairs(frame, deadline) + _group_differences(frame, deadline)
+    if depth == "detailed" and monotonic() <= deadline:
+        tested += _category_pairs(frame, deadline)
+        if monotonic() <= deadline:
+            tested += _trends(frame)
     findings = _quality(frame, ov) + _distributions(frame)
     for (item, _), p in zip(tested, adjust([p for _, p in tested])):
         if item is None or (p is not None and p >= .05):
@@ -320,20 +325,47 @@ def analyse(df: pd.DataFrame, ov: dict, *, depth: str = "quick", objective: str 
         if p is not None:
             item["p_adjusted"] = p
         findings.append(item)
-    focus = objective_columns(objective, list(df.columns))
-    for item in findings:
-        if set(focus) & set(item["columns"]):
-            item["score"] += .5
-    findings.sort(key=lambda item: -item["score"])
+    focus_set = set(focus)
+    findings.sort(key=lambda item: (focus_set.isdisjoint(item["columns"]), -item["score"]))
     limitations = ["Findings are associations and descriptions of this file only; they do not establish causes or predict new data.",
                    "p-values are adjusted for multiple testing (Benjamini-Hochberg) and use large-sample approximations.", *frame.sample_note()]
-    if len([c for c in ov["column_info"] if c["kind"] == "numeric"]) > MAX_NUMERIC:
-        limitations.append(f"Only the {MAX_NUMERIC} most complete numeric columns were compared.")
+    if sum(c["kind"] == "numeric" and c["unique"] > 1 for c in ov["column_info"]) > len(frame.numeric):
+        limitations.append(f"Compared {len(frame.numeric)} numeric columns, prioritising named and more complete measurements.")
+    if depth == "quick":
+        limitations.append("Quick screens numeric relationships and group differences. Detailed also checks categorical associations and time trends when the data support them.")
     if monotonic() > deadline:
         limitations.append("The time budget was reached, so some column pairs were not tested.")
     limit = DETAILED_FINDINGS if depth == "detailed" else QUICK_FINDINGS
     return {"findings": findings[:limit], "total": len(findings), "focus": focus, "tests": sum(p is not None for _, p in tested),
             "limitations": limitations}
+
+
+def overview_highlights(ov: dict) -> list[str]:
+    """Plain-language observations from the existing profile, without another data scan."""
+    rows, columns = ov["rows"], ov["column_info"]
+    if not rows:
+        return []
+    notes = []
+    numeric = [c for c in columns if c["kind"] == "numeric" and c.get("stats", {}).get("median") is not None]
+    if numeric:
+        measure = min(numeric, key=lambda c: (not bool(c.get("derived_from")),
+                                              not ("total" in tokens(c["name"]) or ADDITIVE_NAMES.search(c["name"])), c["missing"]))
+        stats = measure["stats"]
+        notes.append(f"{measure['name']} has a median of {stats['median']:,.4g} across {rows - measure['missing']:,} recorded values. "
+                     f"The middle half runs from {stats['q1']:,.4g} to {stats['q3']:,.4g}.")
+    categories = [c for c in columns if c.get("role") != "entity" and c.get("top_values") and 1 < c["unique"] <= MAX_LEVELS]
+    if categories:
+        category = max(categories, key=lambda c: c["top_values"][0]["count"])
+        top = category["top_values"][0]
+        notes.append(f"In {category['name']}, “{top['value']}” is the most frequent value "
+                     f"({top['count']:,} of {rows - category['missing']:,} recorded values).")
+    gap = max(columns, key=lambda c: c["missing"], default=None)
+    if gap and gap["missing"]:
+        notes.append(f"{gap['name']} has the most missing values ({gap['missing']:,} of {rows:,} rows).")
+    date = next((c for c in columns if c["kind"] == "datetime" and c["unique"] > 1), None)
+    if date:
+        notes.append(f"{date['name']} covers {date['stats']['min'][:10]} through {date['stats']['max'][:10]}.")
+    return notes
 
 
 # ---- operations -----------------------------------------------------------------------------------

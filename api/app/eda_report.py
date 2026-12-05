@@ -14,19 +14,20 @@ import pandas as pd
 
 from . import bins as banding
 from .charts import ChartError, build_chart
-from .eda import analyse, unusual_values
+from .eda import analyse, op_associations, overview_highlights, unusual_values
+from .filters import OpError
 from .ingest import DATE_FORMATS, analysis_view
 from .profile import build_overview
 from .report import _esc, _table
 from .svg import render
 from .util import clean
 
-# Per depth: charts attached to findings, summary histograms, summary bar charts, listed key insights.
-DEPTHS = {"quick": (6, 3, 2, 5), "detailed": (20, 8, 6, 10)}
+# Per depth: charts attached to findings, summary histograms and summary bar charts.
+DEPTHS = {"quick": (3, 2, 1), "detailed": (8, 4, 2)}
 SECTIONS = {"summary": "Executive summary", "overview": "Dataset overview", "quality": "Data quality",
             "distributions": "Distributions", "relationships": "Relationships", "groups": "Group comparisons",
             "trends": "Trends over time", "outliers": "Outliers", "statistics": "Statistical findings",
-            "insights": "Key insights", "limitations": "Limitations", "conclusions": "Conclusions",
+            "limitations": "Limitations", "conclusions": "Conclusions",
             "reproducibility": "Reproducibility"}
 _SECTION_OF = {"quality": "quality", "distribution": "distributions", "relationship": "relationships",
                "group": "groups", "temporal": "trends", "outlier": "outliers"}
@@ -99,16 +100,18 @@ def _finding_html(finding: dict, figures: _Figures, charted: set[str]) -> str:
 
 
 # ---- charts and descriptive tables ----------------------------------------------------------------
-def _numeric_rows(view: pd.DataFrame, ov: dict) -> tuple[list[dict], list[dict]]:
+def _numeric_rows(view: pd.DataFrame, ov: dict, detailed: bool) -> tuple[list[dict], list[dict]]:
     """Summary statistics and unusual-value counts for every numeric column."""
     summary, unusual = [], []
-    for c in (c for c in ov["column_info"] if c["kind"] == "numeric"):
-        x = pd.to_numeric(view[c["name"]], errors="coerce").dropna().astype(float)
-        if not len(x):
+    for c in (c for c in ov["column_info"] if c["kind"] == "numeric" and c.get("stats")):
+        s = c["stats"]
+        n = ov["rows"] - c["missing"]
+        summary.append({"column": c["name"], "values": n, "missing": c["missing"], "mean": s["mean"], "std dev": s["std"],
+                        "min": s["min"], "Q1": s["q1"], "median": s["median"], "Q3": s["q3"], "max": s["max"]})
+        if not detailed or n < 10 or len(unusual) == 25:
             continue
-        q1, median, q3 = x.quantile([.25, .5, .75])
-        summary.append({"column": c["name"], "values": len(x), "missing": c["missing"], "mean": x.mean(), "std dev": x.std(),
-                        "min": x.min(), "Q1": q1, "median": median, "Q3": q3, "max": x.max()})
+        x = pd.to_numeric(view[c["name"]], errors="coerce").dropna().astype(float)
+        q1, q3 = s["q1"], s["q3"]
         far = unusual_values(x)
         outside = x[(x < q1 - 1.5 * (q3 - q1)) | (x > q3 + 1.5 * (q3 - q1))]
         unusual.append({"column": c["name"], "values": len(x), "robust z above 3.5": "not assessed" if far is None else len(far),
@@ -117,18 +120,54 @@ def _numeric_rows(view: pd.DataFrame, ov: dict) -> tuple[list[dict], list[dict]]
     return clean(summary), clean(unusual)
 
 
-def _category_rows(view: pd.DataFrame, ov: dict) -> list[dict]:
+def _category_rows(ov: dict) -> list[dict]:
     rows = []
-    for c in (c for c in ov["column_info"] if c["kind"] in ("categorical", "boolean")):
-        counts = view[c["name"]].value_counts()
-        if not len(counts):
-            continue
-        repeats = c["unique"] <= counts.sum() / 2  # with nearly distinct labels, naming a "most frequent" one says nothing
+    for c in (c for c in ov["column_info"] if c.get("top_values") and c.get("role") != "entity"):
+        count = ov["rows"] - c["missing"]
+        top = c["top_values"][0]
+        repeats = c["unique"] <= count / 2  # a leading label says little if almost every value differs
         rows.append({"column": c["name"], "distinct": c["unique"], "missing": c["missing"],
-                     "most frequent": str(counts.index[0]) if repeats else "mostly different values",
-                     "count": int(counts.iloc[0]) if repeats else None,
-                     "share %": 100 * counts.iloc[0] / counts.sum() if repeats else None})
+                     "most frequent": str(top["value"]) if repeats else "mostly different values",
+                     "count": top["count"] if repeats else None,
+                     "share %": 100 * top["count"] / count if repeats else None})
     return clean(rows)
+
+
+def _missing_patterns(view: pd.DataFrame, ov: dict) -> str:
+    columns = sorted((c for c in ov["column_info"] if c["missing"]), key=lambda c: -c["missing"])[:8]
+    if len(columns) < 2 or len(view) < 10:
+        return ""
+    # Only missingness flags are grouped. A pattern never exposes the values of a record.
+    flags = view[[c["name"] for c in columns]].isna()
+    incomplete = flags.loc[flags.any(axis=1)]
+    counts = incomplete.value_counts().head(5)
+    rows = [{"missing together": ", ".join(c for c, missing in zip(flags, pattern) if missing), "rows": int(count)}
+            for pattern, count in counts.items()]
+    if not rows:
+        return ""
+    return (f"<h3>Missingness patterns</h3><p>Most frequent combinations among the {len(columns)} columns with the most missing values. "
+            f"{len(incomplete):,} of {len(view):,} rows have a gap in at least one of these columns.</p>"
+            + _table(list(rows[0]), rows))
+
+
+def _target_associations(view: pd.DataFrame, ov: dict, focus: list[str]) -> str:
+    for target in focus:
+        try:
+            result = op_associations(view, ov, {"target": target, "top_n": 15})
+        except OpError:
+            continue
+        table = result["table"]
+        strongest = next((row for row in table["rows"] if row["built_in"] == "no"), None)
+        lead = (f"The highest-ranked observed association is with {strongest['variable']} "
+                f"({strongest['measure']} = {strongest['value']:.3g}, {strongest['n']:,} usable rows). "
+                if strongest else "The compared columns are linked to the target by construction. ")
+        if strongest and (p := strongest["p_adjusted"]) is not None and p >= .05:
+            lead += "This comparison did not meet the 0.05 adjusted threshold. "
+        return (f"<h3>Associations with {_esc(target)}</h3><p>{_esc(lead)}"
+                f"{len(table['rows'])} of {result['total_results']} comparisons are shown. "
+                "Built-in relationships are mathematical links. Association alone cannot establish a cause.</p>"
+                + _table(table["columns"], table["rows"]) + _list([_esc(n) for n in result["notes"] if "sample" in n]))
+    return "<p>The named columns lack enough comparable data for an objective-focused association analysis.</p>" if focus else ""
 
 
 # ---- sections -------------------------------------------------------------------------------------
@@ -147,10 +186,7 @@ def _executive(ov: dict, report: dict, scope: dict | None, objective: str | None
         else:
             focus = f"no finding involving {named} passed the reporting thresholds"
         items.append(_esc(f"Objective: “{objective}” — {focus}."))
-    top = report["findings"][:3]
-    items += [f"<b>{_esc(f['title'])}.</b> {_esc(f['summary'])} ({_link(f)})" for f in top]
-    if not top:
-        items.append("No finding passed the reporting thresholds.")
+    items += [_esc(line) for line in overview_highlights(ov)]
     return _list(items)
 
 
@@ -159,11 +195,6 @@ def _conclusions(findings: list[dict]) -> str:
     if not findings:
         return ("<p>No quality problem or material pattern passed the thresholds. That does not show there is none: "
                 "small groups, rare values and relationships that are not monotonic can be missed.</p>")
-    patterns = [f for f in findings if f["section"] != "quality"]
-    parts = []
-    if patterns:
-        parts.append(f"<p>The highest-ranked pattern is <b>{_esc(patterns[0]['title'])}</b> ({_link(patterns[0])}): "
-                     f"{_esc(patterns[0]['summary'])}</p>")
     checks = {"quality": "Resolve or explain the data-quality item “{title}” before relying on affected results",
               "outlier": "Check the values behind “{title}” against the source records",
               "distribution": "Choose summaries that suit the shape reported in “{title}”",
@@ -175,18 +206,23 @@ def _conclusions(findings: list[dict]) -> str:
         if f["section"] not in seen:
             seen.add(f["section"])
             steps.append(f"{_esc(checks[f['section']].format(title=f['title']))} ({_link(f)}).")
-    return "".join(parts) + "<p>Suggested next checks:</p>" + _list(steps, "ol")
+        if len(steps) == 2:
+            break
+    return _list(steps, "ol")
 
 
 def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format: str, depth: str = "quick",
                  objective: str | None = None, scope: dict | None = None, notes: list[str] = ()) -> str:
     """A complete HTML document. `df` and `overview` are the session's rows under the global filters."""
-    finding_charts, histograms, bars, insights = DEPTHS[depth]
+    finding_charts, histograms, bars = DEPTHS[depth]
+    detailed = depth == "detailed"
     view = analysis_view(df)
     ov = overview if len(view) == overview["rows"] else build_overview(view)
     report = analyse(view, ov, depth=depth, objective=objective)
     findings = report["findings"] = [{**f, "id": f"F{i}"} for i, f in enumerate(report["findings"], 1)]
     charted = {f["id"] for f in [f for f in findings if f["chart"]][:finding_charts]}
+    # A finding's plot takes precedence over a generic chart of the same column.
+    charts_in_findings = {(f["chart"]["chart_type"], f["chart"].get("x")) for f in findings if f["id"] in charted}
     figures = _Figures(view)
     body: dict[str, list[str]] = {key: [] for key in SECTIONS}
 
@@ -207,51 +243,45 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
         body["quality"].append("<p>Noted while reading the file:</p>" + _list([_esc(n) for n in notes]))
     warnings = [f"<b>{_esc(w['column'] or 'Dataset')}</b> — {_esc(w['message'])}" for w in ov["warnings"]]
     body["quality"].append(_list(warnings) or "<p>The automatic checks raised no quality warnings.</p>")
-    if ov["missing_cells"]:
+    if ov["missing_cells"] and ("missing", None) not in charts_in_findings:
         body["quality"].append(figures.draw({"chart_type": "missing"}))
     add_findings("quality")
+    if detailed and (patterns := _missing_patterns(view, ov)):
+        body["quality"].append(patterns)
 
-    summary, unusual = _numeric_rows(view, ov)
-    categories = _category_rows(view, ov)
+    summary, unusual = _numeric_rows(view, ov, detailed)
+    categories = _category_rows(ov)
     if summary:
         body["distributions"].append("<h3>Numeric columns</h3>" + _table(list(summary[0]), summary, 60, rest=_NOWHERE_ELSE))
     if categories:
         body["distributions"].append("<h3>Categories</h3>" + _table(list(categories[0]), categories, 60, rest=_NOWHERE_ELSE))
     # Columns the objective names are charted first.
     first = lambda names: sorted(names, key=lambda name: name not in report["focus"])
+    distributions = [row["column"] for row in summary if ("histogram", row["column"]) not in charts_in_findings]
     body["distributions"] += [figures.draw({"chart_type": "histogram", "x": name, **banding.suggested(view[name])})
-                              for name in first([row["column"] for row in summary])[:histograms]]
-    small = [row["column"] for row in categories if 1 < row["distinct"] <= 20]
+                              for name in first(distributions)[:histograms]]
+    small = [row["column"] for row in categories if 1 < row["distinct"] <= 20 and ("bar", row["column"]) not in charts_in_findings]
     body["distributions"] += [figures.draw({"chart_type": "bar", "x": name}) for name in first(small)[:bars]]
     add_findings("distributions")
 
-    numeric = first([row["column"] for row in summary])[:12]
-    if len(numeric) > 1:
+    numeric = first([c["name"] for c in ov["column_info"] if c["kind"] == "numeric" and c["unique"] > 1 and not c.get("derived_from")])[:12]
+    if detailed and len(numeric) > 1:
         body["relationships"].append(figures.draw({"chart_type": "heatmap", "columns": numeric}))
     for section in ("relationships", "groups", "trends"):
         add_findings(section)
+    if detailed and report["focus"]:
+        body["relationships"].append(_target_associations(view, ov, report["focus"]))
 
     if unusual:
         body["outliers"].append(_table(list(unusual[0]), unusual, 60, rest=_NOWHERE_ELSE)
                                 + "<p class='muted'>An unusual value is a prompt to check it, not proof of an error.</p>")
     add_findings("outliers")
 
-    tested = [f for f in findings if f["section"] in ("relationship", "group", "temporal")]
-    body["statistics"].append(f"<p>{report['tests']:,} tests were run across column pairs, group comparisons and trends. A result is "
-                              "reported only when its effect is material and, where a p-value applies, it survives adjustment for "
-                              "all of those tests.</p>")
-    if tested:
-        body["statistics"].append(_table(["finding", "columns", "method", "result", "adjusted p", "based on"], [
-            {"finding": f["id"], "columns": " × ".join(f["columns"]), "method": f["method"], "result": f["summary"],
-             "adjusted p": f"{f['p_adjusted']:.3g}" if "p_adjusted" in f else "not computed", "based on": f["population"]}
-            for f in tested], 60, rest=_NOWHERE_ELSE))
-    else:
-        body["statistics"].append("<p>No tested relationship passed the thresholds.</p>")
-
-    body["insights"].append(_list([f"<b>{_esc(f['title'])}</b> — {_esc(f['summary'])} ({_link(f)})" for f in findings[:insights]], "ol")
-                            or "<p>No finding passed the reporting thresholds.</p>")
-    if report["total"] > len(findings):
-        body["insights"].append(f"<p class='muted'>{len(findings)} of {report['total']} findings are included in this report.</p>")
+    if detailed and report["tests"]:
+        body["statistics"].append(f"<p>{report['tests']:,} screening tests supported p-values. The findings give adjusted p-values, effect "
+                                  "sizes and usable sample sizes where available. Objective-focused estimates use a separate adjustment.</p>")
+    if detailed and not (report["tests"] or unusual or report["focus"]):
+        body["limitations"].append("<p>Too few comparable observations or varying columns supported deeper analysis.</p>")
 
     limits = [*report["limitations"],
               "The report is produced from the file alone; it does not know how the data were collected or what the columns mean.",
@@ -271,16 +301,12 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
         body["reproducibility"].append("<p>Chart specifications, in figure order:</p>" + _list(
             [f"<code>{_esc(json.dumps(spec, ensure_ascii=False, default=str))}</code>" for spec in figures.specs], "ol"))
 
-    empty = {"relationships": "No relationship between columns was both strong and clear of chance after adjustment.",
-             "groups": "No difference between categories was both material and clear of chance after adjustment.",
-             "trends": "No consistent trend over time was found, or the file has no date column.",
-             "outliers": "There is no numeric column to check for unusual values.",
-             "distributions": "There is no numeric or categorical column to summarise."}
     sections, contents = [], []
-    for number, (key, title) in enumerate(SECTIONS.items(), 1):
-        content = "".join(body[key]) or f"<p>{empty[key]}</p>"
+    for key, title in SECTIONS.items():
+        if not (content := "".join(body[key])):
+            continue
         contents.append(f"<a href='#{key}'>{title}</a>")
-        sections.append(f"<section id='{key}'><h2>{number}. {title}</h2>{content}</section>")
+        sections.append(f"<section id='{key}'><h2>{len(sections) + 1}. {title}</h2>{content}</section>")
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     return ("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
