@@ -56,10 +56,14 @@ def public(scope: dict | None) -> dict | None:
 
 
 def scoped(df: pd.DataFrame, overview: dict, scope: dict | None) -> tuple[pd.DataFrame, dict]:
-    """The table and profile every view should use under the session's global filters."""
+    """The table and profile every view should use under the session's global filters.
+
+    The profile also carries the whole table (never sent anywhere): typed names and values are read
+    against it, so that filtering a label out cannot turn it into a different one.
+    """
     if scope is None:
         return df, overview
-    return _pinned(df.loc[scope["index"]], overview, {"scope": scope["description"]}), scope["overview"]
+    return _pinned(df.loc[scope["index"]], overview, {"scope": scope["description"]}), {**scope["overview"], "whole": df}
 
 
 def stamp(result: dict, scope: dict | None) -> dict:

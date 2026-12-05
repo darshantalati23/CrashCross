@@ -15,13 +15,15 @@ const PAGE = 50;
 interface Query { column: string; value: string; match: Mode | 'eq'; strict: boolean }
 
 /** What the search did with the typed value, in a sentence, and whether to offer the candidate labels. */
-function explain(search: Query, found: Resolution, column?: ColumnInfo): { text: string; offer?: boolean } | null {
+export function explain(search: Query, found: Resolution, column?: ColumnInfo): { text: string; offer?: boolean } | null {
   const typed = `“${search.value.trim()}”`;
   const name = column?.name ?? search.column;
   const literal = ['contains', 'starts_with', 'eq'].includes(found.method);
+  const partial = found.method === 'contains' || found.method === 'starts_with';
   const verb = found.method === 'contains' ? 'contains' : found.method === 'starts_with' ? 'starts with' : 'equals';
-  // A name is a label, not a person: several rows under one label may be different records.
-  const shared = column?.role === 'entity' && found.matched_rows > 1
+  // A name is a label, not a person: several rows under one label may be different records. Partial
+  // searches return many labels, so this is only said when one label was matched.
+  const shared = !partial && column?.role === 'entity' && found.matched_rows > 1
     ? ` ${found.matched_rows.toLocaleString()} rows carry that label; they may be different records.` : '';
   if (found.method.startsWith('text_') && found.matched_rows) {
     return { text: `Showing rows whose text includes ${found.method === 'text_words' ? 'every word of ' : ''}${typed}.` };
@@ -34,6 +36,7 @@ function explain(search: Query, found: Resolution, column?: ColumnInfo): { text:
   if (found.status === 'suggestions' && !(search.strict && literal)) {
     return { text: `${literal ? `No ${name} ${verb} ${typed}.` : `No exact match for ${typed}.`} Did you mean:`, offer: true };
   }
+  if (found.method === 'filtered_out') return { text: `${typed} is not among the rows the global filters leave.` };
   const skipped = found.method === 'fuzzy_skipped' ? ' Spelling suggestions need a column with 10,000 distinct labels or fewer.' : '';
   return { text: `${literal ? `No ${name} ${verb} ${typed}.` : `No credible match for ${typed} in ${name}.`}${skipped}` };
 }

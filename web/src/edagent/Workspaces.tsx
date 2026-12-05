@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { HardDrive, RotateCcw, Trash2 } from 'lucide-react';
 import { api, ApiError, SessionPayload } from './api';
 import { formatBytes } from './ResultView';
-import { recall, remember, useSessionState } from './sessionState';
+import { recall, remember, useSessionState, useStillWanted } from './sessionState';
 import { deleteWorkspace, listWorkspaces, recipeOf, saveWorkspace, Workspace } from './workspace';
 import { ErrorNote, Spinner } from '../components/ui';
 
@@ -15,6 +15,7 @@ export function SavedWorkspaces({ onResumed }: { onResumed: (s: SessionPayload, 
   const [saved, setSaved] = useState<Workspace[]>([]);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const wanted = useStillWanted();
   const refresh = () => listWorkspaces().then(setSaved).catch(() => setSaved([]));
   useEffect(() => { void refresh(); }, []);
 
@@ -25,6 +26,7 @@ export function SavedWorkspaces({ onResumed }: { onResumed: (s: SessionPayload, 
       const file = w.library ? undefined : new File([w.file!], w.filename);
       const opened = file ? await api.upload(file) : await api.openDataset(w.library!.id, w.library!.version);
       const { skipped, ...restored } = await api.restore(opened.session_id, w.recipe);
+      if (!wanted(restored)) return;
       remember(restored.session_id, 'workspace', w.id);
       onResumed({ ...restored, warning: skipped.length ? skipped.join(' ') : null }, file);
     } catch (e) {

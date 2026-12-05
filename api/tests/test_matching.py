@@ -1,16 +1,22 @@
 """One matching engine for row search, filters, charts and chat. All records are synthetic."""
 
+import asyncio
+import json
+import threading
+
+import httpx
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from app import main
 from app.entities import match_entity, suggest
 from app.filters import NeedsChoice, filter_rows, resolve_filters, search_entity
 from app.main import app
 from app.profile import build_overview
 from app.sessions import store
 from datasets import sales, students, survey
-from test_api import upload
+from test_api import _fake, upload
 from test_reliability import post_chat
 
 client = TestClient(app)
@@ -93,6 +99,9 @@ def test_numbers_inside_labels_are_never_changed(column, typed, expected):
     (["Unit 1 23"], "Unit 12 3"),                   # digits may not regroup across words
     (["Series 1000"], "Series 10"),                 # a repeated digit is not a held-down key
     (["Block B2"], "Block B3"),
+    (["0.5 mg"], "5 mg"), (["Dose 0.5"], "Dose 5"), (["Temp -5"], "Temp 5"), (["Version 1.5"], "Version 1"),
+    (["Drip 10 mcg"], "Drip 10 mg"), (["Pipe 5 m"], "Pipe 5 mm"), (["Pipe 5 mm"], "Pipe 5 m"),
+    (["Glucose 5 mmol"], "Glucose 5 mol"), (["Glucose 5 mol"], "Glucose 5 mmol"), (["Phase II"], "Phase III"),
 ])
 def test_different_numbers_never_match(labels, typed):
     hits, found = match_entity(pd.Series(labels), typed)
@@ -231,6 +240,87 @@ def test_names_sales_and_survey_labels(build, column, typed, expected):
     df = build()
     rows, found = search_entity(df, build_overview(df), column, typed, "smart")
     assert rows[column].unique().tolist() == [expected] and found["value"] == expected
+
+
+def test_a_label_left_out_by_global_filters_is_never_swapped_for_another():
+    data = b"Name,Section,Score\nMariana Lopez,North,3\nMarianna Lopez,South,5\nAri Chen,South,7\n"
+    sid = upload("sample.csv", data).json()["session_id"]
+    path = f"/api/sessions/{sid}"
+    chart = {"chart_type": "bar", "x": "Section", "filters": [{"column": "Name", "op": "ne", "value": "Mariana Lopez"}]}
+    client.post(path + "/filters", json={"filters": [{"column": "Section", "op": "eq", "value": "South"}]})
+    assert client.post(path + "/charts", json=chart).json()["rows_used"] == 2  # "is not" a real label: nothing to ask
+    kept = client.post(path + "/charts", json={**chart, "filters": [{"column": "Name", "op": "eq", "value": "Mariana Lopez"}]})
+    assert "Marianna" not in json.dumps(kept.json())
+    for typed in ("Mariana Lopez", "Marianaa Lopez"):
+        found = client.post(path + "/rows/search", json={"column": "Name", "value": typed, "match": "smart"}).json()
+        assert found["total"] == 0 and found["resolution"]["method"] == "filtered_out", typed
+    reply = post_chat(path, "Compare Mariana Lopez with peers")
+    assert reply["type"] == "clarify" and "global filters" in reply["message"]
+
+
+def test_a_filter_applied_during_a_search_does_not_poison_the_stored_positions(monkeypatch):
+    data = ("Name,Section\n" + "".join(f"P{i},{'North' if i % 2 else 'South'}\n" for i in range(200))).encode()
+    real, started, release, slow = main.search_entity, threading.Event(), threading.Event(), [True]
+
+    def delayed(*args):
+        found = real(*args)
+        if slow and slow.pop():
+            started.set()
+            release.wait(10)
+        return found
+    monkeypatch.setattr(main, "search_entity", delayed)
+    query = {"column": "Section", "value": "North", "match": "eq"}
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as c:
+            sid = (await c.post("/api/sessions", files={"file": ("a.csv", data)})).json()["session_id"]
+            first = asyncio.create_task(c.post(f"/api/sessions/{sid}/rows/search", json=query))
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            await c.post(f"/api/sessions/{sid}/filters", json={"filters": [{"column": "Section", "op": "eq", "value": "South"}]})
+            release.set()
+            await first
+            return (await c.post(f"/api/sessions/{sid}/rows/search", json=query)).json()
+    after = asyncio.run(run())
+    assert after["total"] == 0 and after["rows_searched"] == 100
+
+
+@pytest.mark.parametrize("planned,asked", [("Nroth", True), ("North", False)])
+def test_an_ai_plan_cannot_guess_or_invert_a_misspelt_exclusion(monkeypatch, planned, asked):
+    data = ("Name,Region,Marks\n" + "".join(f"P{i},{['North', 'South', 'East', 'West'][i % 4]},{i}\n" for i in range(24))).encode()
+    path = f"/api/sessions/{upload('r.csv', data).json()['session_id']}"
+    question = "kindly tabulate the average Marks excluding Nroth"
+    for op in ("eq", "ne"):
+        if op == "eq" and planned != "Nroth":
+            continue
+        plan = {"type": "plan", "operation": "aggregate", "params": {"metrics": [{"target": "Marks", "agg": "mean"}],
+                "filters": [{"column": "Region", "op": op, "value": planned}]}}
+        _fake(monkeypatch, [json.dumps(plan), json.dumps(plan)])
+        reply = post_chat(path, question, allow_ai=True)
+        if op == "eq" or not asked:
+            assert reply["type"] == "decline" and "exactly as the question writes it" in reply["message"]
+        else:
+            assert reply["type"] == "clarify" and reply["options"] == ["North"]
+            done = post_chat(path, "yes")
+            assert done["result"]["evidence"]["rows_matched"] == 18
+
+
+def test_long_input_gets_no_spelling_suggestions():
+    series = pd.Series([f"{'long label ' * 8}{i}" for i in range(500)])
+    assert suggest(series, "long lable " * 40, prefix=True) == []
+    assert suggest(series, "long lable " * 40) == []
+
+
+@pytest.mark.parametrize("filters", [
+    [{"column": ["Name"], "op": "ne", "value": "x"}], [{"column": {"a": 1}, "op": "contains", "value": "x"}],
+    [{"column": ["Name"], "op": "eq", "value": "x"}],
+    [{"column": "Section", "op": "ne", "value": "Sectoin 2"}, {"column": "Marks", "op": "gt", "value": float("nan")}],
+])
+def test_malformed_filters_are_refused_not_crashed(filters):
+    _, path = grades()
+    body = json.dumps({"filters": filters})  # NaN is not valid JSON, but the server's parser accepts it
+    for url, content in ((path + "/filters", body), (path + "/charts", json.dumps({"chart_type": "bar", "x": "Section", "filters": filters}))):
+        assert client.post(url, content=content, headers={"Content-Type": "application/json"}).status_code == 422
 
 
 def test_paging_a_search_reuses_it_until_the_view_changes():

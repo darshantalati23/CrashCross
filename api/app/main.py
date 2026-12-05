@@ -148,8 +148,9 @@ def _err(status: int, code: str, message: str, **extra):
 
 def _ask_which(asked: NeedsChoice, filters: list[dict]):
     """A filter value could mean other labels: offer each as the filters that would then apply."""
+    # Other conditions are echoed before they are validated, so values JSON cannot carry are blanked.
     _err(422, "needs_choice", str(asked),
-         choices=[{"label": str(label), "filters": asked.replace(filters, label)} for label in asked.candidates])
+         choices=clean([{"label": str(label), "filters": asked.replace(filters, label)} for label in asked.candidates]))
 
 
 def _limit_uploads(request: Request) -> None:
@@ -439,21 +440,23 @@ class RowSearch(BaseModel):
 @app.post("/api/sessions/{sid}/rows/search")
 async def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int = 50):
     s = _session(sid)
-    table, overview = scoped(s.df, s.overview, s.scope)
+    scope = s.scope  # the filters may change while this search runs; it answers for the ones it started with
+    table, overview = scoped(s.df, s.overview, scope)
     # Turning pages repeats a search, so the positions of the last one are kept: under 1 MB, replaced by the
     # next search, and ignored once the column settings or global filters change.
     key = (s.schema_version, search.column, search.value, search.match)
-    if s.last_search is None or s.last_search[0] is not s.scope or s.last_search[1] != key:
+    cached = s.last_search
+    if cached is None or cached[0] is not scope or cached[1] != key:
         try:
             df, resolution = await calculate(search_entity, table, overview, search.column, search.value, search.match)
         except OpError as e:
             _err(422, "invalid_query", str(e))
-        s.last_search = (s.scope, key, table.index.get_indexer(df.index).astype("int32"), resolution)
-    _, _, found, resolution = s.last_search
+        cached = s.last_search = (scope, key, table.index.get_indexer(df.index).astype("int32"), resolution)
+    _, _, found, resolution = cached
     offset = max(0, offset)
     page = preview(table.iloc[found[offset:offset + max(1, min(limit, 200))]], 0, limit)
     return {**page, "offset": offset, "total": len(found), "rows_searched": len(table), "search_complete": True,
-            "resolution": resolution, "scope": public_scope(s.scope)}
+            "resolution": resolution, "scope": public_scope(scope)}
 
 
 class ChartSpec(BaseModel):

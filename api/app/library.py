@@ -26,7 +26,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 DATA_DIR = Path(__file__).with_name("public_data")
-ALLOWED_HOSTS = frozenset({"archive.ics.uci.edu", "raw.githubusercontent.com"})
+ALLOWED_HOSTS = frozenset({"archive.ics.uci.edu"})  # add a host only together with an entry that needs it
 MAX_DOWNLOAD_BYTES = 2_000_000  # for a download, and for any file taken out of it
 CACHE_BYTES = 1_000_000         # verified files kept in memory; the oldest is dropped first
 FETCH_SECONDS = 45              # for one dataset, redirects included

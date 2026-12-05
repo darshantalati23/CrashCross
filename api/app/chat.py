@@ -357,6 +357,7 @@ def _unresolved(item: dict, resolution: dict) -> dict:
         return _choice(f"{resolution['matched_rows']} records share the label “{params['entity']}”. Which one do you mean?",
                        options, plans)
     message = ("More than one record uses this label. Specify a record identifier or a filter." if resolution["matched_rows"]
+               else f"“{params['entity']}” is not among the rows the global filters leave. Change or clear them." if resolution["method"] == "filtered_out"
                else "No matching entity was found. Check the spelling or use the Rows tab.")
     if resolution["method"] == "fuzzy_skipped":
         message += " Spelling suggestions are limited to columns with 10,000 distinct labels or fewer."
@@ -375,7 +376,8 @@ async def _execute(item: dict, df, overview: dict) -> tuple[dict | None, dict | 
     except (OpError, ValueError, TypeError, OverflowError) as exc:
         return None, {"type": "decline", "message": f"The requested analysis could not be run. {str(exc)[:350]}"}
     resolution = result.get("resolution")
-    if resolution and (resolution["status"] in ("ambiguous", "suggestions") or (operation == "compare_entity" and not result.get("table"))):
+    if resolution and (resolution["status"] in ("ambiguous", "suggestions") or resolution["method"] == "filtered_out"
+                       or (operation == "compare_entity" and not result.get("table"))):
         return None, _unresolved(item, resolution)
     if resolution and "value" in resolution:
         # The plan and the conversation keep the label that was settled on, so running it again (or a

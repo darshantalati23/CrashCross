@@ -9,7 +9,8 @@ import React from 'react';
 
 const source = readFileSync(new URL('../src/edagent/api.ts', import.meta.url), 'utf8')
   .replace('import.meta.env.VITE_EDAGENT_API_URL', "'https://test.invalid'");
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+// A modern target keeps `class ApiError extends Error` working with instanceof, as in the real build.
+const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
 
 function client(fetch) {
   const context = {
@@ -81,22 +82,21 @@ function loadModule(file, stubs = {}) {
   return context.exports;
 }
 
-function renderChat(health, session = { results: [], overview: { kinds: {}, column_info: [] } }, selectedProvider) {
+function renderChat(health, session = { results: [], overview: { kinds: {}, column_info: [] } }, remembered = {}) {
   const ui = Object.fromEntries(
-    ['Badge', 'Callout', 'Disclosure', 'ErrorNote'].map((name) => [name, ({ children }) => React.createElement('div', null, children)]),
+    ['Badge', 'Callout', 'Disclosure', 'ErrorNote', 'Spinner'].map((name) => [name, ({ children }) => React.createElement('div', null, children)]),
   );
-  const state = loadModule('sessionState.ts');
-  if (selectedProvider) state.remember(session.session_id, 'chat.provider', selectedProvider);
-  const { Chat } = loadModule('Chat.tsx', {
-    './api': {}, './ResultView': {}, './sessionState': state, '../components/ui': ui,
-  });
+  const state = loadModule('sessionState.ts', { './api': {} });
+  for (const [name, value] of Object.entries(remembered)) state.remember(session.session_id, name, value);
+  const shared = { './api': {}, './sessionState': state, '../components/ui': ui };
+  const { Chat } = loadModule('Chat.tsx', { ...shared, './Assistance': loadModule('Assistance.tsx', shared), './ResultView': {} });
   return renderToStaticMarkup(React.createElement(Chat, { session, health, onResultsChange() {} }));
 }
 
 test('Gemini presets render without discovery after choosing Gemini', () => {
   const html = renderChat({ ai: { server_configured: true, byok_allowed: false,
       providers: [{ id: 'gemini', label: 'Google Gemini', server_configured: true }] } },
-  undefined, 'gemini');
+  undefined, { 'chat.provider': 'gemini' });
   assert.match(html, /value="gemini-3.1-flash-lite" selected=""/);
   assert.match(html, /value="gemini-3.5-flash-lite"/);
   assert.match(html, /value="gemini-3-flash-preview"/);
@@ -119,6 +119,85 @@ test('suggested questions can be asked without a provider', () => {
   assert.match(html, /<button[^>]*>Show a histogram of Revenue<\/button>/);
   assert.match(html, /id="chat-q"[^>]*placeholder="Ask about this dataset"/);
   assert.doesNotMatch(html, /disabled=""[^>]*>Show a histogram|Provider settings/);
+});
+
+const GROQ = { ai: { byok_allowed: false, providers: [{ id: 'groq', label: 'Groq', server_configured: true }] } };
+const EMPTY = { results: [], overview: { kinds: {}, column_info: [] } };
+
+test('the consent notice gives way to a one-line status once decided', () => {
+  const notice = /Let Groq help with questions/;
+  assert.match(renderChat(GROQ), notice);
+  const allowed = renderChat(GROQ, EMPTY, { 'chat.planningConsent': 'groq' });
+  assert.doesNotMatch(allowed, notice);
+  assert.match(allowed, /role="status">Groq assistance on</);
+  assert.doesNotMatch(allowed, /checked=""/); // interpretation stays a separate choice
+  const declined = renderChat(GROQ, EMPTY, { 'chat.consentDeclined': 'groq' });
+  assert.doesNotMatch(declined, notice);
+  assert.match(declined, /role="status">Local only<[\s\S]*Allow Groq assistance/);
+  const unavailable = renderChat({ ai: { byok_allowed: false, providers: [{ id: 'groq', label: 'Groq', server_configured: false }] } });
+  assert.doesNotMatch(unavailable, notice);
+  assert.match(unavailable, /Local only · Groq unavailable \(no key\)/);
+});
+
+test('consent given to one provider does not carry to another', () => {
+  const html = renderChat({ ai: { byok_allowed: false, providers: [{ id: 'gemini', label: 'Google Gemini', server_configured: true }] } },
+    EMPTY, { 'chat.planningConsent': 'groq', 'chat.provider': 'gemini' });
+  assert.match(html, /Let Google Gemini help/);
+});
+
+test('filters keep a settled label exact until the condition is edited', () => {
+  const { fromFilters, toFilters } = loadModule('Filters.tsx', { './api': {}, '../components/ui': {} });
+  const columns = [{ name: 'Name', kind: 'categorical' }, { name: 'Score', kind: 'numeric' }];
+  const settled = [{ column: 'Name', op: 'eq', value: 'Vishesh Kumar Shah', exact: true }, { column: 'Score', op: 'gt', value: 3 }];
+  assert.deepEqual(JSON.parse(JSON.stringify(toFilters(fromFilters(settled), columns))), settled);
+  const typed = [{ column: 'Name', op: 'contains', text: 'Shah' }];
+  assert.equal(toFilters(typed, columns)[0].exact, undefined);
+  assert.equal(toFilters(typed, columns, true)[0].exact, true);
+});
+
+test('a row search explains what it did with the typed value', () => {
+  const { explain } = loadModule('Rows.tsx', { './api': {}, './ResultView': {}, '../components/ui': {} });
+  const column = { name: 'Name', role: 'entity' };
+  const matched = { status: 'matched', method: 'fuzzy_corrected', value: 'Vishesh Kumar Shah', matched_rows: 1, candidates: ['Vishesh Kumar Shah'] };
+  assert.equal(explain({ column: 'Name', value: 'Vishsh Shah', match: 'smart' }, matched, column).text, 'Matched “Vishsh Shah” to “Vishesh Kumar Shah”.');
+  const shared = explain({ column: 'Name', value: 'Maya Rao', match: 'smart' }, { ...matched, method: 'ordered_tokens', matched_rows: 2, value: 'Maya Avani Rao' }, column);
+  assert.match(shared.text, /2 rows carry that label; they may be different records/);
+  const offered = { status: 'suggestions', method: 'contains', matched_rows: 0, candidates: ['Vishesh Kumar Shah'] };
+  assert.deepEqual(JSON.parse(JSON.stringify(explain({ column: 'Name', value: 'Vishsh', match: 'contains' }, offered, column))),
+    { text: 'No Name contains “Vishsh”. Did you mean:', offer: true });
+  assert.equal(explain({ column: 'Name', value: 'Vishsh', match: 'contains', strict: true }, offered, column).offer, undefined);
+  // Many labels contain "a": nothing is said about one label.
+  assert.equal(explain({ column: 'Name', value: 'a', match: 'contains' }, { status: 'matched', method: 'contains', matched_rows: 5, candidates: [] }, column), null);
+  assert.match(explain({ column: 'Name', value: 'Maya Rao', match: 'smart' }, { status: 'unmatched', method: 'filtered_out', matched_rows: 0, candidates: [] }, column).text,
+    /not among the rows the global filters leave/);
+});
+
+test('a load that finishes after its panel is gone is discarded', () => {
+  const removed = [];
+  let cleanup;
+  const react = { useRef: (v) => ({ current: v }), useCallback: (f) => f, useEffect: (f) => { cleanup = f(); },
+    useState: () => [], useSyncExternalStore: () => undefined };
+  const { useStillWanted } = loadModule('sessionState.ts', { react, './api': { api: { remove: (sid) => { removed.push(sid); return Promise.resolve(); } } } });
+  const wanted = useStillWanted();
+  assert.equal(wanted({ session_id: 'kept' }), true);
+  cleanup();
+  assert.equal(wanted({ session_id: 'late' }), false);
+  assert.deepEqual(removed, ['late']);
+});
+
+test('a catalogue dataset is opened by id, with no address from the browser', async () => {
+  const { api } = client(async (url, init) => {
+    assert.equal(new URL(url).pathname, '/api/library/bike-daily/sessions');
+    assert.deepEqual(JSON.parse(init.body), { version: 'a6bcf826782d' });
+    return { ok: true, json: async () => ({ session_id: 's' }) };
+  });
+  assert.equal((await api.openDataset('bike-daily', 'a6bcf826782d')).session_id, 's');
+});
+
+test('a refused filter carries the choices offered by the server', async () => {
+  const choices = [{ label: 'North', filters: [{ column: 'Section', op: 'ne', value: 'North', exact: true }] }];
+  const { api } = client(async () => ({ ok: false, status: 422, json: async () => ({ error: { code: 'needs_choice', message: 'Which?', choices } }) }));
+  await assert.rejects(api.filters('s', [], 'all'), (error) => error.code === 'needs_choice' && error.choices[0].label === 'North');
 });
 
 test('a lookup renders identifier digits verbatim and groups measurement digits', () => {

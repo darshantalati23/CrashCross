@@ -9,12 +9,12 @@ values, because a failed check is described back to the provider.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pandas as pd
 
-from .conditions import NUMBER, Restriction, restrict
-from .entities import tokens
+from .conditions import NUMBER, Condition, Restriction, restrict
+from .entities import normalized, tokens
 from .filters import OpError, filter_rows, resolve_filters
 from .intent import FOLLOW_UP_OPENING, covers, lifted, revise, unapplied
 from .intent_compare import comparison_requested
@@ -166,6 +166,18 @@ def _ascending(item: dict) -> bool:
             or bool(p.get("sort_by")) and not p.get("sort_desc") or "min" in aggs)
 
 
+def _unsettled(where: Restriction, df: pd.DataFrame, overview: dict) -> list[Condition]:
+    """Exclusions of a label the upload does not contain. Which label was meant is the user's decision."""
+    table = overview.get("whole", df)  # the whole upload, under global filters
+    return [c for c in where.conditions
+            if c.op == "ne" and isinstance(c.value, str) and c.column in table
+            and not normalized(pd.Series(table[c.column].dropna().unique(), dtype=object)).isin(normalized(pd.Series([c.value]))).any()]
+
+
+def _excludes(f: dict, condition: Condition) -> bool:
+    return f.get("column") == condition.column and f.get("op") == "ne" and str(f.get("value")).casefold() == condition.value.casefold()
+
+
 def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Review:
     """Check one AI plan against the question that asked for it."""
     if not all(_well_formed(item["params"]) for item in steps_of(plan)):
@@ -187,8 +199,19 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
     problems = result.problems
     if comparison_requested(question) and not any(s["operation"] == "compare_entity" for s in steps):
         problems.append("only looks the record up, without a reference distribution to compare it with")
+    # An unsettled exclusion must be repeated as written, so that running the plan asks which label was meant;
+    # a plan that guesses, or turns it into "is", could analyse the opposite rows. The other conditions are then
+    # compared on the data as usual.
+    unsettled = _unsettled(where, df, overview)
+    for condition in unsettled:
+        if not all(any(_excludes(f, condition) for f in p.get("filters", []))
+                   and not any(f.get("column") == condition.column and f.get("op") in ("eq", "in") for f in p.get("filters", []))
+                   for p in params):
+            problems.append(f"does not exclude the value of {condition.column} exactly as the question writes it")
+    compared = [{**s, "params": {**s["params"], "filters": [f for f in s["params"].get("filters", [])
+                                                         if not any(_excludes(f, c) for c in unsettled)]}} for s in steps]
     try:
-        if _rows_differ(where, steps, df, overview):
+        if _rows_differ(replace(where, conditions=[c for c in where.conditions if c not in unsettled]), compared, df, overview):
             columns = ", ".join(dict.fromkeys(c.column for c in where.conditions))
             problems.append(f"does not apply the question's conditions on {columns}")
     except (OpError, ValueError, TypeError, KeyError):

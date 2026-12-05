@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError, DatasetSource, LibraryDataset, SessionPayload } from './api';
 import { formatBytes } from './ResultView';
+import { useStillWanted } from './sessionState';
 import { ErrorNote, Spinner } from '../components/ui';
 
 const external = { target: '_blank', rel: 'noopener noreferrer' } as const;
@@ -59,6 +60,7 @@ export function PublicLibrary({ onLoaded }: { onLoaded: (s: SessionPayload) => v
   const [previewed, setPreviewed] = useState('');
   const [opening, setOpening] = useState('');
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
+  const wanted = useStillWanted();
 
   useEffect(() => {
     let active = true;
@@ -73,7 +75,8 @@ export function PublicLibrary({ onLoaded }: { onLoaded: (s: SessionPayload) => v
     setOpening(dataset.id);
     setFailure(null);
     try {
-      onLoaded(await api.openDataset(dataset.id));
+      const opened = await api.openDataset(dataset.id);
+      if (wanted(opened)) onLoaded(opened);
     } catch (e) {
       setFailure({ id: dataset.id, message: (e as ApiError).message });
       setOpening('');

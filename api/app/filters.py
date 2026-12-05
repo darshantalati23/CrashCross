@@ -73,6 +73,13 @@ def _approximate(df: pd.DataFrame, ov: dict, column: str) -> bool:
     return not len(sample) or bool((sample.str.contains(r"[^\W\d_]") & ~sample.str.contains("@", regex=False)).mean() >= 0.1)
 
 
+def _whole(df: pd.DataFrame, ov: dict, column: str) -> pd.Series:
+    """The column across the whole upload (scope.scoped provides it under global filters). A label the
+    filters leave out is still itself, so it is never respelled into one that remains."""
+    table = ov.get("whole")
+    return df[column] if table is None else table[column]
+
+
 def search_entity(df: pd.DataFrame, ov: dict, column: str, value: str, mode: str = "smart") -> tuple[pd.DataFrame, dict]:
     """Rows for a typed value, and how it was read.
 
@@ -85,6 +92,11 @@ def search_entity(df: pd.DataFrame, ov: dict, column: str, value: str, mode: str
     approximate = _approximate(df, ov, column)
     if mode == "smart" and approximate:
         hits, found = match_entity(df[column], value, apply_at=_apply_at(ov, column))
+        if found["method"] != "exact" and "whole" in ov:
+            everywhere = match_entity(ov["whole"][column], value, apply_at=_apply_at(ov, column))[1]
+            # The typed words name something the global filters leave out: do not answer with another label.
+            if everywhere["method"] == "exact" or found["method"] == "fuzzy_corrected" and everywhere.get("value") != found.get("value"):
+                return df.iloc[0:0], resolution(value, "unmatched", "filtered_out", 0, [])
         return df.loc[hits], found
     applied = "eq" if mode == "smart" else mode
     rows = filter_rows(df, [{"column": column, "op": applied, "value": value}])
@@ -108,8 +120,8 @@ def resolve_filters(df: pd.DataFrame, ov: dict, filters: Any, key: str = "filter
     resolved, notes = [], []
     for index, f in enumerate(filters):
         if (not isinstance(f, dict) or f.get("op") not in ("eq", "in", "ne", "contains", "starts_with") or f.get("exact")
-                or f.get("column") not in df.columns or not _approximate(df, ov, f["column"])):
-            resolved.append(f)
+                or not isinstance(f.get("column"), str) or f["column"] not in df.columns or not _approximate(df, ov, f["column"])):
+            resolved.append(f)  # filter_rows reports anything malformed
             continue
         column, op = f["column"], f["op"]
         values = f.get("value") if op == "in" else [f.get("value")]
@@ -117,19 +129,20 @@ def resolve_filters(df: pd.DataFrame, ov: dict, filters: Any, key: str = "filter
                 not isinstance(v, str) or not v.strip() or len(v) > 500 for v in values):
             resolved.append(f)  # filter_rows validates it
             continue
+        whole = _whole(df, ov, column)
         if op in ("contains", "starts_with"):
-            if not _condition(df[column], column, op, values[0]).any() and (
-                    offered := suggest(df[column], values[0], prefix=op == "starts_with")):
+            if not _condition(whole, column, op, values[0]).any() and (
+                    offered := suggest(whole, values[0], prefix=op == "starts_with")):
                 raise NeedsChoice(key, index, column, values[0], offered, op)
             resolved.append(f)
             continue
-        known = set(_text(pd.Series(df[column].dropna().unique(), dtype=object)))
+        known = set(_text(pd.Series(whole.dropna().unique(), dtype=object)))
         replaced, substituted = [], False
         for value in values:
             if _text(pd.Series([value])).iloc[0] in known:
                 replaced.append(value)
                 continue
-            _, found = match_entity(df[column], value, apply_at=_apply_at(ov, column))
+            _, found = match_entity(whole, value, apply_at=_apply_at(ov, column))
             # Words found somewhere inside a long description are a search result, not a name for it.
             if found["status"] == "unmatched" or found["method"].startswith("text_"):
                 if op == "ne":

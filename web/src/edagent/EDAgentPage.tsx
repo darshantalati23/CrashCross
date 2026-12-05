@@ -8,7 +8,7 @@ import { ChartBuilder } from './ChartBuilder';
 import { Chat } from './Chat';
 import { FilterBar } from './Filters';
 import { ReportsTab } from './Reports';
-import { forgetSessionState, remember, useSessionState } from './sessionState';
+import { forgetSessionState, remember, useSessionState, useStillWanted } from './sessionState';
 import { SavedWorkspaces } from './Workspaces';
 import { fmt, formatBytes } from './ResultView';
 import { Attribution, ColumnNotes, PublicLibrary } from './Library';
@@ -74,6 +74,8 @@ type Start = 'upload' | 'library';
 /** The two ways to begin: your own file, or a dataset from the library. */
 function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: SessionPayload, file?: File) => void }) {
   const [start, setStart] = useState<Start>('upload');
+  const [browsed, setBrowsed] = useState(false); // the library stays mounted once opened, so a load survives switching back
+  const wanted = useStillWanted();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
@@ -92,13 +94,16 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
     }
     setBusy(true);
     try {
-      onLoaded(await api.upload(file), file);
+      const opened = await api.upload(file);
+      if (wanted(opened)) onLoaded(opened, file);
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
       setBusy(false);
     }
   };
+
+  const choose = (next: Start) => { setBrowsed(true); setStart(next); };
 
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
@@ -109,10 +114,11 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
 
   return (
     <div className="space-y-5">
-      <Segmented<Start> label="How to start" value={start} onChange={setStart}
+      <Segmented<Start> label="How to start" value={start} onChange={choose}
         options={[{ value: 'upload', label: 'Upload your dataset' }, { value: 'library', label: 'Explore public datasets' }]} />
 
-      {start === 'library' ? <PublicLibrary onLoaded={onLoaded} /> : <>
+      {(browsed || start === 'library') && <div hidden={start !== 'library'}><PublicLibrary onLoaded={onLoaded} /></div>}
+      <div hidden={start !== 'upload'} className="space-y-5">
       <div
         onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
         onDragLeave={() => setDrag(false)}
@@ -153,13 +159,13 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
           <label htmlFor="edagent-file" className="btn-primary cursor-pointer px-6 py-2.5">
             {busy ? 'Uploading and profiling…' : 'Choose file'}
           </label>
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => setStart('library')}>No file? Explore public datasets</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => choose('library')}>No file? Explore public datasets</button>
         </div>
         {busy && <div className="mt-4 flex justify-center"><Spinner label="Reading and checking the file. A large one, especially Excel, can take a few minutes on the free server…" /></div>}
       </div>
 
       {error && <ErrorNote><FileWarning aria-hidden className="mr-1.5 inline h-4 w-4" />{error}</ErrorNote>}
-      </>}
+      </div>
 
       <SavedWorkspaces onResumed={onLoaded} />
 
@@ -504,7 +510,9 @@ export function EDAgentPage() {
     setReopening(true);
     setSessionError('');
     try {
-      loaded(await api.openDataset(id));
+      const opened = await api.openDataset(id);
+      if (readSid()) void api.remove(opened.session_id).catch(() => { /* it expires on its own */ }); // something else was opened meanwhile
+      else loaded(opened);
     } catch (err) {
       setSessionError((err as ApiError).message);
     } finally {
