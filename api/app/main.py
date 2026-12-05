@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import hashlib
 import logging
 import re
 import traceback
@@ -17,11 +18,11 @@ from typing import Literal
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import pandas as pd
 
-from . import chat as chat_mod, library
+from . import chat as chat_mod, cleaning, library
 from .charts import ChartError, build_chart
 from .config import settings
 from .eda import overview_highlights, suggestions
@@ -30,9 +31,11 @@ from .ingest import DATE_FORMATS, SUPPORTED_EXTENSIONS, IngestError, analysis_vi
 from .memory import Memory
 from .plans import check_steps, steps_of
 from .profile import build_overview, column_kind, preview
+from .recommendations import recommend
+from .transforms import MAX_STEPS as MAX_CLEANING_STEPS, TransformError, run as run_cleaning
 from .filters import NeedsChoice
 from .operations import OpError, search_entity
-from .report import bundle_zip, html_report, results_json
+from .report import bundle_zip, cleaned_csv, history_json, html_report, results_json
 from .scope import build as build_scope, describe, narrow, public as public_scope, scoped, stamp
 from .sessions import store
 from .util import Busy, calculate, clean, limiter
@@ -56,8 +59,8 @@ async def lifespan(app: FastAPI):
     task.cancel()
 
 
-# One upload is parsed at a time: parsing briefly needs ~2x the final DataFrame size, and the
-# free instance has 512 MB. Concurrent uploads wait instead of exhausting memory.
+# One upload is parsed, or one cleaned table built, at a time: either briefly needs ~2x the final DataFrame
+# size, and the free instance has 512 MB. Concurrent requests wait instead of exhausting memory.
 _parse_lock = asyncio.Semaphore(1)
 
 MAX_JSON_BYTES = 2_000_000  # chat, filter, chart and restore requests are far smaller than this
@@ -186,10 +189,16 @@ def _starters(s) -> list[str]:
     return list(dict.fromkeys([*own, *suggestions(s.overview)]))[:6]
 
 
+def _original(s) -> pd.DataFrame:
+    """The imported table, whether or not it has been cleaned since."""
+    return s.cleaning.source if s.cleaning else s.df
+
+
 def _session_payload(s) -> dict:
     return clean({"session_id": s.id, "filename": s.filename, "format": s.file_format, "details": s.details, "notes": s.notes,
                   "overview": s.overview, "expires_at": s.expires_at, "ttl_minutes": settings.session_ttl_minutes,
-                  "schema_version": s.schema_version, "date_formats": s.df.attrs.get("date_formats", {}),
+                  "schema_version": s.schema_version, "date_formats": _original(s).attrs.get("date_formats", {}),
+                  "data_version": s.data_version, "source_sha256": s.checksum, "cleaning": cleaning.public(s),
                   "scope": public_scope(s.scope), "source": s.source,
                   "suggestions": _starters(s), "highlights": overview_highlights(s.overview), "results": s.results})
 
@@ -223,6 +232,7 @@ async def _open_session(name: str, read, sheet: str | None = None, *, missing: t
             store.trim(settings.session_memory_budget_mb / 2)
             gc.collect()  # buffers left by earlier files sit in reference cycles until a collection
             raw = await read()  # inside the lock: waiting uploads stay on disk
+            checksum = hashlib.sha256(raw).hexdigest()
             parsed = await calculate(parse_upload, name, raw, sheet, missing)
             view = await calculate(analysis_view, parsed.df)
             inspected = await calculate(build_overview, view)
@@ -235,7 +245,7 @@ async def _open_session(name: str, read, sheet: str | None = None, *, missing: t
     del raw
     try:
         s = store.create(filename=name, file_format=parsed.file_format, df=parsed.df, overview=overview, details=parsed.details,
-                         notes=parsed.notes, source=source)
+                         notes=parsed.notes, source=source, checksum=checksum)
     except MemoryError as e:
         _err(413, "too_large_in_memory", str(e) + " Try a smaller extract or fewer columns.")
     log.info("session created: %s rows x %s cols (%s)", overview["rows"], overview["columns"], parsed.file_format)
@@ -300,6 +310,8 @@ async def _apply_roles(s, roles: dict, date_formats: dict | None) -> str | None:
     if (set(roles) | set(date_formats or {})) - set(s.df.columns):
         _err(422, "invalid_role", "Choose a role for a column in this dataset.")
     before = {c["name"]: (c["kind"], c.get("role")) for c in s.overview["column_info"]}
+    if s.cleaning and s.cleaning.history:
+        return await _apply_cleaned_roles(s, roles, date_formats, before)
     formats = date_formats if date_formats is not None else s.df.attrs.get("date_formats", {})
     for column, order in formats.items():
         values = s.df[column].drop(index=s.df.attrs.get("excluded_rows", []), errors="ignore")
@@ -321,17 +333,37 @@ async def _apply_roles(s, roles: dict, date_formats: dict | None) -> str | None:
     kinds.update({c: "categorical" if role == "entity" else role for c, role in roles.items()})
     table.attrs.update(roles=kinds, role_overrides=roles)
     overview = await calculate(build_overview, with_dates(table))
+    return await _settings_changed(s, table.attrs, overview, before, set(date_formats or {}))
+
+
+async def _apply_cleaned_roles(s, roles: dict, date_formats: dict | None, before: dict) -> str | None:
+    """Roles on cleaned data. Its values stay as the confirmed changes left them; only their reading changes."""
+    if date_formats is not None and date_formats != s.cleaning.source.attrs.get("date_formats", {}):
+        _err(422, "invalid_date_format", "Date orders are chosen on the imported file. To read dates in cleaned data, use "
+                                         "“Convert type” under Quality & Clean, or reset to the original first.")
+    table, lost = await calculate(cleaning.overlay, s.df, roles)
+    if lost:
+        _err(422, "invalid_role", "The chosen role is incompatible with the column's storage type.")
+    overview = await calculate(build_overview, table)
+    return await _settings_changed(s, table.attrs, overview, before, set())
+
+
+async def _settings_changed(s, attrs: dict, overview: dict, before: dict, dated: set[str]) -> str | None:
+    """Adopt new column settings and revalidate what depends on them."""
+    table = s.df.copy(deep=False)
+    table.attrs = attrs
     scope, warning = s.scope, None
     if scope:
         try:
             scope = await calculate(build_scope, table, overview, scope["filters"], scope["mode"])
         except OpError as e:
             scope, warning = None, f"The global filters were cleared: {e}"
-    s.df.attrs, s.overview, s.scope = table.attrs, overview, scope
+    s.df.attrs, s.overview, s.scope = attrs, overview, scope
     s.schema_version += 1
+    s.previews.clear()
     # Only context that relied on a changed column is stale.
     s.memory.forget_columns({c["name"] for c in s.overview["column_info"] if before.get(c["name"]) != (c["kind"], c.get("role"))}
-                            | set(date_formats or {}))
+                            | dated)
     return warning
 
 
@@ -508,6 +540,181 @@ async def chart(sid: str, spec: ChartSpec):
         return {**saved, "retained_result_ids": [result["id"] for result in s.results]}
 
 
+# ---- cleaning -------------------------------------------------------------------------------------
+class PreviewIn(BaseModel):
+    steps: list[dict] = Field(min_length=1, max_length=MAX_CLEANING_STEPS)
+
+
+class ApplyIn(BaseModel):
+    preview_id: str = Field(max_length=40)
+    acknowledge: bool = False  # required when the preview listed risks
+
+
+class HistoryIn(BaseModel):
+    data_version: int          # the version the user was looking at, so that a late click cannot act on newer data
+    confirm: bool = False
+
+
+def _limit_cleaning(sid: str) -> None:
+    if not limiter.allow("clean:" + sid, settings.cleaning_rate_per_min):
+        _err(429, "rate_limited", "Too many cleaning requests; wait a minute and try again.")
+
+
+def _headroom(s) -> None:
+    try:
+        store.headroom(s, s.df)
+    except MemoryError as e:
+        _err(413, "too_large_to_clean", str(e))
+
+
+async def _prepare(s, steps: list[dict]) -> dict:
+    """Preview a batch of changes and keep it for Apply. The caller holds the session's lock."""
+    if s.cleaning and len(s.cleaning.history) >= cleaning.MAX_HISTORY:
+        _err(422, "history_full", f"{cleaning.MAX_HISTORY} changes can be kept. Undo some, or download the cleaned data and "
+                                  "upload it again to continue.")
+    async with _parse_lock:
+        _headroom(s)
+        try:
+            view = await calculate(cleaning.working, s)
+            prepared = await calculate(cleaning.prepare, view, s.overview, steps)
+        except NeedsChoice as asked:
+            number = getattr(asked, "step", 0)
+            options = [{"label": str(label), "steps": [
+                {**item, "params": {**item["params"], "filters": asked.replace(item["params"]["filters"], label)}} if i == number else item
+                for i, item in enumerate(steps)]} for label in asked.candidates]
+            _err(422, "needs_choice", str(asked), choices=clean(options))
+        except TransformError as e:
+            _err(422, "cannot_clean", str(e))
+    return cleaning.remember_preview(s, prepared)
+
+
+async def _change(s, build) -> dict:
+    """Swap in a new working table and its history together; if building it fails, nothing changes.
+
+    `build` runs on a worker and returns (table, profile, role settings lost, history, undone, renames).
+    """
+    source = _original(s)
+    async with _parse_lock:
+        _headroom(s)
+        try:
+            table, overview, lost, history, undone, mapping = await calculate(build)
+        except TransformError as e:
+            _err(422, "cannot_clean", str(e))
+    state = s.cleaning or cleaning.Cleaning(source=source, original=await calculate(cleaning.summary, cleaning.base_frame(source)))
+    state.history, state.undone = history, undone
+    s.cleaning = state if history or undone else None  # after a reset there is nothing left to remember
+    warnings = cleaning.commit(s, table, overview, mapping)
+    store.measure(s, source)
+    if lost:
+        warnings.append(f"The role you chose for {', '.join(lost)} no longer fits and was removed.")
+    return {**_session_payload(s), "warning": " ".join(warnings) or None}
+
+
+async def _apply_batch(s, steps: list[dict], *, guard: bool = True) -> dict:
+    history = list(s.cleaning.history) if s.cleaning else []
+
+    def build():
+        table, effects = run_cleaning(cleaning.working(s), steps, guard=guard)
+        done = cleaning.batch(effects, steps)
+        return table, build_overview(table), [], [*history, done], [], done["renamed"]
+
+    return await _change(s, build)
+
+
+@app.get("/api/sessions/{sid}/cleaning")
+async def cleaning_suggestions(sid: str):
+    """Suggested fixes for the working data, found with fixed rules."""
+    s = _session(sid)
+    async with s.chat_lock:
+        key = (s.data_version, s.schema_version)
+        if not s.suggested or s.suggested[0] != key:
+            ambiguous = (s.details.get("import_audit") or {}).get("ambiguous_date_columns", [])
+            view = await calculate(analysis_view, s.df)
+            s.suggested = (key, await calculate(recommend, view, s.overview, ambiguous_dates=ambiguous))
+        return clean({"data_version": s.data_version, "recommendations": s.suggested[1]})
+
+
+@app.post("/api/sessions/{sid}/transforms/preview")
+async def preview_cleaning(sid: str, body: PreviewIn):
+    """Describe what a change would do. The data is not touched."""
+    s = _session(sid)
+    _limit_cleaning(sid)
+    async with s.chat_lock:
+        return await _prepare(s, body.steps)
+
+
+@app.post("/api/sessions/{sid}/transforms/apply")
+async def apply_cleaning(sid: str, body: ApplyIn):
+    """Apply a change exactly as it was previewed, if neither the data nor its settings changed since."""
+    s = _session(sid)
+    _limit_cleaning(sid)
+    async with s.chat_lock:
+        try:
+            found = cleaning.pending(s, body.preview_id)
+        except cleaning.Stale as e:
+            _err(409, "stale_preview", str(e))
+        if found["risks"] and not body.acknowledge:
+            _err(422, "needs_acknowledgement", "Confirm that you have read the warnings: " + " ".join(found["risks"]))
+        return await _apply_batch(s, found["steps"])
+
+
+def _current(s, body: HistoryIn) -> None:
+    if body.data_version != s.data_version:
+        _err(409, "stale_data", "The data changed after this button was shown. Check the history and try again.")
+
+
+@app.post("/api/sessions/{sid}/transforms/undo")
+async def undo_cleaning(sid: str, body: HistoryIn):
+    s = _session(sid)
+    _limit_cleaning(sid)
+    async with s.chat_lock:
+        _current(s, body)
+        state = s.cleaning
+        if not state or not state.history:
+            _err(422, "nothing_to_undo", "There is no change to undo.")
+        last, remaining = state.history[-1], state.history[:-1]
+        back = {new: old for old, new in last["renamed"].items()}
+        roles = {back.get(c, c): r for c, r in s.df.attrs.get("role_overrides", {}).items()}
+        return await _change(s, lambda: (*cleaning.rebuild(state.source, remaining, roles), remaining, [*state.undone, last], back))
+
+
+@app.post("/api/sessions/{sid}/transforms/redo")
+async def redo_cleaning(sid: str, body: HistoryIn):
+    s = _session(sid)
+    _limit_cleaning(sid)
+    async with s.chat_lock:
+        _current(s, body)
+        state = s.cleaning
+        if not state or not state.undone:
+            _err(422, "nothing_to_redo", "There is no undone change to apply again.")
+        again, waiting = state.undone[-1], state.undone[:-1]
+
+        def build():
+            table, _ = run_cleaning(cleaning.working(s), again["steps"], guard=False)
+            return table, build_overview(table), [], [*state.history, again], waiting, again["renamed"]
+
+        return await _change(s, build)
+
+
+@app.post("/api/sessions/{sid}/transforms/reset")
+async def reset_cleaning(sid: str, body: HistoryIn):
+    """Return to the data as imported and discard the history, including anything Redo could restore."""
+    s = _session(sid)
+    _limit_cleaning(sid)
+    async with s.chat_lock:
+        _current(s, body)
+        if not s.cleaning:
+            _err(422, "nothing_to_undo", "The data is already as imported.")
+        if not body.confirm:
+            _err(422, "needs_confirmation", "Resetting discards every change and its history. Confirm to continue.")
+        state, back = s.cleaning, {}
+        for item in reversed(state.history):
+            undo = {new: old for old, new in item["renamed"].items()}
+            back = {**undo, **{k: undo.get(v, v) for k, v in back.items()}}
+        roles = state.source.attrs.get("role_overrides", {})
+        return await _change(s, lambda: (*cleaning.rebuild(state.source, [], roles), [], [], back))
+
+
 MAX_RESTORED, RESTORE_SECONDS = 30, 45
 
 
@@ -523,6 +730,8 @@ class RestoreIn(BaseModel):
     """A saved workspace: settings and the descriptions of results, never the results or any key."""
     roles: dict[str, Literal["numeric", "categorical", "datetime", "boolean", "text", "identifier", "entity"]] = Field(default_factory=dict, max_length=300)
     date_formats: dict[str, Literal["dmy", "mdy", "ymd"]] = Field(default_factory=dict, max_length=50)
+    cleaning: list[list[dict]] = Field(default_factory=list, max_length=cleaning.MAX_HISTORY)  # confirmed batches, in order
+    source_sha256: str | None = Field(default=None, max_length=64)  # the file those changes were made on
     filters: list[dict] = Field(default_factory=list, max_length=10)
     filter_mode: Literal["all", "any"] = "all"
     results: list[SavedResult] = Field(default_factory=list, max_length=MAX_RESTORED)
@@ -538,6 +747,27 @@ async def _rebuild(s, item: SavedResult) -> dict:
             **parts, "provider": "local", "model": None}
 
 
+async def _replay_saved(s, body: RestoreIn, started: float) -> list[str]:
+    """Repeat saved cleaning on the same file. A saved copy is untrusted input: every step is validated
+    as a new one would be, and nothing is replayed onto a file that differs from the one it was made on."""
+    if body.source_sha256 != s.checksum:
+        return ["The cleaning steps were not repeated: this file is not the one they were made on."]
+    if s.cleaning:
+        return ["The cleaning steps were not repeated: this session's data has already been changed."]
+    for number, steps in enumerate(body.cleaning, 1):
+        if monotonic() - started > RESTORE_SECONDS:
+            return [f"Cleaning changes {number} to {len(body.cleaning)} were not repeated: the time budget was reached."]
+        try:
+            view = await calculate(cleaning.working, s)
+            settled = await calculate(cleaning.settle_filters, view, s.overview, steps)
+            await _apply_batch(s, settled, guard=False)  # confirmed when first applied; roles may have changed since
+        except HTTPException as e:
+            return [f"Cleaning change {number} and those after it could not be repeated: {e.detail['message']}"]
+        except ValueError as e:
+            return [f"Cleaning change {number} and those after it could not be repeated: {e}"]
+    return []
+
+
 @app.post("/api/sessions/{sid}/restore")
 async def restore(sid: str, body: RestoreIn, request: Request):
     """Rebuild a saved workspace on a fresh upload of its file. Every number is computed again."""
@@ -545,11 +775,21 @@ async def restore(sid: str, body: RestoreIn, request: Request):
     s = _session(sid)
     skipped, started = [], monotonic()
     async with s.chat_lock:
+        # Dates are read first, then the cleaning is repeated. Roles of columns the file already has are set
+        # before it and the rest after, on the columns it leaves.
+        first = {c: r for c, r in body.roles.items() if c in s.df.columns} if body.cleaning else body.roles
         try:
-            if body.roles or body.date_formats:
-                await _apply_roles(s, body.roles, body.date_formats)
+            if first or body.date_formats:
+                await _apply_roles(s, first, body.date_formats)
         except HTTPException as e:
             skipped.append(f"Column settings: {e.detail['message']}")
+        if body.cleaning:
+            skipped += await _replay_saved(s, body, started)
+            try:
+                if body.roles.keys() - first.keys():
+                    await _apply_roles(s, body.roles, None)
+            except HTTPException as e:
+                skipped.append(f"Column settings: {e.detail['message']}")
         try:
             if body.filters:
                 await _apply_filters(s, body.filters, body.filter_mode)
@@ -659,13 +899,15 @@ async def eda_report(sid: str, body: ReportIn):
     s = _session(sid)
     objective = (body.objective or "").strip() or None
     async with s.chat_lock:
-        key = (body.depth, objective, s.schema_version, s.scope["description"] if s.scope else None)
+        key = (body.depth, objective, s.schema_version, s.data_version, s.scope["description"] if s.scope else None)
         if not s.report or s.report[0] != key:
             if not limiter.allow("report:" + sid, settings.report_rate_per_min):
                 _err(429, "rate_limited", "Too many reports requested; wait a minute and try again.")
             df, overview = scoped(s.df, s.overview, s.scope)
+            steps = cleaning.preparation(s)
             document = await calculate(build_report, df, overview, filename=s.filename, file_format=s.file_format,
-                                       depth=body.depth, objective=objective, scope=s.scope, notes=s.notes, source=s.source)
+                                       depth=body.depth, objective=objective, scope=s.scope, notes=s.notes, source=s.source,
+                                       prepared={"steps": steps, "original": s.cleaning.original} if steps else None)
             s.report = (key, document)
         document = s.report[1]
     return _download(s, document, "text/html; charset=utf-8", f"eda_{body.depth}.html")
@@ -675,12 +917,20 @@ EXPORTS = {
     "report.html": ("text/html; charset=utf-8", lambda s: html_report(s).encode()),
     "results.json": ("application/json", lambda s: results_json(s).encode()),
     "bundle.zip": ("application/zip", bundle_zip),
+    "history.json": ("application/json", lambda s: history_json(s).encode()),
 }
 
 
 @app.get("/api/sessions/{sid}/export/{kind}")
 async def export(sid: str, kind: str):
     s = _session(sid)
+    if kind == "cleaned.csv":
+        async with s.chat_lock:
+            table = await calculate(analysis_view, s.df)
+        # Streamed from this table: a change made meanwhile builds a new one and leaves it as it is.
+        base = re.sub(r"\.[^.]+$", "", s.filename) or "dataset"
+        return StreamingResponse(cleaned_csv(table), media_type="text/csv; charset=utf-8",
+                                 headers={"Content-Disposition": f'attachment; filename="edagent_{base}_cleaned.csv"'})
     if kind not in EXPORTS:
         _err(404, "unknown_export", "Unknown export type.")
     media, fn = EXPORTS[kind]
