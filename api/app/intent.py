@@ -987,7 +987,8 @@ def _unknown_value(question: str, column: str, word, df, overview: dict, memory:
     """Offer the same question with each value the column really has."""
     choices = []
     for value in (str(v) for v in df[column].dropna().unique()[:4]):
-        result = local_plan(question[:word.start] + value + question[word.end:], df, overview, memory)
+        # One level only: a rewritten question that still names an unknown value is simply not offered.
+        result = local_plan(question[:word.start] + value + question[word.end:], df, overview, memory, offer_values=False)
         if result and result["type"] == "plan":
             choices.append((value, result))
     if not choices:
@@ -1085,7 +1086,7 @@ def _closing_that(r: Reading) -> str | None:
     return "that" if r.words and r.words[-1].key == "that" and not (r.entity or r.records or r.values) else None
 
 
-def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None:
+def local_plan(question: str, df, overview: dict, memory: Memory, *, offer_values: bool = True) -> dict | None:
     low = " ".join(question.casefold().split()).strip(" ?!.")
     if direct := _meta(low) or _refuse(low):
         return direct
@@ -1102,7 +1103,7 @@ def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None
     if limited := _unsupported(reading.copy(), memory):
         return limited
     if unknown := reading.unknown_value():
-        return _unknown_value(reading.text, *unknown, df, overview, memory)
+        return _unknown_value(reading.text, *unknown, df, overview, memory) if offer_values else None
     clauses = [c for c in _CLAUSES.split(reading.text) if c.strip(" ?.!")]
     if len(clauses) > 1:
         return _compound(clauses, df, overview, memory)

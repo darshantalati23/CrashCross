@@ -147,6 +147,7 @@ class Reading:
         self.record_positions: list[int] = []
         self.restriction = None             # set by conditions.restrict
         self.notes: list[str] = []
+        self.guessed: dict[int, tuple[str, list[str]]] = {}  # value read approximately: typed text and its notes
         self.low = " ".join(w.key for w in self.words)
         self._row_nouns()
         self._columns(multiword=True)
@@ -210,6 +211,8 @@ class Reading:
                 part = self.words[i:i + n]
                 if any(self.used[i:i + n]) or re.search(r"[,;:?!]", self.span(i, i + n)):
                     continue
+                if n == 1 and self._starts_value(i):
+                    continue  # "Section 2" is one label, even though "Section" is also the column
                 keys = [w.key for w in part]
                 column, corrected = match_column(self.span(i, i + n), columns)
                 # "customers" or "cities" names the whole column of labels, just in the plural.
@@ -245,6 +248,11 @@ class Reading:
                 self.consume(i, i + n)
                 if corrected:
                     self.notes.append(f'Read "{self.span(i, i + n)}" as the column "{column}".')
+
+    def _starts_value(self, i: int) -> bool:
+        """Whether a category label of two or three words begins here."""
+        return any(i + n <= len(self.words) and " ".join(t for w in self.words[i:i + n] for t in tokens(w.text)) in self.schema.values
+                   for n in (3, 2))
 
     def _aggregate_words(self) -> None:
         """In "total Quiz" the first word asks for a sum, even when a column is also called Total."""
@@ -351,11 +359,16 @@ class Reading:
                     hit = [h for h in hit if h[0] in near] or None
                     if not hit and len(key) == 1 and self.words[i].text.isupper() and key not in ("a", "i"):
                         hit = values.get(key)
+                guessed = None
                 if not hit and n <= 2 and len(key) >= 4 and not any(w in FILLER | KEYWORDS for w in key.split()):
+                    said = len(self.notes)
                     hit = self._misspelled_value(key)
+                    guessed = hit and (self.span(i, i + n), self.notes[said:])
                 if not hit:
                     continue
                 column, value = next((h for h in hit if h[0] in near), hit[0])
+                if guessed:
+                    self.guessed[i] = guessed
                 self.values.append((i, column, value))
                 self.spans[i] = i + n
                 self.consume(i, i + n)
@@ -384,7 +397,7 @@ class Reading:
             if result["status"] == "matched" and (result["method"] == "fuzzy_corrected" or result["method"] == "contiguous_tokens"):
                 value = result["candidates"][0]
                 found.append((column, value))
-                self.notes.append(f'Read "{key}" as the {column} value "{value}".')
+                self.notes.append(f'Matched “{key}” to the {column} value “{value}”.')
         return found or None
 
     def fix_keywords(self) -> None:

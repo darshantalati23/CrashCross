@@ -30,6 +30,7 @@ from .ingest import DATE_FORMATS, SUPPORTED_EXTENSIONS, IngestError, analysis_vi
 from .memory import Memory
 from .plans import check_steps, steps_of
 from .profile import build_overview, column_kind, preview
+from .filters import NeedsChoice
 from .operations import OpError, search_entity
 from .report import bundle_zip, html_report, results_json
 from .scope import build as build_scope, describe, narrow, public as public_scope, scoped, stamp
@@ -141,8 +142,14 @@ def _ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _err(status: int, code: str, message: str):
-    raise HTTPException(status_code=status, detail={"code": code, "message": message})
+def _err(status: int, code: str, message: str, **extra):
+    raise HTTPException(status_code=status, detail={"code": code, "message": message, **extra})
+
+
+def _ask_which(asked: NeedsChoice, filters: list[dict]):
+    """A filter value could mean other labels: offer each as the filters that would then apply."""
+    _err(422, "needs_choice", str(asked),
+         choices=[{"label": str(label), "filters": asked.replace(filters, label)} for label in asked.candidates])
 
 
 def _limit_uploads(request: Request) -> None:
@@ -286,6 +293,8 @@ class FiltersIn(BaseModel):
 async def _apply_filters(s, filters: list[dict], mode: str) -> None:
     try:
         s.scope = await calculate(build_scope, s.df, s.overview, filters, mode)
+    except NeedsChoice as asked:
+        _ask_which(asked, filters)
     except OpError as e:
         _err(422, "invalid_filters", str(e))
 
@@ -374,12 +383,20 @@ class RowSearch(BaseModel):
 async def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int = 50):
     s = _session(sid)
     table, overview = scoped(s.df, s.overview, s.scope)
-    try:
-        df, resolution = await calculate(search_entity, table, overview, search.column, search.value, search.match)
-    except OpError as e:
-        _err(422, "invalid_query", str(e))
-    return {**preview(df, max(0, offset), limit), "rows_searched": len(table), "search_complete": True, "resolution": resolution,
-            "scope": public_scope(s.scope)}
+    # Turning pages repeats a search, so the positions of the last one are kept: under 1 MB, replaced by the
+    # next search, and ignored once the column settings or global filters change.
+    key = (s.schema_version, search.column, search.value, search.match)
+    if s.last_search is None or s.last_search[0] is not s.scope or s.last_search[1] != key:
+        try:
+            df, resolution = await calculate(search_entity, table, overview, search.column, search.value, search.match)
+        except OpError as e:
+            _err(422, "invalid_query", str(e))
+        s.last_search = (s.scope, key, table.index.get_indexer(df.index).astype("int32"), resolution)
+    _, _, found, resolution = s.last_search
+    offset = max(0, offset)
+    page = preview(table.iloc[found[offset:offset + max(1, min(limit, 200))]], 0, limit)
+    return {**page, "offset": offset, "total": len(found), "rows_searched": len(table), "search_complete": True,
+            "resolution": resolution, "scope": public_scope(s.scope)}
 
 
 class ChartSpec(BaseModel):
@@ -421,6 +438,8 @@ async def chart(sid: str, spec: ChartSpec):
         request = spec.model_dump(exclude={"save", "use_global_filters"}, exclude_none=True)
         try:
             res = await _draw(s, request, spec.use_global_filters)
+        except NeedsChoice as asked:
+            _ask_which(asked, request["filters"])
         except (ChartError, OpError) as e:
             _err(422, "invalid_chart", str(e))
         if not spec.save:

@@ -368,33 +368,25 @@ async def _execute(item: dict, df, overview: dict) -> tuple[dict | None, dict | 
     operation, params = item["operation"], item["params"]
     try:
         result = await calculate(run_operation, operation, df, overview, params)
-    except NeedsChoice as asked:  # a filter value could mean several labels
-        plans = []
-        for value in asked.candidates[:4]:
-            filters = [dict(f) for f in params[asked.key]]
-            filters[asked.index] = {**filters[asked.index], "value": value, "exact": True}
-            plans.append(step(operation, **{**params, asked.key: filters}))
-        return None, _choice(f"Which {asked.column} do you mean by “{asked.value}”?", [str(v) for v in asked.candidates[:4]], plans)
+    except NeedsChoice as asked:  # a filter value could mean other labels
+        labels = asked.candidates[:4]
+        plans = [step(operation, **{**params, asked.key: asked.replace(params[asked.key], label)}) for label in labels]
+        return None, _choice(str(asked), [str(v) for v in labels], plans)
     except (OpError, ValueError, TypeError, OverflowError) as exc:
         return None, {"type": "decline", "message": f"The requested analysis could not be run. {str(exc)[:350]}"}
     resolution = result.get("resolution")
     if resolution and (resolution["status"] in ("ambiguous", "suggestions") or (operation == "compare_entity" and not result.get("table"))):
         return None, _unresolved(item, resolution)
-    if resolution and resolution["method"] == "fuzzy_corrected":
-        label = resolution["candidates"][0]
-        result["notes"].insert(0, f'Used the dataset label “{label}” for “{params["entity"]}”.')
+    if resolution and "value" in resolution:
+        # The plan and the conversation keep the label that was settled on, so running it again (or a
+        # follow-up) cannot read the typed words differently.
+        label = resolution["value"]
+        if resolution["method"] != "exact":
+            result["notes"].insert(0, f'Matched “{params["entity"]}” to “{label}”.')
         result["params"] = item["params"] = {**params, "entity": label, "match": "eq"}
     elif "params" in result:
         item["params"] = result["params"]
     return result, None
-
-
-def _remembered(item: dict, result: dict) -> dict:
-    """The step as follow-ups should repeat it: a resolved record is kept by its exact dataset label."""
-    resolution = result.get("resolution")
-    if not item["params"].get("entity") or not resolution or len(resolution.get("candidates", [])) != 1:
-        return item
-    return {**item, "params": {**item["params"], "entity": str(resolution["candidates"][0]), "match": "eq"}}
 
 
 def _singled_out(item: dict, result: dict, df, overview: dict) -> tuple[str, str, list[dict]] | None:
@@ -493,7 +485,7 @@ async def _answer(question: str, df, overview: dict, memory: Memory, byok_key: s
         results[0]["notes"].insert(0, memory.skipped())
     reply = {"question": question, "type": "answer", **computed(steps, executed, results),
              **(provider_used or {"provider": "local", "model": None})}
-    memory.record(question, [_remembered(item, result) for item, result in zip(executed, results)], reply["explanation"])
+    memory.record(question, executed, reply["explanation"])
     if one := _singled_out(executed[-1], results[-1], view, overview):
         memory.point_at(*one)
     if interpret and allow_ai:

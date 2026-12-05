@@ -499,6 +499,11 @@ def _values(r: Reading, found: Restriction) -> None:
         if start is not None:
             negated[at] = start
             r.consume(start, at)
+            if at in r.guessed:  # an exclusion is never built on a guess: execution asks which label was meant
+                typed, said = r.guessed[at]
+                r.values[r.values.index((at, column, value))] = (at, column, typed)
+                r.notes = [note for note in r.notes if note not in said]
+                value = typed
         found.conditions.append(Condition(column, "ne" if start is not None else "eq", value,
                                           start if start is not None else at, _mention_end(r, at), start is not None))
         # "the East section", "Section East": that column word belongs to the condition; it is not a grouping.

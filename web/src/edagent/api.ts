@@ -2,8 +2,11 @@
 
 export const API_BASE = (import.meta.env.VITE_EDAGENT_API_URL ?? '').replace(/\/$/, '');
 
+/** A value the server will not guess at: each choice carries the filters that would then apply. */
+export interface FilterChoice { label: string; filters: Filter[] }
+
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string) {
+  constructor(public status: number, public code: string, message: string, public choices: FilterChoice[] = []) {
     super(message);
   }
 }
@@ -19,14 +22,16 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
     if (!res.ok) {
       let code = 'error';
       let message = `Request failed (HTTP ${res.status}).`;
+      let choices: FilterChoice[] = [];
       try {
         const body = await res.json();
         code = body?.error?.code ?? code;
         message = body?.error?.message ?? message;
+        choices = body?.error?.choices ?? choices;
       } catch (e) {
         if (ctrl.signal.aborted) throw e;
       }
-      throw new ApiError(res.status, code, message);
+      throw new ApiError(res.status, code, message, choices);
     }
     return await (init?.as === 'blob' ? res.blob() : res.json()) as T;
   } catch (e) {
@@ -93,7 +98,7 @@ export interface Figure {
   layout: Partial<Plotly.Layout>;
 }
 
-export interface Filter { column: string; op: string; value?: unknown }
+export interface Filter { column: string; op: string; value?: unknown; exact?: boolean }
 
 /** The global filters in force, and the rows they leave. */
 export interface Scope { description: string; rows: number; total_rows: number }
@@ -118,11 +123,15 @@ export interface ResultBody {
   column_roles?: Record<string, ColumnInfo['role']>;
 }
 
+/** How the server read a typed value; the same for row search and chat results. */
 export interface Resolution {
+  query: string;
   status: 'matched' | 'ambiguous' | 'suggestions' | 'unmatched';
   method: string;
   candidates: string[];
   matched_rows: number;
+  value?: string;  // the single label an entity match settled on
+  labels?: number; // distinct labels matched, when more than are listed
 }
 
 export interface ChartResult extends ResultBody {

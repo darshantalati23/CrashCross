@@ -1,7 +1,7 @@
 import { DragEvent, KeyboardEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Upload, FileWarning, Trash2, AlertTriangle, Info, Clock,
-  Database, Search, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
+  Database, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
 } from 'lucide-react';
 import { api, ApiError, Health, ResultsChange, SessionPayload } from './api';
 import { ChartBuilder } from './ChartBuilder';
@@ -10,7 +10,8 @@ import { FilterBar } from './Filters';
 import { ReportsTab } from './Reports';
 import { forgetSessionState, remember, useSessionState } from './sessionState';
 import { SavedWorkspaces } from './Workspaces';
-import { formatBytes, formatResultValue } from './ResultView';
+import { fmt, formatBytes } from './ResultView';
+import { RowsTab } from './Rows';
 import { EDAgentErrorPanel, EDAgentHeader, EDAgentLoadingPanel } from './EDAgentStatus';
 import {
   ensureEDAgentWarmup, getCachedSession, getCachedSessionAgeMs,
@@ -68,13 +69,6 @@ function writeSid(v: string | null) {
     /* storage unavailable: session lasts for this page view only */
   }
 }
-
-const fmt = (v: unknown) =>
-  v === null || v === undefined
-    ? '–'
-    : typeof v === 'number'
-      ? (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { maximumSignificantDigits: 4 }))
-      : String(v);
 
 const memoryLabel = (o: SessionPayload['overview']) => formatBytes(o.memory_bytes ?? o.memory_mb * 1e6);
 
@@ -390,102 +384,6 @@ function QualityTab({ s }: { s: SessionPayload }) {
       <p className="text-xs text-ink-faint">
         Checks: duplicates, missingness (&gt; 20% / &gt; 50%), constant columns, likely identifiers, mixed numeric/text values, high cardinality and IQR outliers. Flags are prompts for review, not automatic corrections — nothing is changed in your data.
       </p>
-    </div>
-  );
-}
-
-function RowsTab({ s }: { s: SessionPayload }) {
-  const [offset, setOffset] = useState(0);
-  const [data, setData] = useState<Awaited<ReturnType<typeof api.rows>> | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [column, setColumn] = useState(s.overview.column_info[0]?.name ?? '');
-  const [value, setValue] = useState('');
-  const [match, setMatch] = useState('smart');
-  const [search, setSearch] = useState<{ column: string; value: string; match: string } | undefined>();
-  const identifiers = new Set(s.overview.kinds.identifier);
-  const limit = 50;
-
-  const filtered = s.scope?.description ?? '';
-  useEffect(() => setOffset(0), [filtered]);
-  useEffect(() => {
-    let active = true;
-    setErr(null);
-    setData(null);
-    api.rows(s.session_id, offset, limit, search)
-      .then((d) => { if (active) setData(d); })
-      .catch((e: ApiError) => { if (active) setErr(e.message); });
-    return () => { active = false; };
-  }, [s.session_id, offset, search, filtered]);
-
-  return (
-    <div className="space-y-4">
-      <div className="plate p-5">
-        <p className="mb-3 flex items-center gap-2 text-sm text-ink-soft">
-          <Search aria-hidden className="h-4 w-4 text-signal" />
-          Search {s.scope ? 'the rows left by the global filters' : 'every uploaded row'}. Smart matching handles abbreviated names and suggests possible spelling corrections.
-        </p>
-        <form
-          className="flex flex-wrap items-end gap-2.5"
-          onSubmit={(e) => { e.preventDefault(); setOffset(0); setSearch({ column, value, match }); }}
-        >
-          <label className="text-sm font-semibold text-ink">
-            Column
-            <select aria-label="Search column" className="input mt-1 block min-w-[10rem]" value={column} onChange={(e) => setColumn(e.target.value)}>
-              {s.overview.column_info.map((c) => <option key={c.name}>{c.name}</option>)}
-            </select>
-          </label>
-          <label className="text-sm font-semibold text-ink">
-            Match
-            <select aria-label="Search matching" className="input mt-1 block" value={match} onChange={(e) => setMatch(e.target.value)}>
-              <option value="smart">Smart match</option>
-              <option value="eq">Equals</option>
-              <option value="contains">Contains</option>
-              <option value="starts_with">Starts with</option>
-            </select>
-          </label>
-          <label className="min-w-[12rem] flex-1 text-sm font-semibold text-ink">
-            Value
-            <input aria-label="Search value" className="input mt-1 block w-full" maxLength={500} value={value} onChange={(e) => setValue(e.target.value)} placeholder="Type value to match…" />
-          </label>
-          <button className="btn-primary" type="submit" disabled={!value.trim()}>Search all rows</button>
-          <button className="btn-secondary" type="button" onClick={() => { setOffset(0); setSearch(undefined); setValue(''); }}>Clear search</button>
-        </form>
-      </div>
-
-      {err && <ErrorNote>{err}</ErrorNote>}
-      {!err && !data && <Spinner />}
-      {data && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-obsidian px-4 py-2.5 text-sm text-white/85">
-            <p role="status">
-              Searched all <strong className="font-mono text-white">{data.rows_searched.toLocaleString()}</strong> rows;{' '}
-              <strong className="font-mono text-teal-300">{data.total.toLocaleString()}</strong> matching records.
-            </p>
-            <div className="flex items-center gap-2">
-              <button className="btn-dark py-1 text-xs" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
-              <span className="font-mono text-xs text-white/75">
-                Rows {data.total ? offset + 1 : 0}–{Math.min(offset + limit, data.total)} of {data.total.toLocaleString()}
-              </span>
-              <button className="btn-dark py-1 text-xs" disabled={offset + limit >= data.total} onClick={() => setOffset(offset + limit)}>Next</button>
-            </div>
-          </div>
-          {data.resolution?.status === 'ambiguous' && <ErrorNote>Several labels match. Choose an exact label to narrow the search.</ErrorNote>}
-          {data.resolution?.method === 'fuzzy_corrected' && <p role="status" className="text-sm text-ink-soft">
-            Used the dataset label “{data.resolution.candidates[0]}” for “{search?.value}”.
-          </p>}
-          {data.resolution?.status === 'suggestions' && <div className="flex flex-wrap gap-2">
-            {data.resolution.candidates.map((candidate) => <button key={candidate} type="button" className="btn-secondary"
-              onClick={() => { setValue(candidate); setMatch('eq'); setOffset(0); setSearch({ column, value: candidate, match: 'eq' }); }}>{candidate}</button>)}
-          </div>}
-          <DataTable
-            rows={data.rows as Row[]}
-            maxHeight={560}
-            columns={data.columns.map((c) => ({
-              key: c, label: c, format: (v: Cell) => identifiers.has(c) ? formatResultValue(v, true) : fmt(v),
-            }))}
-          />
-        </>
-      )}
     </div>
   );
 }
