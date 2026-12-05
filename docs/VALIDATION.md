@@ -1,5 +1,125 @@
 # Validation record
 
+## EDAgent Phase 4: grouping, matching and reversible cleaning (2026-12-05)
+
+Windows 11, Python 3.13.7, Node 22.16.0. Baseline `4da90c8` re-run before any change: 702 backend tests, 18 frontend tests
+and the production build passed. Nothing from this branch was deployed or run on Linux or Render.
+
+| Check | Final |
+| --- | --- |
+| API tests | 857 passed |
+| Frontend tests, build | 21 passed; build passed |
+| `verify_site_data.py` | 749 passed, 1 known failure (see below) |
+
+### Defects reproduced and fixed
+
+- “What is the average alcohol by quality?” returned two separate averages (still so on the deployed site, checked the
+  same day). It now returns one row per rating; pandas gives the same figures.
+- “early” was silently read as “yearly”, “county” as “country” and “casual” as “causal” in filters and chat. All now ask.
+- The heading shrank to one line once a dataset was open (231 px to 49 px). It now measures the same before and after at
+  1440 px (232 px), 768 px and 375 px.
+
+### Independent question set
+
+A separate author, working without access to the repository, wrote 117 conversations (135 turns) over the seven
+catalogue datasets with expected answers computed in pandas (15 re-checked with other code). The candidate was frozen at
+`cb58b1a` before the questions were opened. Answers were graded automatically and every non-pass reviewed by hand; one
+grader error (a count chart without an explicit aggregation) is corrected below. Local-only ran all turns; Groq
+(`openai/gpt-oss-120b`) ran every second conversation (59, 69 turns) to stay inside the free quota.
+
+| Outcome | Local, `4da90c8` (135) | Local, `cb58b1a` (135) | Groq enabled, `cb58b1a` (69) |
+| --- | ---: | ---: | ---: |
+| Correct, including expected clarifications and refusals | 34 | 37 | 41 |
+| Correct only after a clarification | 0 | 0 | 0 |
+| Clarification that did not lead to the answer | 3 | 3 | 3 |
+| Declined although an answer was expected | 95 | 92 | 17 |
+| Provider error / timeout | – | – | 1 / 0 |
+| Silently wrong | 2 | 2 | 4 |
+| Partial or broader than asked, shown as the answer | 1 | 1 | 3 |
+
+| Correct by kind of turn | Target | Local, `cb58b1a` | Groq enabled, `cb58b1a` |
+| --- | ---: | ---: | ---: |
+| Basic statistics, filtering and grouping | 95% | 28/66 (42%) | 26/35 (74%) |
+| Follow-ups | 90% | 5/27 (19%) | 7/15 (47%) |
+| Complex | 85–90% | 4/42 (10%) | 8/19 (42%) |
+
+**No target was met, and silent wrong answers were not zero.** Of the 45 Groq-run turns that produced a computed answer,
+38 were right, 3 showed the right figure inside a broader table or only part of what was asked, and 4 were wrong without
+saying so. Most missed turns are safe refusals: with Groq on, 17 were declined, mostly because the plan check
+(`verify.py`) rejected the provider's plan. Every figure in a correctly planned answer matched pandas. Median Groq turn
+1.7 s, longest 11 s.
+
+Silent errors seen: a phrase (“internet at home”) read as another column's value; “split that one by season” after
+unanswered messages, answered as an average over all rows, and the chart that followed; “average acidity” answered for one
+of several acidity columns. Fixes for these and for two unnecessary refusals were then made. Rerunning the same 135 turns
+locally gives 38 correct, 0 silently wrong and 1 partial: **a regression figure on seen questions, not a new accuracy
+estimate.** The Groq run was not repeated.
+
+### Targeted live Groq checks
+
+`live_groq_cleaning.py`: 18 synthetic cases (10 cleaning requests worded beyond the local reader, 4 that must change
+nothing, 4 grouping questions). First run **7 of 18**: wording not starting with a verb went to the analysis planner,
+which refused it, and “altogether” gave a mean locally. After the fixes, the same cases: **17 of 18**, with no unwanted
+change in either run. The remaining case (“for every term number”) is refused by the local planner before Groq is tried.
+The proposals of that run were re-checked offline against the proposal rules tightened after the review.
+
+### Independent code review
+
+A second, independent reviewer probed the cleaning code and reported ten reproduced defects, all fixed with regression tests in
+`test_cleaning_review.py`: “remove all but …” inverted; `!=` and `<>` read as equality; conditions half-applied; a
+condition written into filled gaps as text; AI proposals able to reverse keep and remove or change an unnamed column;
+timestamps losing fractions and zones; integers turned to decimals when a value became missing; role settings lost on
+undo and restore; a search racing a change; and server errors from unencodable text, name collisions and zoned dates.
+It found no way to run code, and undo, redo, reset, stale previews and session isolation held.
+
+### Browser
+
+Isolated built-in browser pane, no sign-ins, local API and web server, synthetic CSV and the Wine Quality catalogue file:
+heading before and after loading; suggested fix preview and apply; a derived column by hand; undo and redo; Chat proposals
+including a two-step one and a proposed undo; a report with Data preparation; save, delete and resume with the change
+repeated. No page-level horizontal overflow on any tab at 375, 768 and 1440 px; arrow keys move between tabs; no
+unlabelled input was found on Quality & Clean. These browser checks preceded the last round of backend fixes. Not tested:
+other browsers, screen readers, physical devices, the print dialog.
+
+### Deployed site (previous release)
+
+On `https://crashcross.vercel.app/edagent`: API connected with a Groq key; a bundled and a downloaded dataset opened; one
+Groq-planned question gave correct medians; a report was generated; the session survived a reload and was then deleted.
+Provider failures were not provoked there, and no load was applied.
+
+### Resources
+
+`measure_memory.py` on this machine (no CPU cap); peaks include the test client.
+
+| File | Upload | Peak before cleaning | Slowest change (apply, undo, redo, reset) | Peak after cleaning |
+| --- | --- | ---: | ---: | ---: |
+| 200,000 rows × 7 columns, 6.8 MiB | 2.0 s | 238 MB | 3.5 s | 298 MB |
+| 20,000 rows × 121 columns, 6.7 MiB | 4.7 s | 258 MB | 3.0 s | 281 MB |
+
+Previews took under 0.4 s and the cleaned CSV under 1.6 s. Three sessions of 200,000 rows cleaned at the same moment
+finished in 5.6 s with the figures pandas gives, held 165 MB of the 240 MB data budget and peaked at 319 MB; two
+simultaneous applies of one preview gave one success and one refusal. Render's 0.1 CPU would be many times slower; that
+was **not** measured for cleaning.
+
+### Size
+
+| Production code (lines) | `4da90c8` | Phase 4 |
+| --- | ---: | ---: |
+| `api/app` | 10,482 | about 12,970 |
+| `web/src/edagent` | 3,042 | about 3,750 |
+
+Most of the growth is the new feature (engine, history, chat wording, forms). Cleaning reuses the matching engine,
+filters, condition reader, profile and report; one preview component serves suggestions, manual cleaning and Chat. No new
+dependency, dataset or data file; tracked files grew by about 0.3 MB.
+
+### Windows notebook checksum
+
+The one `verify_site_data.py` failure is line-ending conversion. Both notebook paths are the same Git blob
+(`48db809…`); `core.autocrlf=true` checks the root copy out with CRLF (SHA-256 `397072ca…`) while
+`web/public/data/**` is marked `-text` and stays LF (`7b00c644…`, which the blob and the manifest record). Adding
+`EDA_IT462_Submission_IPYNB.ipynb -text` to `.gitattributes` and re-checking out the file would resolve it. That touches
+the research files' handling, so it is left for a separate change.
+
 ## EDAgent Phase 3B: matching, compact chat and public datasets (2026-12-05)
 
 Windows 11, Python 3.13.7, Node 22.16.0. Baseline `efd6c3c`: 602 backend tests, 11 frontend tests and the build passed;

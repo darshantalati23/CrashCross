@@ -123,6 +123,27 @@ Add New → Project → Import `<you>/CrashCross`:
 the feature rather than billing. Commercial-use terms are in Vercel's Terms of Service and were not
 reviewed here.
 
+## After merging EDAgent Phase 4 (cleaning and grouping)
+
+No new dependencies, services or required settings. `CLEANING_RATE_PER_MIN` (default 30) is optional. Render rebuilds
+`api/` and Vercel rebuilds `web/` as before; the restart clears open sessions. Deploy the API first: the new website
+needs the cleaning routes. **Not verified:** nothing from this change has run on Render, Vercel or Linux; memory and
+timing figures come from Windows without a CPU limit.
+
+Check on the live `/edagent`:
+
+1. The large heading and API status stay the same before and after opening a dataset, on a phone and a desktop.
+2. Open **Wine Quality** and ask “What is the average alcohol by quality?”: one row per quality from 3 to 8.
+3. Under **Quality & Clean**, preview “Remove duplicate rows” (240 rows), apply it, then Undo and Redo.
+4. Ask in Chat “Create a new column containing alcohol minus density”; nothing changes until **Apply change**.
+5. Generate a report: it lists the changes under Data preparation. Download the cleaned CSV (1,359 rows).
+6. Save a copy, delete the session and resume: the change is repeated.
+7. With a key, allow Groq assistance and ask for a change in your own words; check the proposal before applying.
+8. Open a bundled dataset and a fetched one, and check that `/` and one research chapter look as before.
+
+Frontend and API must be from the same release: the old website works against the new API, but not the reverse for
+cleaning.
+
 ## After merging the EDAgent upgrade
 
 No new dependencies, database or paid service. The API remains compatible with the previous website, so deploy it first.
