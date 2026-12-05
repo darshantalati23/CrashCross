@@ -2,6 +2,15 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-05 — EDAgent: fewer wrong refusals in chat
+
+- Branch `feature/edagent-plan-checker-accuracy`; not merged or deployed.
+- The AI-plan check accepts yes/no columns named in plain words, “daily” in one-row-per-day tables, month columns and
+  restated conditions, each with a test that the wrong variant is still refused.
+- An unnamed comparison column, or a figure per an unnamed thing, is offered in words and runs only after “yes”.
+- Fixed local misreadings: “excluding missing X” selected the missing rows; “higher or lower” read as a column.
+- Two independent review passes attacked the loosened rules; their reproduced cases are regression tests.
+
 ## 2026-12-05 — EDAgent Phase 4: grouping, matching and reversible cleaning
 
 - Branch `feature/edagent-intelligent-data-cleaning`; not merged or deployed.
