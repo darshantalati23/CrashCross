@@ -147,7 +147,7 @@ def test_charts_valid_and_invalid():
 
 def test_chat_disabled_without_configuration(monkeypatch):
     sid = upload().json()["session_id"]
-    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region is trending upward?"})
+    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region is trending upward?", "allow_ai": True})
     assert r.status_code == 503 and r.json()["error"]["code"] == "ai_unavailable"
 
 
@@ -183,7 +183,7 @@ def test_chat_answer_is_grounded(monkeypatch):
     fake = _fake(monkeypatch, [
         json.dumps({"type": "plan", "operation": "group_aggregate", "params": {"group_by": "region", "target": "units", "agg": "sum"}}),
     ])
-    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region would you invest in next, judging by units?"})
+    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which region would you invest in next, judging by units?", "allow_ai": True})
     assert r.status_code == 200, r.text
     b = r.json()
     assert b["type"] == "answer" and b["explanation_source"] == "template"
@@ -199,7 +199,7 @@ def test_chat_does_not_request_ai_narration(monkeypatch):
         json.dumps({"type": "plan", "operation": "describe_column", "params": {"column": "price"}}),
         "The maximum price was the dataset minimum.",
     ])
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "What properties does price have?"}).json()
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "What properties does price have?", "allow_ai": True}).json()
     assert b["explanation_source"] == "template" and len(fake.messages.calls) == 1
     assert "max = 20" in b["explanation"]
 
@@ -207,22 +207,22 @@ def test_chat_does_not_request_ai_narration(monkeypatch):
 def test_chat_decline_and_clarify_and_bad_column(monkeypatch):
     sid = upload().json()["session_id"]
     _fake(monkeypatch, [json.dumps({"type": "decline", "message": "This question is unrelated to the uploaded dataset."})])
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Write me a poem"}).json()
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Write me a poem", "allow_ai": True}).json()
     assert b["type"] == "decline"
     _fake(monkeypatch, [json.dumps({"type": "clarify", "message": "Which measure?", "options": ["units", "price"]})])
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Compare sales"}).json()
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Compare sales", "allow_ai": True}).json()
     assert b["type"] == "clarify" and b["options"] == ["units", "price"]
     _fake(monkeypatch, [json.dumps({"type": "plan", "operation": "describe_column", "params": {"column": "revenue"}})])
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Describe revenue"}).json()
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Describe revenue", "allow_ai": True}).json()
     assert b["type"] == "decline" and "does not exist" in b["message"]
     _fake(monkeypatch, [json.dumps({"type": "plan", "operation": "exec_python", "params": {"code": "import os"}})])
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "run code"}).json()
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "run code", "allow_ai": True}).json()
     assert b["type"] == "decline" and "not an approved operation" in b["message"]
 
 
 def test_byok_rejected_when_disabled():
     sid = upload().json()["session_id"]
-    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "x"}, headers={"X-LLM-Api-Key": "sk-ant-test"})
+    r = client.post(f"/api/sessions/{sid}/chat", json={"question": "x", "allow_ai": True}, headers={"X-LLM-Api-Key": "sk-ant-test"})
     assert r.status_code == 503 and "does not accept" in r.json()["error"]["message"]
 
 

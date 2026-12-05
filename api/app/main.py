@@ -499,7 +499,7 @@ async def delete_result(sid: str, rid: str):
 
 class ChatIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
-    allow_ai: bool = True
+    allow_ai: bool = False  # API callers must explicitly authorise sending a question to a provider.
     interpret: bool = False  # separate consent: summary statistics go to the provider for a written reading
     clarification_id: str | None = Field(default=None, max_length=30)
     choice: int | None = Field(default=None, ge=0, le=3)

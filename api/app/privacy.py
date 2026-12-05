@@ -17,6 +17,7 @@ from .reading import NOT_NAMES, PERSON, Reading, Schema
 MAX_NAME = 80
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _LONG_NUMBER = re.compile(r"(?<![\w.])\+?\d(?:[ ()-]?\d){9,}(?![\w.])")  # telephone, card and account numbers
+_NAMED = re.compile(r"\b(?i:named|name is)\s+(?:[\"“]([^\"”\n]{1,100})[\"”]|((?:[^\W\d_]+(?:[-’'][^\W\d_]+)?)(?: +[^\W\d_]+){0,3}))")
 # Columns whose values are contact details or free text, whatever type they were read as.
 _SENSITIVE = re.compile(r"(?<![a-z])(?:e-?mail|phone|mobile|contact|address|note|comment|remark|description|message|feedback|"
                         r"diagnos[a-z]*|health|medical|password)s?(?![a-z])", re.I)
@@ -66,7 +67,8 @@ def schema_for_provider(overview: dict) -> tuple[str, dict[str, str]]:
     """The schema as JSON, and {shown name: real name} for names that had to be changed."""
     renamed, seen, columns = {}, set(), []
     for column in overview["column_info"]:
-        shown, base, n = _label(column["name"]) or "column", _label(column["name"]) or "column", 2
+        shown = base = _label(column["name"]) or "column"
+        n = 2
         while shown in seen:
             shown, n = f"{base} ({n})", n + 1
         seen.add(shown)
@@ -86,9 +88,26 @@ def mask_question(question: str, df, overview: dict) -> tuple[str, dict[str, str
     for i, word in enumerate(reading.words):
         if not reading.used[i] and word.text[:1].isupper() and word.key not in NOT_NAMES and reading.find_name(word.text):
             private.append(word.text)
+    # An explicit name cue can protect someone absent from the upload, too. Stop at ordinary query words.
+    for match in _NAMED.finditer(reading.text):
+        if quoted := match[1]:
+            private.append(quoted)
+        else:
+            parts = []
+            for word in match[2].split():
+                if not word[0].isupper() or word.casefold() in NOT_NAMES:
+                    break
+                parts.append(word)
+            if parts:
+                private.append(" ".join(parts))
     masked, labels = reading.text, {}
+    occupied = set(re.findall(r"ENTITY_\d+", masked))
+    number = 0
     for value in sorted(dict.fromkeys(private), key=len, reverse=True):
-        placeholder = f"ENTITY_{len(labels) + 1}"
+        number += 1
+        while f"ENTITY_{number}" in occupied:
+            number += 1
+        placeholder = f"ENTITY_{number}"
         masked, count = re.subn(rf"(?<!\w){re.escape(value)}(?!\w)", placeholder, masked)
         if count:
             labels[placeholder] = value

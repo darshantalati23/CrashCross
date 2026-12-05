@@ -471,7 +471,7 @@ async def _answer(question: str, df, overview: dict, memory: Memory, byok_key: s
     if plan is None:
         if not allow_ai:
             return {"question": question, "type": "decline",
-                    "message": "Try a supported local prompt or enable AI planning in Provider settings."}
+                    "message": "Local chat couldn't turn this question into an analysis. Try naming the columns and conditions, or allow AI assistance."}
         plan, provider_used = await _ai_plan(question, view, overview, memory, byok_key, provider, model)
         if plan["type"] == "error":
             return {"question": question, **plan}

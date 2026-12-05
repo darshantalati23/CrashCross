@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Send, KeyRound, Bot } from 'lucide-react';
 import { api, ApiError, ChatRecord, Health, ModelCheck, ProviderStatus, ResultsChange, SessionPayload } from './api';
 import { Outdated, ResultView } from './ResultView';
@@ -13,7 +13,6 @@ const GEMINI_PRESETS = [
   { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (preview)' },
 ];
 const defaultModel = (provider: string) => (provider === 'gemini' ? GEMINI_PRESETS[0].id : 'auto');
-const FREE_TIER = ['groq', 'gemini'];
 
 // What the server last observed for its own key. "Configured" means present but not yet proven to work.
 const STATUS: Record<ProviderStatus, [string, 'ok' | 'neutral' | 'warn']> = {
@@ -47,18 +46,13 @@ export function Chat({ session, health, onResultsChange }: {
   const [busy, setBusy] = useSessionState(sid, 'chat.busy', false);
   const [error, setError] = useSessionState<string | null>(sid, 'chat.error', null);
   const [byok, setByok] = useSessionState(sid, 'chat.key', ''); // page memory only; never written to storage
-  const [allowAi, setAllowAi] = useSessionState(sid, 'chat.allowAi', false);
+  const [consentedProvider, setConsentedProvider] = useSessionState<string | null>(sid, 'chat.planningConsent', null);
   const [interpret, setInterpret] = useSessionState(sid, 'chat.interpret', false); // separate consent: summary statistics leave the server
   const [reset, setReset] = useSessionState(sid, 'chat.reset', false);
   const [ai, setAi] = useState(health.ai); // refreshed after a provider failure so its status stays current
   const providers = ai.providers;
-  const usable = providers.filter((p) => p.server_configured || ai.byok_allowed);
-  // The server's default (Groq) comes first, then another free-tier provider it holds a key for.
-  // A paid provider is only used once the visitor selects it.
-  const preferred = usable.find((p) => p.id === ai.default_provider);
-  const free = usable.find((p) => p.server_configured && FREE_TIER.includes(p.id));
-  const [provider, setProvider] = useSessionState(sid, 'chat.provider',
-    (preferred?.server_configured ? preferred : free ?? preferred)?.id ?? 'groq');
+  const usable = providers.filter((p) => p.id === 'groq' || p.server_configured || ai.byok_allowed);
+  const [provider, setProvider] = useSessionState(sid, 'chat.provider', 'groq');
   const [model, setModel] = useSessionState(sid, 'chat.model', defaultModel(provider));
   const [discovered, setDiscovered] = useSessionState<string[]>(sid, 'chat.models', []);
   const [check, setCheck] = useSessionState<ModelCheck | null>(sid, 'chat.check', null); // last successful discovery/validation
@@ -76,8 +70,9 @@ export function Chat({ session, health, onResultsChange }: {
   const cur = providers.find((p) => p.id === provider);
   // A key is only sent for the provider the user selected; a server-managed key needs none.
   const useKey = health.ai.byok_allowed && byok.trim().length > 0;
-  const aiOn = allowAi && !!cur && (useKey || cur.server_configured) && !checking;
-  const llm = () => ({ provider, key: useKey ? byok.trim() : undefined, model: check && check.provider === provider ? check.model : model });
+  const allowAi = consentedProvider === provider;
+  // A manual check reports what worked. Auto still lets the server choose and fall back within the provider.
+  const llm = { provider, key: useKey ? byok.trim() : undefined, model };
 
   const verify = async (m: string) => {
     cancelCheck();
@@ -104,12 +99,11 @@ export function Chat({ session, health, onResultsChange }: {
   const presets = provider === 'gemini' ? GEMINI_PRESETS : [];
 
 
-  const thread = useMemo(() => {
-    const all = [...saved.map((r) => ({ ...r, t: r.created })), ...transient.map((r, i) => ({ ...r, t: (r as { _t?: string })._t ?? String(i) }))];
-    return all.sort((a, b) => String(a.t).localeCompare(String(b.t)));
-  }, [saved, transient]);
+  const thread = [...saved.map((r) => ({ ...r, t: r.created })),
+    ...transient.map((r) => ({ ...r, t: (r as ChatRecord & { _t: string })._t }))]
+    .sort((a, b) => a.t.localeCompare(b.t));
 
-  const ask = async (question: string, options?: { local?: boolean; clarificationId?: string; choice?: number }) => {
+  const ask = async (question: string, options?: { clarificationId: string; choice: number }) => {
     if (!question.trim() || chatRequest.current) return;
     const controller = new AbortController();
     chatRequest.current = controller;
@@ -117,9 +111,9 @@ export function Chat({ session, health, onResultsChange }: {
     setBusy(true);
     setError(null);
     try {
-      const sendAi = aiOn && !options?.local && !options?.clarificationId;
-      const res = await api.chat(session.session_id, question.trim(), sendAi ? llm() : undefined, {
-        signal: controller.signal, allowAi: sendAi, interpret: sendAi && interpret, clarificationId: options?.clarificationId,
+      // Every entry point shares the same consent. The server still tries local planning first.
+      const res = await api.chat(session.session_id, question.trim(), allowAi ? llm : undefined, {
+        signal: controller.signal, allowAi, interpret: allowAi && interpret, clarificationId: options?.clarificationId,
         choice: options?.choice, reset: !options?.clarificationId && reset,
       });
       if (res.type === 'answer' && res.id) {
@@ -149,21 +143,20 @@ export function Chat({ session, health, onResultsChange }: {
 
   return (
     <div className="space-y-5">
-      <Callout kind="note" title="How chat answers are produced">
-        <p>
-          Suggested analyses run on <strong>your uploaded dataset</strong> using the EDAgent server. The server computes and explains each
-          result. Optional AI planning helps interpret questions the server cannot route locally.
-        </p>
+      <Callout kind="note" title={allowAi ? `${cur?.label ?? provider} assistance enabled` : 'Chat assistance'}>
+        <p>EDAgent computes each answer. {cur?.label ?? provider} can help interpret questions that need it.</p>
+        {!allowAi && <p className="mt-1">Allowing assistance shares those questions, column names and roles, the row count,
+          and limited details about the previous analysis. EDAgent masks recognised names and identifiers and keeps uploaded rows on its server.
+          Leave private details out of your questions.</p>}
+        {!cur?.server_configured && !useKey && <p className="mt-1">{cur?.label ?? provider} has no configured key. Local analysis is available.</p>}
+        <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => {
+          setConsentedProvider(allowAi ? null : provider);
+          setInterpret(false);
+        }}>{allowAi ? 'Use local chat only' : `Allow ${cur?.label ?? provider} assistance`}</button>
       </Callout>
 
       {usable.length > 0 && <Disclosure summary={checkError ? 'Provider settings · check failed' : 'Provider settings'} className="plate p-5">
       <div className="space-y-4">
-        <label className="flex items-start gap-2 text-sm text-ink">
-          <input type="checkbox" className="mt-1" checked={allowAi} onChange={(e) => setAllowAi(e.target.checked)} />
-          <span>Allow AI planning. Questions that need AI, your column names and their roles are shared with the selected provider.
-            Names from your file, identifiers, email addresses and long numbers that are recognised in a question are replaced by
-            placeholders first. Anything else you type is sent as written, so leave other private details out.</span>
-        </label>
         <label className="flex items-start gap-2 text-sm text-ink">
           <input type="checkbox" className="mt-1" checked={interpret} disabled={!allowAi} onChange={(e) => setInterpret(e.target.checked)} />
           <span>Also ask for an AI interpretation. This shares computed figures (never row listings), including those of a record you
@@ -172,7 +165,9 @@ export function Chat({ session, health, onResultsChange }: {
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label htmlFor="llm-provider" className="block text-sm font-semibold text-ink">Provider</label>
-            <select id="llm-provider" className="input mt-1" value={provider} disabled={busy} onChange={(e) => { setProvider(e.target.value); setByok(''); resetCheck(e.target.value); }}>
+            <select id="llm-provider" className="input mt-1" value={provider} disabled={busy} onChange={(e) => {
+              setProvider(e.target.value); setByok(''); setConsentedProvider(null); setInterpret(false); resetCheck(e.target.value);
+            }}>
               {!cur || !usable.includes(cur) ? <option value={provider}>Choose a provider…</option> : null}
               {usable.map((p) => <option key={p.id} value={p.id}>{p.label}{p.server_configured ? ' (server key)' : ''}</option>)}
             </select>
@@ -182,11 +177,11 @@ export function Chat({ session, health, onResultsChange }: {
             <select id="llm-model" className="input mt-1" value={model} disabled={busy}
               onChange={(e) => { cancelCheck(); setModel(e.target.value); setCheck(null); setCheckError(null); }}>
               {presets.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-              <option value="auto">Auto</option>
+              <option value="auto">{provider === 'groq' ? `Auto · ${ai.default_models?.groq ?? 'server default'}` : 'Auto'}</option>
               {discovered.filter((m) => !presets.some((p) => p.id === m)).map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
           </div>
-          <button type="button" className="btn-secondary" disabled={busy || checking || !cur || !(useKey || cur.server_configured)} onClick={() => verify(model)}>
+          <button type="button" className="btn-secondary" disabled={!allowAi || busy || checking || !cur || !(useKey || cur.server_configured)} onClick={() => verify(model)}>
             {checking ? 'Checking…' : 'Check key & model'}
           </button>
           {checking && <button type="button" className="btn-secondary" onClick={cancelCheck}>Cancel check</button>}
@@ -232,6 +227,7 @@ export function Chat({ session, health, onResultsChange }: {
               <p className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">
                 <Bot aria-hidden className="h-4 w-4 text-accent" />
                 {m.type === 'answer' && <Badge tone="neutral">{m.explanation_source === 'ai' ? 'Earlier AI explanation' : 'Computed findings'}</Badge>}
+                {m.type === 'answer' && m.provider && m.provider !== 'local' && <Badge tone="neutral">Planned with {providers.find((p) => p.id === m.provider)?.label ?? m.provider}</Badge>}
                 {m.type === 'clarify' && <Badge tone="accent">Needs clarification</Badge>}
                 {m.type === 'decline' && <Badge tone="warn">Not answered</Badge>}
                 {m.type === 'error' && <Badge tone="warn">Could not interpret</Badge>}
@@ -282,7 +278,7 @@ export function Chat({ session, health, onResultsChange }: {
 
       {error && <ErrorNote>{error}</ErrorNote>}
       <div className="flex flex-wrap gap-2">
-        {(session.suggestions ?? []).map((s) => <button key={s} type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => ask(s, { local: true })}>{s}</button>)}
+        {(session.suggestions ?? []).map((s) => <button key={s} type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => ask(s)}>{s}</button>)}
         {saved.length > 0 && <button type="button" className="btn-secondary text-xs" disabled={busy || reset}
           onClick={() => { setReset(true); setQ(''); setTransient([]); }}>{reset ? 'Next question starts a new analysis' : 'Start a new analysis'}</button>}
       </div>

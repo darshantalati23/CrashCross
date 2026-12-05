@@ -134,7 +134,7 @@ def test_chat_lookup_uses_one_model_call_and_exports_exact_answer(monkeypatch, r
     plan = {"type": "plan", "operation": "lookup_rows", "params": {
         "filters": [{"column": "Student Name", "op": "eq", "value": "target student"}], "columns": ["Total Marks"]}}
     fake = _fake(monkeypatch, [json.dumps(plan)])  # no explanation call is allowed/needed
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Would Target Student's total marks satisfy a scholarship committee?"}).json()
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Would Target Student's total marks satisfy a scholarship committee?", "allow_ai": True}).json()
     assert b["type"] == "answer" and b["explanation_source"] == "template"
     assert "Total Marks: 26" in b["explanation"] and len(fake.messages.calls) == 1
     assert "lookup_rows" in fake.messages.calls[0]["system"]
@@ -147,7 +147,7 @@ def test_partial_aggregation_never_gets_an_ai_absence_explanation(monkeypatch, r
     sid = upload("synthetic.csv", df.to_csv(index=False).encode()).json()["session_id"]
     fake = _fake(monkeypatch, [json.dumps({"type": "plan", "operation": "group_aggregate", "params": {
         "group_by": "Student Name", "target": "Total Marks", "agg": "max"}})])
-    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which marks would a recruiter find most impressive?"}).json()
+    b = client.post(f"/api/sessions/{sid}/chat", json={"question": "Which marks would a recruiter find most impressive?", "allow_ai": True}).json()
     assert b["explanation_source"] == "template" and len(fake.messages.calls) == 1
     assert "partial table" in b["explanation"]
 
@@ -172,4 +172,4 @@ def test_explanation_failure_keeps_computed_result_and_bad_plan_fails_cleanly(mo
     sid = upload().json()["session_id"]
     monkeypatch.undo()
     _fake(monkeypatch, ["[]", "{}"])
-    assert client.post(f"/api/sessions/{sid}/chat", json={"question": "Describe marks"}).json()["type"] == "error"
+    assert client.post(f"/api/sessions/{sid}/chat", json={"question": "Describe marks", "allow_ai": True}).json()["type"] == "error"

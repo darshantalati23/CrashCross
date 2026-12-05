@@ -164,9 +164,9 @@ def test_ai_planning_never_receives_names_or_filter_values(monkeypatch):
     compared(say(sid, "Compare Velora Fenwick with classmates on Quiz"), VELORA)
     fake = _fake(monkeypatch, [json.dumps({"type": "clarify", "message": "Which measure?", "options": ["Quiz", "Total"]}),
                                json.dumps({"type": "plan", "operation": "describe_column", "params": {"column": "Total"}})])
-    asked = client.post(f"/api/sessions/{sid}/chat", json={"question": "Who deserves a scholarship?"}).json()
+    asked = client.post(f"/api/sessions/{sid}/chat", json={"question": "Who deserves a scholarship?", "allow_ai": True}).json()
     assert asked["options"] == ["Quiz", "Total"] and "clarification_id" not in asked
-    reply = client.post(f"/api/sessions/{sid}/chat", json={"question": "Total"}).json()
+    reply = client.post(f"/api/sessions/{sid}/chat", json={"question": "Total", "allow_ai": True}).json()
     assert reply["result"]["operation"] == "describe_column"
     sent = [call["messages"][0]["content"] for call in fake.messages.calls]
     assert all("VELORA" not in text.upper() for text in sent)
