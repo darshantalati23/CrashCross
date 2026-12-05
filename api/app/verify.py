@@ -144,6 +144,14 @@ def _rows_differ(where: Restriction, steps: list[dict], df, overview: dict) -> b
     return bool((analysed & ~expected).any() or ((where.any_of or exact) and (analysed != expected).any()))
 
 
+def _finds_nothing(where: Restriction, params: list[dict], df, overview: dict) -> bool:
+    """A filter written in the wrong code ("2011" where the column holds 0 and 1) leaves an empty result that
+    looks like an answer. Only the question's own conditions may come up empty."""
+    empty = any(p.get("filters") and not _mask(df, overview, p["filters"], p.get("filter_mode", "all")).any() for p in params)
+    mode = "any" if where.any_of else "all"
+    return empty and (not where.conditions or bool(_mask(df, overview, where.filters(), mode).any()))
+
+
 def _in_the_questions_words(plan: dict, where: Restriction, df: pd.DataFrame, overview: dict) -> dict:
     """A provider may state a condition through another column: "in 2012" as a year code of 1. When that
     selects exactly the rows the question describes, the question's own condition takes its place. The
@@ -366,6 +374,8 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
         if _rows_differ(replace(where, conditions=[c for c in where.conditions if c not in unsettled]), compared, df, overview):
             columns = ", ".join(dict.fromkeys(c.column for c in where.conditions))
             problems.append(f"does not apply the question's conditions on {columns}")
+        if _finds_nothing(where, params, df, overview):
+            problems.append("filters on values that match no rows, although the question's own wording does not")
     except (OpError, ValueError, TypeError, KeyError):
         pass  # an invalid filter is reported when its step runs
     if ignored := [c for c in schema.columns if _flag_asked(r, c) is not None and not any(_touches(p, c) for p in params)]:

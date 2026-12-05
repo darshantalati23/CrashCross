@@ -407,3 +407,12 @@ def test_an_offer_is_not_made_when_the_sentence_would_depend_on_a_default():
     ranked = make_plan(step("group_aggregate", group_by="guardian", agg="count_rows", order="group", top_n=1))
     assert offerable("number of pupils for each guardian", ranked) is None
     assert offerable("a chart", make_plan(step("chart", chart_type="bar", x="guardian", y="G1"))) is None
+
+
+# ---- found by the measurement: a filter in the wrong code must not pass as an empty answer -----------
+@pytest.mark.parametrize("data,question,params", [
+    (RENTALS, "monthly total cnt for 2011", {"group_by": ["mnth", "yr"], "target": "cnt", "agg": "sum", "filters": where("yr", 2011)}),
+    (BIRDS, "female rows: mean mass by species", {"group_by": "species", "target": "mass", "agg": "mean", "filters": where("sex", "F")}),
+])
+def test_a_filter_that_matches_nothing_is_refused(data, question, params):
+    refused(data, question, "group_aggregate", **params)
