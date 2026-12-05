@@ -14,12 +14,12 @@ and never calculates formulas or follows links. Empty delimited cells and JSON n
 text. Large integer identifiers and codes with leading zeros stay text. Rows keeps imported values and flagged structural
 rows (repeated headers, formula-backed summary rows); analysis excludes them unless asked.
 
-Storage type and **analytical role** are separate. Roles are numeric, categorical, entity, identifier, text, datetime and
-boolean, each shown with the reason it was chosen. An identifier needs more evidence than distinct values: an
+Overview shows record counts, missingness, data types, column summaries and a few observations computed from the profile.
+Open **Review import audit and column roles** for storage types, role explanations, overrides and date formats. An identifier needs more evidence than distinct values, such as an
 identifier-like name (`Roll No`, `Order ID`, `zip`), or an ordered run of integers in the first or a row-number column.
 Unique, consecutive test scores or prices therefore stay measurements. Any role can be corrected in Overview.
 
-Dates written as `03/04/2026` are ambiguous and stay text until a day/month order is chosen in Overview. The uploaded
+Dates written as `03/04/2026` are ambiguous and stay text until a day/month order is chosen in the import audit. The uploaded
 values are never rewritten. Changing a role or date format raises the schema version, drops conversation state that used
 those columns, and marks earlier results **outdated**, each with a Recompute button.
 
@@ -55,6 +55,13 @@ Recognised questions become validated plans without an AI call: summaries, group
 tables, charts, comparisons of one record with the others, correlations, associations, group differences, outliers,
 missing values, the best or worst day, week, month, quarter or year of a date column, and the automatic analysis.
 Exclusions (“except East”, “all customers but Globex”) become “not equal” filters.
+
+Row questions such as “Who got 38 marks?”, “Which transactions had Revenue above 100?” and “Who scored at least 30?”
+return identifiers and measurements, with exact counts. “Above” is strict and “at least” includes the cutoff. Score
+shorthand uses a clearly named overall measure when available and asks for a column when choices are plausible. For a
+truncated filtered listing, ask “Show the next page.” “Sort them by marks” and “What is their average?” retain the
+filtered population, including rows outside the preview. “How many scored below average?” first computes the average
+of recorded values in the active view, then counts rows below it.
 
 The planner answers only when the whole question is carried into the plan: every meaningful word accounted for, every
 named column, value, name and identifier used, and no qualifier dropped (a share such as “top 10 percent”, a period such
@@ -102,19 +109,20 @@ use a label found by an earlier one. Steps run in order under a 20-second budget
 
 ## AI providers
 
-Groq is the default (`DEFAULT_PROVIDER`, `GROQ_MODEL=openai/gpt-oss-120b`) and has a free tier. If the configured Groq
-model is withdrawn or rate limited, one other supported Groq model is tried and the answer says which planned it. A
-provider is only used when the visitor has switched AI planning on, and the one chosen is never swapped for another; only
-a request that names none, on a server without a Groq key, goes to the first provider that has one. Anthropic, Gemini and
-xAI remain selectable when their server keys are set. The interface shows each provider as not configured,
+Chat offers Groq and the configured Auto model (`GROQ_MODEL=openai/gpt-oss-120b`). Select **Allow Groq assistance** once
+for the analysis session. Questions first use the local planner and use Groq when the local planner needs help.
+**Use local chat only** withdraws that consent. Switching providers requires a new consent. API clients must send
+`allow_ai: true` to permit a planning request. If the configured Groq model is withdrawn or rate limited, one other
+supported Groq model is tried and the answer identifies its planner. The selected provider stays the same.
+Other configured providers remain selectable. The interface shows each provider as not configured,
 configured, working, rate limited, invalid model, authentication failed, timed out or unavailable.
 
 **What is sent for planning:** the question, column names (shortened and stripped of markup) and roles, the row count,
 and the operation and column names of the previous step. No filename, rows, cell values, earlier questions or results.
 Before it is sent, record names and identifiers found in the file (including recognised misspellings), email addresses
-and numbers of ten or more digits in the question are replaced by `ENTITY_n`. **Anything else typed is sent as written**,
-including a name that is not in the file or a free-text detail, and column names and category values can themselves be
-revealing. A provider's reply is only a plan: it must name approved operations with valid parameters, and the server runs
+and numbers of ten or more digits in the question are replaced by `ENTITY_n`. The planner also masks quoted or capitalised
+names after explicit cues such as “named”. Other names and free text can still reach the provider, and column names and
+category values can themselves be revealing. A provider's reply must name approved operations with valid parameters, and the server runs
 it. Model output is never executed as code or SQL.
 
 **AI interpretation** is a separate switch. It sends the computed figures of the results (never record listings, but
@@ -134,21 +142,24 @@ analyses, charts and reports keep working.
 `api/app/eda.py` produces ranked findings, each with its columns, method, population, table, chart and caveats. It powers
 “key insights” in Chat, suggested questions and reports. It checks missing values, constant and derived columns, exact
 duplicates and inconsistent spellings; skew, dominant categories and unusual values (robust z-score from median and MAD);
-Pearson and Spearman correlation; group differences (Mann-Whitney or Kruskal-Wallis with ε²); category associations
-(chi-square with bias-corrected Cramér's V); and monotonic trends over time.
+Pearson and Spearman correlation and group differences (Mann-Whitney or Kruskal-Wallis with ε²). Detailed adds category
+associations (chi-square with bias-corrected Cramér's V) and monotonic trends over time when supported.
 
 A tested relationship is reported only when its effect is material and, where a p-value exists, it survives
 Benjamini-Hochberg adjustment across the tests run. Chi-square p-values are withheld when expected counts are too small.
 Pairs that are related by construction (a total and its parts) are not ranked as discoveries. An optional objective
-moves findings about the columns it names to the top. Bounds: 25 numeric and 12 grouping columns (12 levels at most),
-a fixed random sample of 50,000 rows for tests, and a 12-second budget; any bound reached is listed in the limitations.
+moves findings about the columns it names to the top and prioritises those columns for screening. Quick screens up to
+8 numeric and 6 grouping columns. Detailed screens up to 25 numeric and 12 grouping columns. Group columns can have up
+to 12 levels. Screening uses a fixed random sample above 50,000 rows and a 12-second budget.
 p-values use large-sample approximations implemented in NumPy and checked against SciPy reference values.
 
 ## Reports and exports
 
-**Generate EDA report** runs the automatic analysis itself, with no earlier questions and no AI. Quick or detailed, with
-an optional objective. Sections: executive summary, overview, data quality, distributions, relationships, group
-comparisons, trends, outliers, statistical findings, key insights, limitations, conclusions and reproducibility. The HTML
+**Generate EDA report** runs the automatic analysis from the current data view without an AI provider. **Quick** covers
+quality, typical values, selected distributions and standout patterns. **Detailed** adds co-missingness patterns,
+more systematic unusual-value checks, categorical associations and time trends where the data support them. Name a
+measure or category in the optional objective to add a focussed comparison of associated columns with effect sizes,
+sample sizes, adjusted p-values where available and flags for mathematical dependencies. The HTML
 is self-contained (static SVG charts, no scripts, works offline) and **Print or save as PDF** uses the browser's print
 styles, so no PDF service is involved. It states filters, populations and methods. The same report is served from memory
 until the filters or column settings change.

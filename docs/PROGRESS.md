@@ -2,6 +2,14 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-05 — EDAgent Phase 3 practical chat and reports
+
+- Groq is offered in Chat with first-use consent. Local planning runs first and interpretation has its own consent.
+- Fixed the reported marks filtering questions on a synthetic workbook and preserved selected rows through sorting and averages.
+- Moved role explanations into the import audit. Profile observations now appear in Overview.
+- Detailed reports add missingness patterns, objective-focused associations, and eligible categorical and time analyses.
+- See VALIDATION for test results and the limits of the synthetic evaluation.
+
 ## 2026-12-04 — EDAgent Phase 2: accuracy, generalisation and production readiness
 
 - Branch `feature/edagent-production-hardening`; not merged or deployed.

@@ -155,6 +155,15 @@ Smoke checklist, in order:
 8. Upload a file near 10 MB and a medium Excel workbook; record how long each takes, and watch the Render memory graph
    for restarts. These are the figures not yet measured on the real host.
 
+## After merging EDAgent Phase 3
+
+Use the existing Render and Vercel configuration. The Render key stays in `GROQ_API_KEY`; the web build uses the existing
+`VITE_EDAGENT_API_URL`. Direct chat API clients need `allow_ai: true` to authorise planning.
+
+1. Confirm Groq reads `configured` at `/api/health`. Open Chat with a synthetic upload and confirm it offers first-use consent.
+2. Ask for a marks listing locally. Allow Groq assistance and try a question that needs planning. Confirm AI interpretation stays off.
+3. Generate Quick and Detailed reports with a named objective, then open the HTML offline and print it from the browser.
+
 Rollback: revert the merge commit on `main` (`git revert -m 1 <merge commit>`) and push; both hosts rebuild from `main`.
 Either dashboard can also redeploy an earlier build. A restart clears open sessions; saved browser copies remain and can
 be resumed.
