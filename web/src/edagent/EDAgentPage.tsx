@@ -505,9 +505,9 @@ export function EDAgentPage() {
 
   return (
     <div>
-      <EDAgentHeader health={health} />
+      <EDAgentHeader health={health} compact={!!session} />
 
-      <div className="mx-auto max-w-7xl px-4 py-8 lg:px-8">
+      <div className={`mx-auto max-w-7xl px-4 lg:px-8 ${session ? 'py-4' : 'py-8'}`}>
         {healthErr ? (
           <EDAgentErrorPanel
             message={healthErr}
@@ -533,33 +533,31 @@ export function EDAgentPage() {
             <UploadPanel health={health} onLoaded={loaded} />
           </div>
         ) : (
-          <div className="space-y-6">
+          <div className="space-y-3">
             {sessionError && <ErrorNote>{sessionError}</ErrorNote>}
             {session.warning && <Callout kind="caution" title="Please check">{session.warning}</Callout>}
-            {/* Active session telemetry bar */}
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-obsidian-border bg-obsidian p-5 text-white shadow-elevated">
-              <div className="flex items-start gap-3.5">
-                <span className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-white">
-                  <FileSpreadsheet aria-hidden className="h-5 w-5" />
+            {/* Active session bar */}
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-obsidian-border bg-obsidian px-3.5 py-2.5 text-white shadow-elevated">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-white">
+                  <FileSpreadsheet aria-hidden className="h-4 w-4" />
                 </span>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <p className="font-serif text-lg font-semibold text-white">{session.filename}</p>
-                    <span className="rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-[0.7rem] text-teal-200">{session.format}</span>
-                  </div>
-                  <p className="mt-0.5 text-sm text-white/80">
+                <div className="min-w-0">
+                  <p className="flex flex-wrap items-center gap-2">
+                    <span className="break-all font-serif text-base font-semibold text-white">{session.filename}</span>
+                    <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[0.68rem] text-teal-200">{session.format}</span>
+                  </p>
+                  <p className="flex flex-wrap items-center gap-x-1 text-xs text-white/70">
                     {session.overview.rows.toLocaleString()} rows × {session.overview.columns} columns
                     {session.details?.sheet ? ` · sheet “${String(session.details.sheet)}”` : ''}
-                  </p>
-                  <p className="mt-0.5 flex items-center gap-1 text-xs text-white/55">
-                    <Clock aria-hidden className="h-3 w-3" /> Expires after {session.ttl_minutes} minutes of inactivity.
+                    <Clock aria-hidden className="ml-1 h-3 w-3" /> expires after {session.ttl_minutes} idle minutes
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2.5">
-                <button type="button" className="btn-dark" onClick={() => close(false)}>Upload another file</button>
-                <button type="button" className="btn-primary" onClick={() => close(true)}>
-                  <Trash2 aria-hidden className="h-4 w-4" /> Delete session
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn-dark px-3 py-1.5 text-xs" onClick={() => close(false)}>Change dataset</button>
+                <button type="button" className="btn-primary px-3 py-1.5 text-xs" onClick={() => close(true)}>
+                  <Trash2 aria-hidden className="h-3.5 w-3.5" /> Delete session
                 </button>
               </div>
             </div>
@@ -585,7 +583,7 @@ export function EDAgentPage() {
               </div>
             </div>
 
-            <div id="edagent-panel" role="tabpanel" aria-labelledby={`edagent-tab-${tab}`} className="space-y-6">
+            <div id="edagent-panel" role="tabpanel" aria-labelledby={`edagent-tab-${tab}`} className={tab === 'chat' ? 'space-y-3' : 'space-y-5'}>
               {tab !== 'overview' && tab !== 'quality' && <FilterBar session={session} onUpdate={update} />}
               {tab === 'overview' && <OverviewTab s={session} onUpdate={update} />}
               {tab === 'quality' && <QualityTab s={session} />}

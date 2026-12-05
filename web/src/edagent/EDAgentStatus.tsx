@@ -1,7 +1,18 @@
 import { AlertTriangle, FlaskConical, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { Health } from './api';
 
-export function EDAgentHeader({ health }: { health?: Health | null }) {
+/** With a dataset open the header shrinks to one line, so the workspace starts near the top of the screen. */
+export function EDAgentHeader({ health, compact = false }: { health?: Health | null; compact?: boolean }) {
+  if (compact) {
+    return (
+      <header className="bg-survey-grid border-b border-obsidian-border text-white">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-baseline gap-x-3 px-4 py-2.5 lg:px-8">
+          <h1 className="font-serif text-xl font-semibold tracking-tight">EDAgent</h1>
+          <p className="text-xs text-white/65">Analysis of your chosen dataset, separate from the crash research.</p>
+        </div>
+      </header>
+    );
+  }
   return (
     <header className="bg-survey-grid border-b border-obsidian-border text-white">
       <div className="mx-auto flex max-w-7xl flex-wrap items-start justify-between gap-4 px-4 py-9 lg:px-8">
