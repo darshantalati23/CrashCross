@@ -1,6 +1,14 @@
-# Handoff — EDAgent Phase 4, 2026-12-05
+# Handoff — EDAgent chat refusals, 2026-12-05
 
 ## Current state
+
+Phase 4 is in `main` (`3afc300`). `feature/edagent-plan-checker-accuracy` is for project-owner review; it is not merged
+or deployed and needs no new settings. It accepts more correct AI plans, asks before using a column the words do not
+name, and fixes several local misreadings. Open: accuracy with AI is still low for follow-ups and complex questions, and
+known silent errors remain (a follow-up dropping an earlier year, a vague word mapped to the wrong column, two local
+misreadings). See [VALIDATION](VALIDATION.md).
+
+## Earlier handoff: Phase 4
 
 Phases 1 to 3B are in `main` (`4da90c8`). Phase 4 is on `feature/edagent-intelligent-data-cleaning` for project-owner
 review; it is not merged or deployed. It fixes grouping by numbers (“average X by Y”), asks before applying a lone

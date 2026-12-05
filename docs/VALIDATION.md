@@ -1,5 +1,56 @@
 # Validation record
 
+## EDAgent: fewer wrong refusals in chat (2026-12-05)
+
+| Check | Result |
+| --- | --- |
+| API tests | 972 passed (857 before) |
+| Frontend tests, build | 21 passed; build passed (no frontend files changed) |
+| `verify_site_data.py` | 749 passed, 1 known notebook line-ending failure |
+
+Two passes of an independent review attacked the loosened rules before measurement. The first reproduced eight ways to
+a wrong or misdescribed answer and the second six; each is now a regression test. The fixes from the second pass were
+not reviewed again.
+
+### New question set
+
+A separate author without repository access wrote 129 turns over the seven catalogue datasets, with expected answers
+computed in pandas. Code was frozen at `dd6e7e6` before the questions were opened. Every Groq-run turn graded wrong was
+reviewed by hand; one grading error (a year-and-month ranking) is corrected below.
+
+| Outcome (129 turns) | Local, `3afc300` | Local, `dd6e7e6` | Groq enabled, `dd6e7e6` |
+| --- | ---: | ---: | ---: |
+| Correct | 19 | 19 | 65 |
+| Correct after a clarification | 0 | 0 | 1 |
+| Clarification that did not lead to the answer | 0 | 0 | 12 |
+| Declined | 108 | 108 | 40 |
+| Partial or differently shaped than asked | 0 | 0 | 4 |
+| Silently wrong | 2 | 2 | 7 |
+
+With Groq, correct answers (including after a clarification) were 53/86 basic (62%), 7/21 follow-ups (33%) and 6/22
+complex (27%). The previous code was not run with Groq on these questions, and the Phase 4 set was different, so **this
+does not measure an improvement with AI**. Local-only accuracy did not change. 27 of the 40 declines were the plan check
+rejecting the provider's plan.
+
+Silently wrong with Groq:
+
+| Question (shortened) | What happened | Origin |
+| --- | --- | --- |
+| “monthly totals for 2011” | year filter written as 2011 on a 0/1 column; empty result | **introduced by this change**, fixed after |
+| “females only: bar chart … on each island” | filter `sex = F` matches no label; empty chart | old check accepts it too; fixed after |
+| “break that down by season”, “which of those was the lowest” | the earlier year was dropped | old check accepts the plan too; open |
+| “which species is the chunkiest” | bill depth used for size | provider's column choice; open |
+| “worst volatile acidity on average” per score | summary over all rows | local planner, also on `3afc300`; open |
+| “pie of how the wines split between cultivars” | sums an unrelated column | local planner, also on `3afc300`; open |
+
+After measurement, a plan whose filters match no rows is refused unless the question's own conditions match none. That
+fix is covered by tests and by re-checking the two plans offline; the set was not rerun.
+
+### Seen questions (regression only)
+
+Local-only on the 135 Phase 4 turns: two more correct, none worse. Replaying logged Groq plans for 24 turns of
+previously refused conversations: 16 answered correctly, one of them after “yes”.
+
 ## EDAgent Phase 4: grouping, matching and reversible cleaning (2026-12-05)
 
 Windows 11, Python 3.13.7, Node 22.16.0. Baseline `4da90c8` re-run before any change: 702 backend tests, 18 frontend tests

@@ -270,6 +270,8 @@ deliberately narrow:
 - **“Unrecorded” or “not recorded”** mean missing, and excluding them keeps the recorded rows. Where the file holds a
   label such as `unknown`, the word is read as that label.
 
+A plan whose filters match no rows is refused unless the question's own conditions match none.
+
 **Asking instead of refusing.** When only the column of a comparison is unnamed (“a final grade above 15” for `G3`), or a
 figure is asked per something no column is called (“per occupation”) and AI planning is allowed, the checked plan is put
 into a sentence and runs only after “yes”; its result says that the column was the AI's reading. The sentence covers

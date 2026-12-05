@@ -10,6 +10,9 @@ Newest first. Keep short; details live in HANDOFF / VALIDATION.
 - An unnamed comparison column, or a figure per an unnamed thing, is offered in words and runs only after “yes”.
 - Fixed local misreadings: “excluding missing X” selected the missing rows; “higher or lower” read as a column.
 - Two independent review passes attacked the loosened rules; their reproduced cases are regression tests.
+- New unseen set (129 turns, Groq): 66 correct, 7 silently wrong (two empty-result cases fixed afterwards). Local-only
+  unchanged at 19. See VALIDATION.
+- Next worth doing: follow-ups that drop the earlier period; the two local silent errors.
 
 ## 2026-12-05 — EDAgent Phase 4: grouping, matching and reversible cleaning
 
