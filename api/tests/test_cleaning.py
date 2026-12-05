@@ -143,6 +143,7 @@ def test_every_view_follows_the_working_data():
     south = expected[expected.Section == "South"]
     again = post_chat(s.path, "average Total Marks")
     assert again["result"]["table"]["rows"][0]["value"] == pytest.approx(south["Total Marks"].mean())
+    assert again["result"]["evidence"]["cleaned"] is True
     assert asked["result"]["table"]["rows"][0]["value"] != again["result"]["table"]["rows"][0]["value"]
     saved = {r["id"]: r for r in client.get(s.path).json()["results"]}
     assert saved[chart["id"]]["data_version"] == 1 and saved[chart["id"]]["spec"]["x"] == "Group"

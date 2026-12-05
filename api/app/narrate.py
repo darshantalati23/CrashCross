@@ -193,7 +193,8 @@ def grounded(result: dict) -> str:
         return _share(result)
     if op == "lookup_rows":
         count = evidence["rows_matched"]
-        searched = "rows left by the global filters" if evidence.get("global_filters") else "uploaded rows"
+        searched = ("rows left by the global filters" if evidence.get("global_filters")
+                    else "rows of the cleaned data" if evidence.get("cleaned") else "uploaded rows")
         if not count:
             return f"No records match after searching all {evidence['rows_searched']:,} {searched}."
         noun = "record" if count == 1 else "records"

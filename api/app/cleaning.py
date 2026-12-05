@@ -276,6 +276,8 @@ def commit(s, table: pd.DataFrame, overview: dict, mapping: dict[str, str]) -> l
     marked outdated, with renamed columns carried over so that they can be recomputed.
     """
     warnings = []
+    if s.cleaning:
+        table.attrs["cleaned"] = bool(s.cleaning.history)  # answers then speak of working rows, not uploaded ones
     s.df, s.overview = table, overview
     s.data_version += 1
     s.previews.clear()

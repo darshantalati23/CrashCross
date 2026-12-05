@@ -568,9 +568,10 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
     truncated = returned < total_results
     matched = out.get("resolution", {}).get("matched_rows", len(selected))
     scope = df.attrs.get("scope")
+    rows_are = "rows of the cleaned data" if df.attrs.get("cleaned") else "uploaded rows"
     out["evidence"] = {"rows_searched": total_rows, "rows_matched": matched, "search_complete": True,
                        "results_total": total_results, "results_returned": returned, "output_truncated": truncated,
-                       **({"global_filters": scope} if scope else {})}
+                       **({"global_filters": scope} if scope else {}), **({"cleaned": True} if df.attrs.get("cleaned") else {})}
     notes = out.setdefault("notes", [])
     notes[:0] = corrections
     if len(source) != total_rows:
@@ -578,7 +579,7 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
         notes.append(f"Excluded {total_rows - len(source):,} structural rows flagged during import. Review their original values in Rows.")
     if source.attrs.get("structure_applied") and source.attrs.get("derived_missing_cells"):
         notes.append("Cached row sums with missing inputs are treated as unavailable.")
-    searched = f"{total_rows:,} rows left by the global filters" if scope else f"{total_rows:,} uploaded rows"
+    searched = f"{total_rows:,} rows left by the global filters" if scope else f"{total_rows:,} {rows_are}"
     notes.append(f"Searched all {searched}. {len(selected):,} rows pass the supplied filters.")
     if truncated:
         notes.append(f"Showing {returned:,} of {total_results:,} results. Absence from this partial table does not mean absence from the dataset.")
