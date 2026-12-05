@@ -71,8 +71,8 @@ function EdaReport({ s }: { s: SessionPayload }) {
       <div className="border-b border-paper-line pb-3">
         <h3 id="eda-report" className="font-serif text-xl font-semibold text-ink">Generate EDA report</h3>
         <p className="mt-1.5 text-sm leading-relaxed text-ink-soft">
-          Analyses {s.scope ? 'the filtered rows' : 'the whole file'} automatically: quality, distributions, relationships, group
-          differences, outliers, conclusions and limitations. No earlier questions and no AI are needed.
+          Analyses {s.scope ? 'the filtered rows' : 'the whole file'}. Choose Quick for data quality, typical values and standout patterns.
+          Choose Detailed to investigate missingness patterns, group differences, associations and time trends when the data support them.
         </p>
       </div>
       <div className="flex flex-wrap items-end gap-4">
@@ -84,7 +84,8 @@ function EdaReport({ s }: { s: SessionPayload }) {
         <label className="min-w-0 flex-1 basis-64 text-xs font-semibold text-ink-soft">
           Objective (optional)
           <input className="input mt-1 w-full font-normal" maxLength={300} value={objective}
-            placeholder="e.g. what affects the total score?" onChange={(e) => setObjective(e.target.value)} />
+            placeholder="e.g. what is associated with Total Score?" onChange={(e) => setObjective(e.target.value)} />
+          <span className="mt-1 block font-normal">Name a column. Detailed adds an association analysis for the named measure or category.</span>
         </label>
         <button type="button" className="btn-primary" disabled={busy} onClick={generate}>
           {busy ? 'Analysing…' : report ? 'Generate again' : 'Generate report'}

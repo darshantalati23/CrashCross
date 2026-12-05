@@ -1,5 +1,41 @@
 # Validation record
 
+## EDAgent Phase 3 practical workflows (2026-12-05)
+
+Baseline `330cd7f927fda21d17d95dc1de87a6c863ba49f9` passed 582 backend tests, 10 frontend tests and the build.
+Phase 3 passed 602 backend tests, 11 frontend tests and the build. After removing a duplicate report chart, all 46
+report and practical workflow tests passed again.
+The new workflow checks use synthetic data. The original workbook was unavailable in the repository.
+On the synthetic XLSX, the reported equality question returned 2 records with Total 38. The strict greater-than
+question returned 5 records, excluding Total 28 and the missing value. “What is their average?” returned 33.2.
+The workflow tests also compare range, inclusive cutoffs, paging, ranking, grouping, chart creation, signed transactions,
+partial names, spelling and corrections against pandas. The scripted chat workflows recorded 19 directly correct local
+turns, one correct answer after a necessary column choice, and one unfamiliar question declined before consent and
+answered by a mocked provider afterward. There were zero unnecessary clarifications, provider errors or silently wrong
+answers in these scripts. The provider regression suite also exercises timeout, rate-limit and configuration errors.
+These are development regressions. Phase 3 has no new independently authored accuracy estimate.
+
+The live Groq smoke used synthetic sales data with `openai/gpt-oss-120b` and returned the independently expected Revenue
+sum of 10. The isolated Chrome check covered XLSX upload, Overview, consent before and after submitting, both marks
+questions, their follow-up, chart creation, the two report depths, a focused report, offline HTML and browser PDF print.
+Overview and Chat fit at 390px. These checks used Windows and the local API, frontend and configured free-tier key.
+
+Report comparisons used four synthetic datasets. Each example association below was recomputed from pairwise complete
+rows and matched the Detailed HTML. The sales report flags the Units association as built in because Revenue uses Units.
+
+| Dataset | Rows | Added Detailed investigation | Recomputed Spearman ρ (usable rows) |
+| --- | ---: | --- | --- |
+| Grades | 30 | Co-missingness and associations with Total | Attendance −0.28852 (28) |
+| Sales | 240 | Associations with Revenue and arithmetic links | Units 0.66280 (240) |
+| Sensors | 362 | Temperature trend and associations with Temperature | Humidity −0.02500 (316) |
+| Survey | 160 | Categorical screening and associations with Satisfaction | Monthly Spend 0.37086 (142) |
+
+Production line counts include comments and blank lines under `api/app` and `web/src/edagent` only. The API grew from
+9,802 lines to 10,010 for shorthand queries, validation and report investigations. The EDAgent frontend
+went from 2,585 to 2,574 lines by simplifying provider controls and moving role explanations into the import audit.
+The site verifier still reports 749 passes and the existing Windows checkout checksum mismatch. Both notebook paths
+point to the same Git blob. The notebook was not executed. No production deployment was tested or triggered.
+
 ## EDAgent Phase 2: accuracy, generalisation and production readiness (2026-12-04)
 
 Branch `feature/edagent-production-hardening`. “Phase 1” below is `main` at `297489a`. Windows 11, Python 3.13.7,

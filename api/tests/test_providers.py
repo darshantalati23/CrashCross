@@ -226,7 +226,7 @@ def test_chat_uses_provider_and_keeps_grounding(monkeypatch, provider, key, mode
 
 
 # --- Groq as the default provider ---------------------------------------------------------------
-QUESTION = {"question": "Which region would you invest in next, judging by units?"}  # needs judgement, so the local planner defers
+QUESTION = {"question": "Which region would you invest in next, judging by units?", "allow_ai": True}
 PLAN = json.dumps({"type": "plan", "operation": "group_aggregate", "params": {"group_by": "region", "target": "units", "agg": "sum"}})
 
 

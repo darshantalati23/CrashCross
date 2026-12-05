@@ -81,23 +81,34 @@ function loadModule(file, stubs = {}) {
   return context.exports;
 }
 
-function renderChat(health, session = { results: [], overview: { kinds: {}, column_info: [] } }) {
+function renderChat(health, session = { results: [], overview: { kinds: {}, column_info: [] } }, selectedProvider) {
   const ui = Object.fromEntries(
     ['Badge', 'Callout', 'Disclosure', 'ErrorNote'].map((name) => [name, ({ children }) => React.createElement('div', null, children)]),
   );
+  const state = loadModule('sessionState.ts');
+  if (selectedProvider) state.remember(session.session_id, 'chat.provider', selectedProvider);
   const { Chat } = loadModule('Chat.tsx', {
-    './api': {}, './ResultView': {}, './sessionState': loadModule('sessionState.ts'), '../components/ui': ui,
+    './api': {}, './ResultView': {}, './sessionState': state, '../components/ui': ui,
   });
   return renderToStaticMarkup(React.createElement(Chat, { session, health, onResultsChange() {} }));
 }
 
-test('Gemini presets and the requested default render without discovery', () => {
+test('Gemini presets render without discovery after choosing Gemini', () => {
   const html = renderChat({ ai: { server_configured: true, byok_allowed: false,
       providers: [{ id: 'gemini', label: 'Google Gemini', server_configured: true }] } },
-  );
+  undefined, 'gemini');
   assert.match(html, /value="gemini-3.1-flash-lite" selected=""/);
   assert.match(html, /value="gemini-3.5-flash-lite"/);
   assert.match(html, /value="gemini-3-flash-preview"/);
+});
+
+test('a fresh chat offers Groq with the server model and waits for planning consent', () => {
+  const html = renderChat({ ai: { byok_allowed: false, default_models: { groq: 'openai/gpt-oss-120b' },
+    providers: [{ id: 'groq', label: 'GroqCloud', server_configured: true }] } });
+  assert.match(html, /value="groq" selected=""/);
+  assert.match(html, /openai\/gpt-oss-120b/);
+  assert.match(html, /Allow GroqCloud assistance/);
+  assert.doesNotMatch(html, /checked=""/);
 });
 
 // The server writes the suggestions from the column roles (see api/tests/test_profiling_eda.py).

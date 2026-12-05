@@ -39,8 +39,9 @@ def test_report_needs_no_prior_analysis_and_is_self_contained():
     assert response.headers["content-type"].startswith("text/html")
     assert 'filename="edagent_students_eda_quick.html"' in response.headers["content-disposition"]
     document = response.text
-    for number, title in enumerate(SECTIONS.values(), 1):
-        assert f"<h2>{number}. {title}</h2>" in document
+    headings = re.findall(r"<h2>(\d+)\. ([^<]+)</h2>", document)
+    assert [int(number) for number, _ in headings] == list(range(1, len(headings) + 1))
+    assert {SECTIONS[key] for key in ("summary", "overview", "quality", "distributions", "conclusions", "reproducibility")} <= {title for _, title in headings}
     assert "<svg" in document and "default-src 'none'" in document
     assert not re.search(r"<script|<link|<img|<iframe|\ssrc=|url\(|href=['\"]https?:", document, re.I)
 

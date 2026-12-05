@@ -1,24 +1,15 @@
-# Handoff — EDAgent Phase 2 (accuracy and production readiness), 2026-12-04
+# Handoff — EDAgent Phase 3, 2026-12-05
 
 ## Current state
 
-Phase 1 (the EDAgent upgrade) is merged into `main`. Phase 2 is on `feature/edagent-production-hardening`, for review
-by pull request into `main`; it is not merged or deployed. It changes only EDAgent (`api/`, `web/src/edagent/`, their
-tests and these documents); research pages, data and notebooks are untouched. See [EDAgent](EDAGENT.md) for behaviour
-and limits and [VALIDATION](VALIDATION.md) for what was measured.
+Phases 1 and 2 are in `main`. Phase 3 is on `feature/edagent-practical-intelligence-and-reports` and is ready for project-owner
+review. Chat offers Groq planning after session consent. Basic marks filters, filtered-population follow-ups, record previews
+and paging run locally. Overview brings profile observations forward, and Detailed reports run additional investigations
+when supported by the dataset. See [EDAgent](EDAGENT.md) for behaviour and limits and [VALIDATION](VALIDATION.md) for measured results.
 
-Next steps:
-
-1. Review and merge the pull request.
-2. Deploy and run the smoke checklist under “After merging EDAgent Phase 2” in [DEPLOYMENT](DEPLOYMENT.md). Nothing in
-   this branch has run on Linux or Render; record upload times and memory there.
-3. **Chat accuracy on unfamiliar wording is low and the targets were not met.** Without AI the local planner answered
-   31% of supported turns on one sealed set and 3% on another; with Groq, 40% and 29% on random samples of each. Wrong
-   answers that do not say so were observed in every configuration. Keep AI planning offered, keep each answer's plan
-   visible, and do not claim accuracy beyond the figures in VALIDATION.
-4. Larger improvements to try next: reduce unnecessary declines and clarifications, including the over-cautious plan
-   checks listed under “Groq models”; strengthen the check on AI plans, where the last wrong answers came from; measure
-   on new sealed sets with enough Groq quota; select columns and rows in the browser for large files.
+Use the existing Render and Vercel setup after merge. Confirm `/api/health` reports Groq as configured, then consent using
+a synthetic upload. Chat clients that call the API directly now have to send `allow_ai: true`. The previous independently
+authored Phase 2 sets still show poor accuracy on unfamiliar questions, and Phase 3 has no new independent accuracy estimate.
 
 CrashCross uses the final 68-page report for the Overview, six chapters, Appendices A–H, 25 figure
 captions and 46 tables. All 25 analytical figures have interactive Plotly renderings. The fixed-grid

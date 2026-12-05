@@ -213,17 +213,17 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
     return apply(roles, formats);
   };
   const o = s.overview;
+  const selectedColumn = o.column_info.find((c) => c.name === roleColumn);
   const tiles: [string, string][] = [
     ['Rows', o.rows.toLocaleString()],
     ['Columns', String(o.columns)],
     ['Duplicate rows', o.duplicate_rows.toLocaleString()],
     ['Complete rows', `${o.complete_rows.toLocaleString()} (${o.rows ? ((100 * o.complete_rows) / o.rows).toFixed(1) : '0.0'}%)`],
     ['Missing cells', o.missing_cells.toLocaleString()],
-    ['In memory', memoryLabel(o)],
   ];
   return (
     <div className="space-y-5">
-      <div className="grid gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid gap-3.5 sm:grid-cols-3 lg:grid-cols-5">
         {tiles.map(([k, v]) => (
           <div key={k} className="card border-t-2 border-t-ink p-4">
             <p className="font-mono text-[0.68rem] font-semibold uppercase tracking-wider text-ink-faint">{k}</p>
@@ -237,6 +237,38 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
           <ul className="list-disc space-y-0.5 pl-5">{s.notes.map((n) => <li key={n}>{n}</li>)}</ul>
         </div>
       )}
+      {!!s.highlights?.length && <section className="card p-4 text-sm" aria-labelledby="dataset-highlights">
+        <h3 id="dataset-highlights" className="mb-2 font-semibold text-ink">What stands out</h3>
+        <ul className="list-disc space-y-1 pl-5 text-ink-soft">{s.highlights.map((note) => <li key={note}>{note}</li>)}</ul>
+      </section>}
+      <DataTable
+        rows={o.column_info as unknown as Row[]}
+        maxHeight={520}
+        columns={[
+          { key: 'name', label: 'Column', format: (v) => <span className="font-semibold text-ink">{String(v)}</span> },
+          { key: 'kind', label: 'Data type' },
+          { key: 'missing_percent', label: 'Missing %', align: 'right', format: (v) => Number(v).toFixed(1) },
+          { key: 'unique', label: 'Distinct', align: 'right', format: (v) => fmt(v) },
+          {
+            key: 'stats',
+            label: 'Summary',
+            format: (_v: Cell, r: Row) => {
+              const c = r as unknown as SessionPayload['overview']['column_info'][number];
+              if (c.kind === 'numeric' && c.stats) {
+                return `mean ${fmt(c.stats.mean)} · median ${fmt(c.stats.median)} · min ${fmt(c.stats.min)} · max ${fmt(c.stats.max)}`;
+              }
+              if (c.kind === 'datetime' && c.stats) {
+                return `${String(c.stats.min ?? '').slice(0, 10)} → ${String(c.stats.max ?? '').slice(0, 10)}`;
+              }
+              if (c.top_values?.length) {
+                return 'top: ' + c.top_values.slice(0, 3).map((t) => `${String(t.value)} (${t.count.toLocaleString()})`).join(', ');
+              }
+              return '–';
+            },
+          },
+        ]}
+      />
+      <Disclosure summary="Review import audit and column roles">
       {dateColumns.length > 0 && (
         <div className="card space-y-2.5 p-4 text-sm">
           <p className="font-semibold text-ink">Dates that could be read two ways</p>
@@ -254,53 +286,8 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
               </label>
             ))}
           </div>
-          {roleError && <ErrorNote>{roleError}</ErrorNote>}
         </div>
       )}
-      <DataTable
-        rows={o.column_info as unknown as Row[]}
-        maxHeight={520}
-        columns={[
-          { key: 'name', label: 'Column', format: (v) => <span className="font-semibold text-ink">{String(v)}</span> },
-          {
-            key: 'role',
-            label: 'Role and why',
-            format: (v: Cell, r: Row) => {
-              const c = r as unknown as SessionPayload['overview']['column_info'][number];
-              return (
-                <span className="block min-w-40">
-                  <Badge tone="accent">{String(v ?? '–')}</Badge>
-                  <span className="mt-0.5 block text-xs text-ink-faint">
-                    {c.role_reason}{c.derived_from && ` · ${c.derived_from.operation} of ${c.derived_from.parts.join(', ')}`}
-                  </span>
-                </span>
-              );
-            },
-          },
-          { key: 'dtype', label: 'Storage', format: (v) => <code className="font-mono text-xs text-ink-soft">{String(v)}</code> },
-          { key: 'missing_percent', label: 'Missing %', align: 'right', format: (v) => Number(v).toFixed(1) },
-          { key: 'unique', label: 'Distinct', align: 'right', format: (v) => fmt(v) },
-          {
-            key: 'stats',
-            label: 'Summary',
-            format: (_v: Cell, r: Row) => {
-              const c = r as unknown as SessionPayload['overview']['column_info'][number];
-              if (c.kind === 'numeric' && c.stats) {
-                return `mean ${fmt(c.stats.mean)} · median ${fmt(c.stats.median)} · min ${fmt(c.stats.min)} · max ${fmt(c.stats.max)}`;
-              }
-              if (c.kind === 'datetime' && c.stats) {
-                return `${String(c.stats.min ?? '').slice(0, 10)} → ${String(c.stats.max ?? '').slice(0, 10)}`;
-              }
-              if (c.top_values?.length) {
-                return 'top: ' + c.top_values.slice(0, 3).map((t) => `${String(t.value)} (${t.count.toLocaleString()})`).join(', ');
-              }
-              return (c.sample ?? []).slice(0, 2).map(String).join(', ');
-            },
-          },
-        ]}
-        footnote="Kinds are inferred automatically (numeric, categorical, datetime, boolean, free text, identifier) and decide which charts and statistics are offered."
-      />
-      <Disclosure summary="Review import audit and column roles">
         <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(s.details, null, 2)}</pre>
         <div className="mt-3 flex flex-wrap items-end gap-2">
           <label className="text-sm">Column
@@ -323,6 +310,10 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
             {savingRole ? 'Saving…' : 'Apply role'}
           </button>
         </div>
+        {selectedColumn && <p className="mt-2 text-sm text-ink-soft">
+          {selectedColumn.role} · {selectedColumn.role_reason} · {selectedColumn.dtype}
+          {selectedColumn.derived_from && ` · ${selectedColumn.derived_from.operation} of ${selectedColumn.derived_from.parts.join(', ')}`}
+        </p>}
         {roleError && <ErrorNote>{roleError}</ErrorNote>}
       </Disclosure>
     </div>

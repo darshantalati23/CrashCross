@@ -184,6 +184,7 @@ export interface SessionPayload {
   schema_version?: number;
   date_formats?: Record<string, string>;
   suggestions?: string[];
+  highlights?: string[];
   scope?: ActiveScope | null;
   warning?: string | null;
   results: SessionResult[];

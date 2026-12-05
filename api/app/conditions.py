@@ -117,7 +117,7 @@ def comparator_at(keys: list[str], i: int) -> tuple[int, str] | None:
     """(words used, operator) when a comparison phrase starts at word `i` and a number follows it."""
     for words, op in _PREFIXES:
         end = i + len(words)
-        if tuple(keys[i:end]) == words and end < len(keys) and NUMBER.fullmatch(keys[end]):
+        if tuple(keys[i:end]) == words and end < len(keys) and (keys[end] == "zero" or NUMBER.fullmatch(keys[end])):
             return len(words), op
     return None
 
@@ -133,7 +133,7 @@ def _left_out(found: Restriction, bounds: list[tuple[str, object]]) -> list[tupl
 
 
 def _number(key: str) -> float | int:
-    value = float(key.rstrip("%+"))
+    value = 0.0 if key == "zero" else float(key.rstrip("%+"))
     return int(value) if value.is_integer() else value
 
 
@@ -225,6 +225,8 @@ def comparisons(r: Reading) -> list[tuple[int, int, list[tuple[str, float]]]]:
                     spread = (i, i + 3, [(op, _number(keys[i]))])
             if spread is None and (keys[i].endswith("+") or keys[i + 1:i + 2] == ["plus"]):
                 spread = (i, i + 1 + (keys[i + 1:i + 2] == ["plus"]), [("gte", _number(keys[i]))])
+            if spread is None and i and keys[i - 1] in {"scored", "got", "earned"} and not keys[i].endswith("%"):
+                spread = (i, i + 1, [("eq", _number(keys[i]))])
         if spread:
             found.append(spread)
             i = spread[1]

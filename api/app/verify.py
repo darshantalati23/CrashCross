@@ -96,6 +96,8 @@ def _needs_no_filter(f: dict, params: dict) -> bool:
 def _rows_differ(where: Restriction, steps: list[dict], df, overview: dict) -> bool:
     """Whether the plan analyses rows outside what the question describes. Several steps are taken together,
     so "average for North and for South" may filter one region in each."""
+    if not where.conditions:
+        return False
     analysed = expected = pd.Series(False, index=df.index)
     mode = "any" if where.any_of else "all"
     for item in steps:
@@ -106,14 +108,24 @@ def _rows_differ(where: Restriction, steps: list[dict], df, overview: dict) -> b
         analysed = analysed | rows
         wanted = [f for f in where.filters() if not _needs_no_filter(f, p)]
         expected = expected | (_mask(df, overview, wanted, mode) if wanted else True)
-    # "Either" conditions must give exactly their union; joined ones may be narrowed by stated extras.
-    return bool((analysed & ~expected).any() or (where.any_of and (analysed != expected).any()))
+    # A row list or count must cover its full population. Comparing masks alone would miss a strict
+    # bound changed to an inclusive one when no uploaded row happens to equal the cutoff.
+    exact = len(steps) == 1 and steps[0]["operation"] in ("lookup_rows", "aggregate", "rank")
+    if exact:
+        filters = steps[0]["params"].get("filters", [])
+        for condition in where.conditions:
+            if condition.op in {"gt", "gte", "lt", "lte"} and isinstance(condition.value, (int, float)):
+                if condition.filter() not in filters:
+                    return True
+    return bool((analysed & ~expected).any() or ((where.any_of or exact) and (analysed != expected).any()))
 
 
 def _invented(r: Reading, where: Restriction, steps: list[dict], earlier: list[dict]) -> list[str]:
     """Columns the plan filters on a value, and records it analyses, that the question never states."""
     numbers = {float(w.key.rstrip("%+")) for w in r.words if NUMBER.fullmatch(w.key)}
     numbers |= {float(NUMBER_WORDS[w.key]) for w in r.words if w.key in NUMBER_WORDS}
+    if r.has("zero"):
+        numbers.add(0.0)
     words = {t for w in r.words for t in tokens(w.text)}
     read = {c.column for c in where.conditions}
     known = {str(v) for _, _, v in r.values} | {str(f["value"]) for f in r.records} | ({str(r.entity["value"])} if r.entity else set())
@@ -200,6 +212,12 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
 
     aggs = {a for p in params for a in [p.get("agg"), *(m.get("agg") for m in p.get("metrics", []) if isinstance(m, dict))] if a}
     counting = bool(r.search(r"\bhow many\b|\bcount\b|\bnumber of\b"))
+    if r.search(r"\blist (?:them|the (?:matching )?rows|the (?:matching )?records)\b") and not any(
+            s["operation"] in ("lookup_rows", "rank") for s in steps):
+        problems.append("does not list the requested records")
+    if unused & {"draw", "plot", "graph", "chart", "visualise", "visualize"} and not any(
+            s["operation"] == "chart" or s["params"].get("visualize") for s in steps):
+        problems.append("does not produce the requested chart")
     for word in unused:
         summary = AGGREGATES.get(word)
         if summary not in ("mean", "median", "sum", "std") or summary in aggs or any(s["operation"] in _SUMMARIES for s in steps):

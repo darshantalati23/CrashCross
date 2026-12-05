@@ -24,7 +24,7 @@ import pandas as pd
 from . import chat as chat_mod
 from .charts import ChartError, build_chart
 from .config import settings
-from .eda import suggestions
+from .eda import overview_highlights, suggestions
 from .eda_report import build_report
 from .ingest import DATE_FORMATS, SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_dates, parse_upload, with_dates
 from .memory import Memory
@@ -177,7 +177,7 @@ def _session_payload(s) -> dict:
                   "overview": s.overview, "expires_at": s.expires_at, "ttl_minutes": settings.session_ttl_minutes,
                   "schema_version": s.schema_version, "date_formats": s.df.attrs.get("date_formats", {}),
                   "scope": public_scope(s.scope),
-                  "suggestions": suggestions(s.overview), "results": s.results})
+                  "suggestions": suggestions(s.overview), "highlights": overview_highlights(s.overview), "results": s.results})
 
 
 def _save(s, result: dict) -> dict:
@@ -499,7 +499,7 @@ async def delete_result(sid: str, rid: str):
 
 class ChatIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
-    allow_ai: bool = True
+    allow_ai: bool = False  # API callers must explicitly authorise sending a question to a provider.
     interpret: bool = False  # separate consent: summary statistics go to the provider for a written reading
     clarification_id: str | None = Field(default=None, max_length=30)
     choice: int | None = Field(default=None, ge=0, le=3)

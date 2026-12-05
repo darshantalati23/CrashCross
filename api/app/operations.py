@@ -42,7 +42,6 @@ def op_lookup_rows(df: pd.DataFrame, ov: dict, p: dict) -> dict:
     identity = [f["column"] for f in p.get("filters", [])] + [c["name"] for c in ov["column_info"] if c["kind"] == "identifier"][:3]
     if resolution:
         identity.insert(0, p["entity_column"])
-    columns = list(dict.fromkeys(identity + columns))
     limit = _integer(p.get("limit", 50), "limit", 1, 100)
     offset = _integer(p.get("offset", 0), "offset", 0, 200_000)
     if "sort_desc" in p and type(p["sort_desc"]) is not bool:
@@ -50,6 +49,8 @@ def op_lookup_rows(df: pd.DataFrame, ov: dict, p: dict) -> dict:
     if p.get("sort_by") is not None:
         c = _col(df, p["sort_by"])
         df = df.sort_values(c, ascending=not p.get("sort_desc", False), kind="stable", na_position="last")
+        columns.append(c)
+    columns = list(dict.fromkeys(identity + columns))
     part = df.iloc[offset:offset + limit][columns]
     return {"title": "Matching records", "total_results": len(df),
             **({"resolution": resolution} if resolution else {}),
@@ -547,7 +548,8 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
     for key in ("include_structural", "visualize", "percent_contribution", "include_target", "trendline", "include_missing"):
         if key in params and type(params[key]) is not bool:
             raise OpError(f"{key} must be true or false.")
-    source = df if name == "lookup_rows" else analysis_view(df, include_structural=params.get("include_structural", False))
+    include_structural = params.get("include_structural", name == "lookup_rows")
+    source = df if name == "lookup_rows" and include_structural else analysis_view(df, include_structural=include_structural)
     corrections: list[str] = []
     for key in ("filters", "target_filters", "part"):
         if params.get(key):
@@ -579,7 +581,7 @@ def run_operation(name: str, df: pd.DataFrame, overview: dict, params: dict) -> 
     notes.append(f"Searched all {searched}. {len(selected):,} rows pass the supplied filters.")
     if truncated:
         notes.append(f"Showing {returned:,} of {total_results:,} results. Absence from this partial table does not mean absence from the dataset.")
-    if name == "lookup_rows" and matched > 1:
+    if name == "lookup_rows" and matched > 1 and out.get("resolution"):
         notes.append("Multiple records match. They are kept separate; use an identifier or additional filters to select a person uniquely.")
     if name == "lookup_rows" and not matched:
         notes.append("No records match these filters. Text equality ignores case and repeated spaces; try contains for a partial name or check spelling.")

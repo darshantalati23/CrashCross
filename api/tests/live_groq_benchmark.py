@@ -114,7 +114,7 @@ def main() -> None:
     needs_ai = []
     for dataset, question, check in CASES:
         _, reply = ask(dataset, question)
-        local = reply.get("message", "").startswith("Try a supported local prompt")
+        local = reply.get("message", "").startswith("Local chat couldn't turn this question")
         print(f"{'needs AI' if local else 'local ' + ('pass' if check(reply) else 'FAIL'):10}  {question}")
         if local:
             needs_ai.append((dataset, question, check))

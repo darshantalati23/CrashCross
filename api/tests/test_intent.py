@@ -111,14 +111,14 @@ def test_ai_follow_up_keeps_the_rows_of_the_previous_result(sales):
     assert found.plan["params"]["filters"] == [{"column": "Region", "op": "eq", "value": "East"}] and found.notes
 
 
-QUESTION = "Would a cautious investor care about total units outside East?"
+QUESTION = {"question": "Would a cautious investor care about total units outside East?", "allow_ai": True}
 
 
 def test_rejected_ai_plan_is_corrected_once(monkeypatch, sales):
     sid = sales[0]
     faithful = _plan("aggregate", target="Units", agg="sum", filters=OUTSIDE_EAST)
     fake = _fake(monkeypatch, [json.dumps(_plan("aggregate", target="Units", agg="sum")), json.dumps(faithful)])
-    reply = client.post(f"/api/sessions/{sid}/chat", json={"question": QUESTION}).json()
+    reply = client.post(f"/api/sessions/{sid}/chat", json=QUESTION).json()
     assert reply["type"] == "answer" and len(fake.messages.calls) == 2
     assert reply["result"]["table"]["rows"][0]["value"] == SALES.loc[SALES["Region"] != "East", "Units"].sum()
     correction = fake.messages.calls[1]["messages"][0]["content"]
@@ -130,6 +130,6 @@ def test_ai_plan_that_stays_wrong_is_not_run(monkeypatch, sales):
     sid = sales[0]
     unfiltered = json.dumps(_plan("aggregate", target="Units", agg="sum"))
     fake = _fake(monkeypatch, [unfiltered, unfiltered])
-    reply = client.post(f"/api/sessions/{sid}/chat", json={"question": QUESTION}).json()
+    reply = client.post(f"/api/sessions/{sid}/chat", json=QUESTION).json()
     assert reply["type"] == "decline" and "was not run" in reply["message"] and "result" not in reply
     assert len(fake.messages.calls) == 2

@@ -1,7 +1,7 @@
 """The shapes a planner returns, and bounded multi-step plans.
 
 Every step is a validated operation. A later step may use a label found by an earlier one:
-"$step1.top" (the leading group) or "$step1.entity".
+"$step1.top" (the leading group), "$step1.entity", or "$step1.value" (one aggregate).
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from .operations import OPERATIONS
 
 MAX_STEPS = 4
 TIME_BUDGET_SECONDS = 20  # no further step starts after this
-_REFERENCE = re.compile(r"\$step([1-4])\.(top|entity)")
+_REFERENCE = re.compile(r"\$step([1-4])\.(top|entity|value)")
 
 
 class StepError(ValueError):
@@ -63,6 +63,8 @@ def _label(result: dict, kind: str):
     rows = (result.get("table") or {}).get("rows", [])
     if not rows:
         return None
+    if kind == "value":
+        return rows[0].get("value") if result.get("operation") == "aggregate" and len(rows) == 1 else None
     if result.get("operation") == "group_aggregate":
         return rows[0].get("group")
     if result.get("operation") == "value_counts":
@@ -82,5 +84,5 @@ def fill(value, results: list[dict]):
     index = int(match[1]) - 1
     label = _label(results[index], match[2]) if index < len(results) else None
     if label is None:
-        raise StepError(f"Step {match[1]} did not produce the single label a later step needs.")
+        raise StepError(f"Step {match[1]} did not produce the single value a later step needs.")
     return label
