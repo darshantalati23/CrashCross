@@ -321,6 +321,32 @@ def _bounds(r: Reading, found: Restriction, previous: list[dict]) -> None:
         r.consume(start, end)
 
 
+def _numbered_values(r: Reading, found: Restriction) -> None:
+    """"For quality 5", "semester is 3": a whole-number code named with its value restricts the rows to it."""
+    keys = [w.key for w in r.words]
+    for at, column in list(r.columns):
+        if column not in r.schema.numeric or at in found.subjects:
+            continue
+        end = _mention_end(r, at)
+        linked = keys[end:end + 1] in (["is"], ["of"], ["="])
+        number = end + linked
+        if number >= len(keys) or r.used[number] or not re.fullmatch(r"-?\d+", keys[number]):
+            continue
+        if not linked and not (at and keys[at - 1] in ("for", "in", "of", "with", "where", "at", "is")):
+            continue
+        values = r.schema.df[column].dropna()
+        # Only a column of few whole numbers is a code; "revenue of 500" in a wide measure stays unread.
+        if not pd.api.types.is_integer_dtype(values) or not 0 < values.nunique() <= 100:
+            continue
+        negated = _negation(r, at)
+        if negated is not None:
+            r.consume(negated, at)
+        found.conditions.append(Condition(column, "ne" if negated is not None else "eq", int(keys[number]),
+                                          negated if negated is not None else at, number + 1, negated is not None))
+        found.subjects.add(at)
+        r.consume(end, number + 1)
+
+
 # ---- date periods --------------------------------------------------------------------------------
 def _period(keys: list[str], j: int) -> tuple[dict, int] | None:
     """A date, month, quarter or year written at word `j`: ({year, month, day, quarter}, next word)."""
@@ -608,6 +634,7 @@ def restrict(r: Reading, *, previous: list[dict] | None = None, thresholds: bool
     _missingness(r, found)
     _periods(r, found, previous)
     _bounds(r, found, previous)
+    _numbered_values(r, found)
     r.late_names()
     _attributes(r, found)
     _values(r, found)

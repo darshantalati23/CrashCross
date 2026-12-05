@@ -238,7 +238,7 @@ def test_an_absent_numbered_label_asks_which_one_exists():
 ])
 def test_names_sales_and_survey_labels(build, column, typed, expected):
     df = build()
-    rows, found = search_entity(df, build_overview(df), column, typed, "smart")
+    rows, found = search_entity(df, build_overview(df), column, typed, "smart", discovering=True)
     assert rows[column].unique().tolist() == [expected] and found["value"] == expected
 
 

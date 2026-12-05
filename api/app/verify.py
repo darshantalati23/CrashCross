@@ -50,6 +50,26 @@ def _well_formed(params: dict) -> bool:
     return True
 
 
+def _as_written(plan: dict, uncertain: list[tuple[str, str, str]]) -> dict:
+    """Where the provider quietly corrected a doubtful spelling, put the typed words back, so that
+    running the plan asks the user which label was meant. Exclusions are checked separately."""
+    if not uncertain:
+        return plan
+    written = {(column, label.casefold()): typed for column, typed, label in uncertain}
+
+    def restore(f: dict) -> dict:
+        if f.get("op") not in ("eq", "in"):
+            return f
+        values = f["value"] if f["op"] == "in" and isinstance(f.get("value"), list) else [f.get("value")]
+        values = [written.get((f.get("column"), str(v).casefold()), v) for v in values]
+        return {**f, "value": values if f["op"] == "in" else values[0]}
+
+    steps = [step(s["operation"], **{**s["params"], **{key: [restore(f) for f in s["params"][key]]
+                                                      for key in ("filters", "part") if s["params"].get(key)}})
+             for s in steps_of(plan)]
+    return make_plan(*steps)
+
+
 def _earlier(memory: Memory) -> list[dict]:
     return list((memory.last or {}).get("params", {}).get("filters", []))
 
@@ -183,6 +203,7 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
     if not all(_well_formed(item["params"]) for item in steps_of(plan)):
         return Review(plan, ["has filters or metrics in an unsupported shape"])
     schema, question = Schema(df, overview), revise(question, memory)
+    plan = _as_written(plan, Reading(question, schema).uncertain)
     plan, kept = _keep_earlier_rows(Reading(question, schema), plan, memory)
     r = Reading(question, schema)
     r.fix_keywords()

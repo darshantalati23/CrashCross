@@ -9,7 +9,7 @@ from . import bins as banding
 from .conditions import Restriction, restrict
 from .intent_slots import (
     _BAND_WORDS, _CHART_NOUNS, _COUNTING, _INTERVALS, adding, _aggregates, _binning, _chart_type,
-    _choose_column, _groups, _labels, _measures, merge, outside_names, _paired, top_count)
+    _choose_column, _groups, _labels, _measures, merge, outside_names, _paired, split_columns, top_count)
 from .memory import Memory
 from .plans import clarify, decline, plan, step
 from .profile import ADDITIVE_NAMES
@@ -164,11 +164,13 @@ def _box_columns(r: Reading, kind: str, found: _Found, choose) -> dict | None:
 
 
 def _line_columns(r: Reading, kind: str, found: _Found, choose) -> dict | None:
-    x = found.dates or r.schema.dates[:1] or found.numeric[1:2]
+    ordered = [c for c in found.groups if c in r.schema.numeric]  # "line of average alcohol by quality"
+    x = found.dates or ordered[:1] or r.schema.dates[:1] or found.numeric[1:2]
     if not x:
         return None
     measures = [c for c in found.numeric if c != x[0]]
-    fields = {"x": x[0], "y": measures[0] if measures else None, "color": found.groups[0] if found.groups else None,
+    colours = [c for c in found.groups if c != x[0]]
+    fields = {"x": x[0], "y": measures[0] if measures else None, "color": colours[0] if colours else None,
               "interval": found.interval}
     if measures and (asked := _aggregates(r)):
         fields["agg"] = asked[0]
@@ -232,6 +234,11 @@ def _chart(r: Reading, memory: Memory) -> dict | None:
     rows = where.params()
     found = _Found(_measures(r, where), _groups(r, where, _labels(schema)) or _paired(r)[:1],
                    _groups(r, where, schema.dates), interval)
+    split = [c for c in split_columns(r, where, fragment=True) if c in schema.numeric]
+    # "average alcohol by quality" splits alcohol by quality; with nothing else to measure, or after "top 5", the
+    # column after "by" is the measurement itself.
+    if split and not top and kind not in ("scatter", "heatmap") and set(found.numeric) - set(split):
+        found = found._replace(numeric=[c for c in found.numeric if c not in split], groups=list(dict.fromkeys(split + found.groups)))
     kind = kind or _inferred_chart(r, options, over_time, found)
     if not kind or (top and top[0] == "bottom" and kind != "bar"):
         return None

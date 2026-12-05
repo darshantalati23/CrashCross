@@ -3,9 +3,15 @@
 One engine serves row search, global and chart filters, chat plans and clarification replies, so
 a spelling means the same thing everywhere. Stages run from most to least trustworthy: exact, same
 words (ignoring case, accents and punctuation), words in order, initials, words in any order, then
-approximate spelling. An approximate match is applied automatically only when one label is clearly
-ahead and the difference looks like a typing slip (a missing, extra, doubled or swapped letter). A
-changed letter ("Patil" for "Patel") may be a different real person, so it is only suggested.
+approximate spelling. An approximate match is only ever applied when one label is clearly ahead and
+the difference looks like a typing slip (a missing, extra, doubled or swapped letter) that leaves
+every word's first letter alone: "early" is not a slip for "yearly". A changed letter ("Patil" for
+"Patel") may be a different real person, so it is only suggested.
+
+A slip looks the same as another real word ("county" and "country"), so where the match decides
+which rows are analysed it is applied only when the rest of the label confirms it ("Vishsh Shah").
+A lone corrected word is offered for confirmation. A row search, which only shows what it found,
+passes `discovering=True` and may show the single likely label, saying so.
 
 Words containing digits carry identity ("Section 2", "21CS013"): they must be typed exactly and
 are never corrected, although the longer descriptive words beside them may be. A sign or decimal
@@ -131,9 +137,10 @@ def _similar_words(query: tuple, words: set[str]) -> dict[str, dict[str, float]]
     return similar
 
 
-def _align(query: tuple, label: tuple, similar: dict) -> tuple[float, bool] | None:
-    """Pair every typed word with its own label word. Returns (score, only typing slips)."""
-    free, chosen, slips = list(label), [], True
+def _align(query: tuple, label: tuple, similar: dict) -> tuple[float, bool, bool] | None:
+    """Pair every typed word with its own label word. Returns (score, only typing slips, whether
+    another word typed exactly confirms which label is meant)."""
+    free, chosen, slips, confirmed = list(label), [], True, False
     numbered = bool(_numbers(query))
     for typed in query:
         # Numbers and codes must be exactly right, and so must a short word beside a number.
@@ -150,9 +157,10 @@ def _align(query: tuple, label: tuple, similar: dict) -> tuple[float, bool] | No
             return None
         word = free.pop(scores.index(max(scores)))
         chosen.append(typed if initial else word)
-        slips = slips and (initial or word == typed or is_slip(typed, word))
+        slips = slips and (initial or word == typed or word[0] == typed[0] and is_slip(typed, word))
+        confirmed = confirmed or not initial and word == typed and (len(typed) >= 3 or not typed.isalpha())
     # Only the letters are scored: matching digits must not lend confidence to a doubtful word.
-    return ratio(_letters(query), _letters(chosen)), slips
+    return ratio(_letters(query), _letters(chosen)), slips, confirmed
 
 
 def resolution(query: str, status: str, method: str, matched_rows: int, candidates: list, labels: int = 0) -> dict:
@@ -174,8 +182,10 @@ def _is_free_text(vocabulary: dict) -> bool:
     return bool(lengths) and lengths[len(lengths) // 2] > FREE_TEXT_WORDS
 
 
-def match_entity(series: pd.Series, value: str, *, apply_at: float = APPLY_NAME) -> tuple[pd.Series, dict]:
-    """Rows of `series` meant by `value`, plus how they were found.
+def match_entity(series: pd.Series, value: str, *, apply_at: float = APPLY_NAME,
+                 discovering: bool = False) -> tuple[pd.Series, dict]:
+    """Rows of `series` meant by `value`, plus how they were found. `discovering` lets a single
+    corrected word stand without confirmation; leave it off wherever rows are analysed or changed.
 
     Only distinct values are normalised, so cost grows with the vocabulary rather than the rows.
     """
@@ -221,14 +231,14 @@ def match_entity(series: pd.Series, value: str, *, apply_at: float = APPLY_NAME)
     for label, parts in vocabulary.items():
         aligned = _align(query, parts, similar)
         if aligned and aligned[0] >= SUGGEST:
-            scored.append((aligned[0], aligned[1], label))
-    scored.sort(key=lambda item: (-item[0], item[2]))
+            scored.append((*aligned, label))
+    scored.sort(key=lambda item: (-item[0], item[3]))
     if not scored:
         return result(set(), "none")
-    score, slips, winner = scored[0]
-    if slips and score >= apply_at and (len(scored) == 1 or score - scored[1][0] >= MARGIN):
+    score, slips, confirmed, winner = scored[0]
+    if slips and score >= apply_at and (confirmed or discovering) and (len(scored) == 1 or score - scored[1][0] >= MARGIN):
         return result({winner}, "fuzzy_corrected")
-    closest = [label for _, _, label in scored[:MAX_CANDIDATES]]
+    closest = [item[3] for item in scored[:MAX_CANDIDATES]]
     mask = labels.isin(closest)
     spelled = pd.DataFrame({"label": labels[mask].to_numpy(), "original": series[mask].to_numpy()}).drop_duplicates("label")
     original = dict(zip(spelled["label"], spelled["original"]))
@@ -299,4 +309,5 @@ def match_column(text: str, columns: list[str]) -> tuple[str | None, bool]:
     score, best = scored[0]
     clear = len(scored) == 1 or score - scored[1][0] >= 0.05
     plausible = score >= 0.85 or all(is_slip(a, b) for a, b in zip(query, parsed[best]))
-    return (best, True) if clear and plausible else (None, False)
+    starts = all(a[0] == b[0] for a, b in zip(query, parsed[best]))  # "early" never reads as a "yearly" column
+    return (best, True) if clear and plausible and starts else (None, False)

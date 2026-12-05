@@ -144,7 +144,7 @@ def _by_label(options: list[str], reply: str) -> tuple[str, int | None]:
     if not hits:
         hits = [i for i, label in enumerate(labelled) if all(any(part.startswith(w) and len(w) >= 3 for part in label) for w in words)]
     if not hits:
-        _, found = match_entity(pd.Series(options, dtype=object), " ".join(words))
+        _, found = match_entity(pd.Series(options, dtype=object), " ".join(words), discovering=True)  # only offered options
         hits = [i for i, option in enumerate(options) if option in found["candidates"]] if found["status"] == "matched" else []
     if len(hits) == 1:
         return "choose", hits[0]

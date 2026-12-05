@@ -57,6 +57,68 @@ def _labels(schema: Schema) -> list[str]:
     return schema.categories + [n for n in schema.names if n not in schema.categories]
 
 
+_SPLIT_CUES = ("by", "per", "each", "every", "across")
+# "Sorted by Marks" orders rows and "divided by Units" is arithmetic: neither splits anything.
+_NOT_SPLITS = ("sort", "sorted", "sorting", "order", "ordered", "ordering", "rank", "ranked", "arrange", "arranged",
+               "divide", "divided", "multiply", "multiplied", "increase", "increased", "decrease", "decreased", "followed")
+_BEFORE_COLUMN = ("each", "every", "the", "their", "different", "distinct", "individual", "unique", "value", "values", "of",
+                  "level", "levels")
+_AFTER_COLUMN = ("rating", "ratings", "level", "levels", "value", "values", "group", "groups", "category", "categories")
+_SUMMARY_WORDS = ("average", "avg", "mean", "median", "sum", "total", "combined", "std", "stdev", "deviation", "maximum",
+                  "max", "minimum", "min")
+_HOLDS = ("has", "have", "had", "gets", "got", "shows", "show", "contains", "averages")
+
+
+def split_columns(r: Reading, where: Restriction, *, fragment: bool = False) -> list[str]:
+    """Columns the question explicitly splits its figures by, whatever their type.
+
+    A rating, year or semester is stored as a number and is still a grouping in "average Marks by
+    Semester" or "which quality has the highest average alcohol". It is only read that way when the
+    question also says what to compute for each of them (a summary of another measurement, or a
+    count), so "top 5 students by Marks" stays a ranking and "average alcohol and quality" two
+    averages. A `fragment` such as "and by quality?" carries that calculation over from before.
+    """
+    keys = [w.key for w in r.words]
+    mentions = dict(r.columns)
+    end_of = lambda at: r.spans.get(at, at + 1)
+    found: list[str] = []
+    asked_which = False
+    for i, key in enumerate(keys):
+        if key in _SPLIT_CUES and not (i and keys[i - 1] in _NOT_SPLITS):
+            at = i + 1
+            while at < len(keys) and at not in mentions and keys[at] in _BEFORE_COLUMN:
+                at += 1
+        elif key in ("which", "what") and i + 1 in mentions and keys[end_of(i + 1):end_of(i + 1) + 1] \
+                and keys[end_of(i + 1)] in _HOLDS:
+            at, asked_which = i + 1, True
+        else:
+            continue
+        while at in mentions and at not in where.subjects:
+            found.append(mentions[at])
+            end = end_of(at)
+            if end < len(keys) and keys[end] in _AFTER_COLUMN:  # "across quality ratings"
+                r.consume(end, end + 1)
+                end += 1
+            if keys[end:end + 1] in (["and"], ["&"]):
+                at = end + 1
+            elif 0 < end < len(keys) and "," in r.text[r.words[end - 1].end:r.words[end].start]:
+                at = end
+            else:
+                break
+    found = list(dict.fromkeys(found))
+    if not found or fragment:
+        return found
+    counting = bool(r.search(_COUNTING))
+    measured = any(c in r.schema.numeric and c not in found and at not in where.subjects for at, c in r.columns)
+    summary = asked_which or any(not r.used[i] and key in _SUMMARY_WORDS for i, key in enumerate(keys))
+    return found if counting or (measured and summary) else []
+
+
+def numbered(schema, column: str) -> bool:
+    """A grouping column whose labels are numbers or dates, listed in their own order."""
+    return column in schema.numeric or column in schema.dates
+
+
 def _paired(r: Reading) -> list[str]:
     """Columns with two or more values named ("East and North"): the question compares them."""
     return list(dict.fromkeys(c for _, c, _ in r.values if len({v for _, other, v in r.values if other == c}) > 1))

@@ -169,6 +169,8 @@ is_null, not_null. All filters are applied together by default, or use filter_mo
 For a follow-up, use the prior operation metadata when relevant. Use only literal values from the question.
 Words such as ENTITY_1 stand for names the user typed; pass them through unchanged.
 Never decide that an entity is absent. The server scans the rows.
+"Average X by (per, for each) Y" is group_aggregate with group_by Y and target X, even when Y is a number
+such as a rating or year; use order "group" there unless a ranking is asked for. "X and Y" is two separate figures.
 Prefer one step. When the question truly needs several, return up to %d steps in order; a later step may
 use "$step1.top" (the leading group of step 1) or "$step1.entity" as a filter value.
 The formats are:

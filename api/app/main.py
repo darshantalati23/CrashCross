@@ -448,7 +448,7 @@ async def search_rows(sid: str, search: RowSearch, offset: int = 0, limit: int =
     cached = s.last_search
     if cached is None or cached[0] is not scope or cached[1] != key:
         try:
-            df, resolution = await calculate(search_entity, table, overview, search.column, search.value, search.match)
+            df, resolution = await calculate(search_entity, table, overview, search.column, search.value, search.match, True)
         except OpError as e:
             _err(422, "invalid_query", str(e))
         cached = s.last_search = (scope, key, table.index.get_indexer(df.index).astype("int32"), resolution)

@@ -148,6 +148,7 @@ class Reading:
         self.restriction = None             # set by conditions.restrict
         self.notes: list[str] = []
         self.guessed: dict[int, tuple[str, list[str]]] = {}  # value read approximately: typed text and its notes
+        self.uncertain: list[tuple[str, str, str]] = []  # (column, typed text, likely label) awaiting confirmation
         self.low = " ".join(w.key for w in self.words)
         self._row_nouns()
         self._columns(multiword=True)
@@ -362,8 +363,8 @@ class Reading:
                 guessed = None
                 if not hit and n <= 2 and len(key) >= 4 and not any(w in FILLER | KEYWORDS for w in key.split()):
                     said = len(self.notes)
-                    hit = self._misspelled_value(key)
-                    guessed = hit and (self.span(i, i + n), self.notes[said:])
+                    hit, confident = self._misspelled_value(key, self.span(i, i + n))
+                    guessed = hit and confident and (self.span(i, i + n), self.notes[said:])
                 if not hit:
                     continue
                 column, value = next((h for h in hit if h[0] in near), hit[0])
@@ -385,8 +386,10 @@ class Reading:
                 return column, self.words[k]
         return None
 
-    def _misspelled_value(self, key: str) -> list | None:
-        found = []
+    def _misspelled_value(self, key: str, typed: str) -> tuple[list | None, bool]:
+        """Category values a misspelt word could mean, and whether the correction is certain enough to
+        apply. An uncertain one keeps the typed text, so that running the plan asks which label was meant."""
+        found, doubtful = [], []
         for column in self.schema.categories:
             if column not in self.schema.df or (column in self.schema.names and PERSON.search(column)):
                 continue
@@ -398,7 +401,10 @@ class Reading:
                 value = result["candidates"][0]
                 found.append((column, value))
                 self.notes.append(f'Matched “{key}” to the {column} value “{value}”.')
-        return found or None
+            elif result["status"] == "suggestions" and len(result["candidates"]) == 1:
+                doubtful.append((column, typed))
+                self.uncertain.append((column, typed, str(result["candidates"][0])))
+        return (found, True) if found else (doubtful or None, False)
 
     def fix_keywords(self) -> None:
         """Read misspelt summary words ("mena", "avrage") as the statistic they intend."""

@@ -260,9 +260,10 @@ def _aggregate(df: pd.DataFrame, ov: dict, p: dict, keys: list[str], *, groupers
     result = pd.concat(parts, axis=1)
     first = parts[0].name
     order = p.get("order", "desc")
-    if order not in ("asc", "desc"):
-        raise OpError("Order groups asc or desc.")
-    result = result.sort_values(first, ascending=order == "asc", kind="stable")
+    if order not in ("asc", "desc", "group"):
+        raise OpError("Order groups asc, desc or group.")
+    # "group" lists the groups by their own labels (quality 3, 4, 5 …) instead of ranking them by the figure.
+    result = result.sort_index() if order == "group" else result.sort_values(first, ascending=order == "asc", kind="stable")
     if p.get("percent_contribution") is True:
         method = metrics[0][0]
         if len(metrics) != 1 or method not in ("sum", "count_rows", "count_valid", "count_missing") or (result[first] < 0).any():
@@ -504,7 +505,7 @@ OPERATIONS: dict[str, tuple[Callable[[pd.DataFrame, dict, dict], dict], str]] = 
     "overview": (op_overview, "Shape, duplicate rows, and each column's kind, missing % and distinct count. params: {}"),
     "describe_column": (op_describe, "Summary statistics (numeric) or category frequencies of one column. params: {column}"),
     "value_counts": (op_value_counts, "Most frequent values of a column. params: {column, top_n?}"),
-    "group_aggregate": (op_group_aggregate, "Compare groups. params: {group_by: column or list of up to 3, target?, agg?, quantile?, metrics?: [{target?, agg, quantile?}], interval?: day|week|month|quarter|year (when group_by is one date column), top_n?, order?: asc|desc, percent_contribution?: boolean, having?: {op: gt|gte|lt|lte|eq|ne, value: number} to keep groups by their first metric}."),
+    "group_aggregate": (op_group_aggregate, "Compare groups; group_by may be any column, including numeric codes, ratings or years. Average X by Y is this operation with group_by Y and target X, never two separate averages. params: {group_by: column or list of up to 3, target?, agg?, quantile?, metrics?: [{target?, agg, quantile?}], interval?: day|week|month|quarter|year (when group_by is one date column), top_n?, order?: asc|desc|group (by the grouping labels, for numbers such as ratings or years), percent_contribution?: boolean, having?: {op: gt|gte|lt|lte|eq|ne, value: number} to keep groups by their first metric}."),
     "share": (op_share, "Percentage of rows, or of a nonnegative sum, that also meets a second condition. filters define the whole and part the subset. params: {part: [filters], part_mode?: all|any, agg?: count_rows|sum, target?, group_by?}."),
     "aggregate": (op_aggregate, "Ungrouped metrics. params: {metrics: [{target?, agg: count_rows|count_valid|count_missing|count_distinct|sum|mean|median|min|max|std|quantile, quantile?: 0..1}]}"),
     "rank": (op_rank, "Rank records by a numeric metric with ties. params: {column, columns?: [identifying columns], order?: top|bottom, top_n?}"),

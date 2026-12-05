@@ -12,7 +12,7 @@ from time import monotonic
 import numpy as np
 import pandas as pd
 
-from .entities import is_slip, match_column, tokens
+from .entities import is_slip, label_tokens, match_column, tokens
 from .filters import OpError, _col
 from .inference import adjust, association, correlation_interval, correlation_p, kruskal
 from .profile import ADDITIVE_NAMES, MAX_CORR_COLUMNS
@@ -123,15 +123,24 @@ def _missing_values(ov: dict, everyone: str) -> list[dict]:
 
 
 def _spelling_variants(s: pd.Series) -> list[list[str]]:
+    written, similar = spelling_variants(s)
+    return written + similar
+
+
+def spelling_variants(s: pd.Series) -> tuple[list[list[str]], list[list[str]]]:
+    """Labels that look like one label written differently: (same words in another case, spacing or
+    punctuation, near-identical words). The second kind may well be different things."""
     labels = [str(v) for v in s.dropna().unique()]
     groups: dict[str, list[str]] = {}
     for label in labels:
-        groups.setdefault(" ".join(tokens(label)), []).append(label)
-    found = [g for g in groups.values() if len(g) > 1]
+        # label_tokens keeps signed and decimal numbers whole, so "-5" and "5" stay apart.
+        groups.setdefault(" ".join(label_tokens(label)), []).append(label)
+    written = [g for key, g in groups.items() if len(g) > 1 and key]
+    similar = []
     if len(groups) <= 50:  # near-identical words, e.g. "Chemistry" and "Chemisty"
         keys = [k for k in groups if len(k) >= 5 and not any(ch.isdigit() for ch in k)]
-        found += [[groups[a][0], groups[b][0]] for i, a in enumerate(keys) for b in keys[i + 1:] if is_slip(a, b)]
-    return found
+        similar = [groups[a] + groups[b] for i, a in enumerate(keys) for b in keys[i + 1:] if a[0] == b[0] and is_slip(a, b)]
+    return written, similar
 
 
 def _distributions(frame: _Frame) -> list[dict]:
