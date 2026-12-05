@@ -185,15 +185,24 @@ def grounded(result: dict) -> str:
         return _share(result)
     if op == "lookup_rows":
         count = evidence["rows_matched"]
-        if not count:
-            return (f"No records match the supplied filters after searching all {evidence['rows_searched']:,} uploaded rows. "
-                    "Check spelling or try a partial-name search in the Rows tab.")
         searched = "rows left by the global filters" if evidence.get("global_filters") else "uploaded rows"
-        message = f"Found {count:,} matching record(s) across {evidence['rows_searched']:,} {searched}. Showing {len(rows):,}."
+        if not count:
+            return f"No records match after searching all {evidence['rows_searched']:,} {searched}."
+        noun = "record" if count == 1 else "records"
+        message = f"Found {count:,} matching {noun} across {evidence['rows_searched']:,} {searched}."
+        offset = facts.get("offset", 0)
+        if offset or len(rows) < count:
+            if rows:
+                message += f" Showing {offset + 1:,}–{offset + len(rows):,}."
+            else:
+                message += " This page is empty."
+            if offset + len(rows) < count and not result.get("resolution"):
+                message += " Ask for the next page to see more."
         if count == 1 and rows:
             message += " " + ", ".join(f"{k}: {v if v is not None else '(missing)'}" for k, v in rows[0].items()) + "."
-        if count > 1:
-            message += " Multiple records match. Use an identifier or extra filters to distinguish them."
+        if count > 1 and (result.get("resolution") or any(f["op"] == "eq" and isinstance(f.get("value"), str)
+                                                        for f in result.get("params", {}).get("filters", []))):
+            message += " Multiple records can share a label. Use an identifier to select one."
         return message
     if op == "correlation" and rows:
         row = rows[0]

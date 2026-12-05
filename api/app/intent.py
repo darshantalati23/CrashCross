@@ -432,8 +432,61 @@ def _lookup(r: Reading, memory: Memory) -> dict | None:
     rows = where.params()
     if not rows or not (r.records or left_out or r.has("show", "find", "list", "get", "give", "display", "which", "who")):
         return None
+    quantitatively_filtered = any(c.column in schema.numeric for c in where.conditions)
     shown = [c for c in dict.fromkeys(schema.names[:1] + columns) if c not in {f["column"] for f in r.records}]
-    return plan(step("lookup_rows", **rows, **({"columns": shown} if columns else {})))
+    return plan(step("lookup_rows", **rows, **({"columns": shown} if columns else {}),
+                     **({"include_structural": False} if quantitatively_filtered else {})))
+
+
+_SCORE_TERMS = {"mark", "marks", "score", "scores", "grade", "grades"}
+
+
+def _score_columns(r: Reading) -> list[str]:
+    columns = r.schema.numeric
+    # A named overall score takes precedence over individual assessments only in score-related wording.
+    score_like = [c for c in columns if set(tokens(c)) & _SCORE_TERMS]
+    totals = [c for c in columns if tokens(c) == ("total",) or
+              (set(tokens(c)) & {"total", "overall", "final"} and c in score_like)]
+    grades = any("student" in tokens(c) for c in r.schema.names)
+    if r.has(*_SCORE_TERMS, "scored", "student", "students") or (r.has("got", "people") and grades):
+        return totals or score_like or columns
+    return columns
+
+
+def _numeric_shorthand(r: Reading) -> dict | None:
+    """A row question with a clear condition and an unstated measurement."""
+    counting = bool(r.search(r"^how many(?: (?:rows|records|students|people))? (?:who |have |has )?(?:scored|got|are|above|below)\b"))
+    listing = bool(r.search(r"^(?:who|(?:show|list)(?: me)? (?:the )?(?:students|people|rows|records|those))\b"))
+    if not (counting or listing) or r.entity or r.records or r.column_list(r.schema.numeric) or _pointing_back(r):
+        return None
+    relative_mean = re.fullmatch(r"how many(?: (?:students|people|rows|records))?(?: (?:scored|are|were))? (above|below) (?:the )?average", r.low)
+    if not (relative_mean or comparisons(r)):
+        return None
+    options = _score_columns(r)
+    plans = {}
+    for column in options[:4]:
+        if relative_mean:
+            op = "gt" if relative_mean[1] == "above" else "lt"
+            # Recompute the cutoff when global filters change, using the same view for both steps.
+            plans[column] = plan(step("aggregate", agg="mean", target=column),
+                                 step("aggregate", agg="count_rows", filters=[{"column": column, "op": op, "value": "$step1.value"}]))
+            continue
+        trial = r.copy()
+        where = restrict(trial, previous=[{"column": column}])
+        if where.problem or where.assumed or where.empty or not where.conditions or trial.leftover():
+            return None
+        if counting:
+            item = step("aggregate", agg="count_rows", **where.params())
+        else:
+            labels = list(dict.fromkeys([*r.schema.names[:1], *r.schema.identifiers[:3], column, *r.column_list()]))
+            item = step("lookup_rows", columns=labels[:20], include_structural=False, **where.params())
+        result = plan(item)
+        if not covers(trial, result) or unapplied(trial, result):
+            return None
+        plans[column] = {**result, "notes": [f"Used “{column}” for the measurement in your question."]}
+    if len(plans) == 1:
+        return next(iter(plans.values()))
+    return clarify("Which column should I use? You can also ask again with its full name.", plans, plans.values()) if plans else None
 
 
 def _group(r: Reading, memory: Memory) -> dict | None:
@@ -642,6 +695,38 @@ def _refilter(r: Reading, operation: str, params: dict, where: Restriction, drop
     return True
 
 
+def _listed_follow_up(r: Reading, memory: Memory) -> dict | None:
+    last = memory.last
+    if not last or last["operation"] != "lookup_rows" or memory.unanswered:
+        return None
+    params = last["params"]
+    if params.get("entity") or not params.get("filters"):
+        return None
+    if r.low in ("next page", "show next page", "show the next page"):
+        r.consume_words("next", "page")
+        offset = params.get("offset", 0) + params.get("limit", 50)
+        return plan(step("lookup_rows", **{**params, "offset": offset}))
+    sorting = r.search(r"^sort (?:them|those|these|the (?:rows|records)) by\b")
+    asked = _aggregates(r) if r.has("their") and r.low.startswith("what ") else []
+    if not sorting and not asked:
+        return None
+    numeric = r.column_list(r.schema.numeric)
+    if not numeric:
+        # An unnamed statistic refers to the measurement that defined the previous population.
+        numeric = list(dict.fromkeys(f["column"] for f in params["filters"] if f["column"] in r.schema.numeric))
+    if len(numeric) != 1 or r.values or r.records or r.entity:
+        return None
+    column = numeric[0]
+    if sorting:
+        r.consume_words("sort", "ascending", "descending", "first")
+        r.consume_words(*_SCORE_TERMS)
+        return plan(step("lookup_rows", **{**params, "sort_by": column, "sort_desc": bool(r.search(_DESCENDING)), "offset": 0}))
+    filters = {k: params[k] for k in ("filters", "filter_mode") if k in params}
+    metrics = [{"target": column, "agg": agg} for agg in asked]
+    r.notes.append("Kept the conditions of the previous result.")
+    return plan(step("aggregate", **(metrics[0] if len(metrics) == 1 else {"metrics": metrics}), **filters))
+
+
 def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     """A fragment that changes one part of the previous calculation and keeps the rest."""
     if not memory.query or memory.focus != "query" or (memory.last or {}).get("operation") == "chart":
@@ -698,11 +783,11 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
 
 
 # Order matters: more specific readings of a question are tried first.
-_BUILDERS = (_edit_previous, _follow_up_chart, _threshold, _share, _bands, _chart, _compare, _follow_up_compare, _insights, _missing, _outliers,
+_BUILDERS = (_edit_previous, _listed_follow_up, _follow_up_chart, _threshold, _share, _bands, _chart, _compare, _follow_up_compare, _insights, _missing, _outliers,
              _associations, _group_difference, _relationship, _period, _count, _follow_up_query, _rank, _lookup, _group,
              _aggregate, _describe)
 # These carry the previous request forward themselves; the others read a message on its own.
-_FOLLOW_UPS = (_follow_up_chart, _follow_up_compare, _follow_up_query)
+_FOLLOW_UPS = (_listed_follow_up, _follow_up_chart, _follow_up_compare, _follow_up_query)
 
 
 def covers(r: Reading, result: dict, *, listings: bool = False) -> bool:
@@ -1005,7 +1090,11 @@ def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None
     if direct := _meta(low) or _refuse(low):
         return direct
     schema = Schema(df, overview)
-    reading = Reading(revise(question, memory), schema)
+    revised = revise(question, memory)
+    # "Who …? List them" asks for the same result twice, not two analyses.
+    if re.match(r"(?i)^\s*who\b", revised):
+        revised = re.sub(r"(?i)[?,.]\s*(?:please )?list them[.!?]*\s*$", "", revised)
+    reading = Reading(revised, schema)
     reading.fix_keywords()
     if memory.unanswered and (word := _pointing_back(reading) or _closing_that(reading)):
         return decline(f"The message before this one was not answered, so I can't tell what “{word}” refers to. "
@@ -1020,6 +1109,8 @@ def local_plan(question: str, df, overview: dict, memory: Memory) -> dict | None
     if unit := _missing_unit(reading):
         return decline(f"This file has no column for “{unit}”, so nothing can be computed per {unit}. "
                        f"Its columns are: {', '.join(schema.columns[:12])}.")
+    if shorthand := _numeric_shorthand(reading):
+        return shorthand
     for build in _BUILDERS:
         # Each builder gets a fresh copy of the slots, so a rejected idea leaves nothing consumed.
         trial = reading.copy()

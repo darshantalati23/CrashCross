@@ -68,6 +68,7 @@ _SYNONYMS = {"male": "male", "males": "male", "men": "male", "boys": "male", "bo
 PERSON = re.compile(r"(?<![a-z])(name|student|employee|patient|person|member|author|player)s?(?![a-z])", re.I)
 # Short words that change a question's logic. They only name a column or value when written out in full or beside it.
 _LOGIC = {"no", "not", "yes"}
+_COMPARISON_SYMBOLS = {"=", "<", ">", "<=", ">="}
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 
 
@@ -218,6 +219,10 @@ class Reading:
                     column, corrected = whole, False
                 if not column:
                     continue
+                # Tokenised column matching ignores punctuation. Keep operators adjacent to a
+                # heading available to the condition reader ("Total > 28").
+                if _COMPARISON_SYMBOLS.intersection(keys) and fold(self.span(i, i + n)) != fold(column):
+                    continue
                 typed, named = tokens(self.span(i, i + n)), tokens(column)
                 plural = column == whole
                 exact = typed == named or plural
@@ -335,6 +340,8 @@ class Reading:
         for n in (3, 2, 1):
             for i in range(len(self.words) - n + 1):
                 if any(self.used[i:i + n]):
+                    continue
+                if any(w.key in _COMPARISON_SYMBOLS for w in self.words[i:i + n]):
                     continue
                 key = " ".join(t for w in self.words[i:i + n] for t in tokens(w.text))
                 near = {c for at, c in self.columns if i - 3 <= at <= i + n + 1}
