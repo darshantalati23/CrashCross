@@ -13,6 +13,7 @@ import re
 from . import bins as banding
 from .conditions import ROW_NOUNS, comparator_at, comparisons, Condition, restrict, Restriction, yes_no_labels
 from .entities import fold, tokens
+from .filters import OpError, filter_rows
 from .intent_charts import _bands, _chart, _default_agg, _follow_up_chart
 from .intent_compare import _COMPARE, _compare, _follow_up_compare
 from .intent_slots import (
@@ -805,6 +806,8 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     if not (FOLLOW_UP_OPENING.match(r.low) or short):
         return None
     params = dict(memory.query["params"])
+    if len(params.get("metrics") or []) == 1:  # an AI plan may write one summary as a list; it changes the same way
+        params.update(params.pop("metrics")[0])
     if operation == "associations":
         columns = r.column_list()
         return plan(step(operation, **{**params, "target": columns[0]})) if len(columns) == 1 else None
@@ -957,6 +960,80 @@ def _ungrouped(r: Reading, steps: list[dict]) -> bool:
     return any(not any(splits(item, column) for item in steps) for column in wanted)
 
 
+_ACROSS_DAYS = r"\b(?:moving|rolling|running|cumulative|change\w*|increase\w*|decrease\w*|grow\w*|grew|trailing|window|day[- ]to[- ]day)\b"
+_WHICH_DAY = r"\b(?:which|what) days?\b|\bthe days? (?:with|that|when|where)\b"
+
+
+def _rows_are_days(r: Reading) -> bool:
+    """Whether the table holds one row for each day, so that "average daily rentals" is an average of rows."""
+    for column in r.schema.dates[:3]:
+        dates = r.schema.df[column].dropna()
+        if len(dates) > 1 and dates.is_unique and (dates == dates.dt.normalize()).all() \
+                and dates.sort_values().diff().median().days == 1:  # one row per month is not daily
+            return True
+    return False
+
+
+def _keeps_days(item: dict, dates: list[str]) -> bool:
+    """Whether a step's figures are still figures of single days: listed or ranked rows, a value per date, or a
+    mean, median or extreme over days. A total or a count over many days is a different quantity."""
+    operation, p = item["operation"], item["params"]
+    if operation in ("rank", "lookup_rows"):
+        return True
+    aggs = {m.get("agg") for m in p.get("metrics") or [p] if isinstance(m, dict)}
+    if operation not in ("aggregate", "group_aggregate", "chart") or aggs & {"count", "count_rows", "count_valid"}:
+        return False
+    per_date = p.get("x") in dates if operation == "chart" else bool(set(strings(p.get("group_by"))) & set(dates))
+    rows_drawn = operation == "chart" and p.get("chart_type") in ("histogram", "box", "scatter")
+    return per_date or rows_drawn or aggs <= {"mean", "median", "min", "max"}
+
+
+def _daily_is_the_row(r: Reading, steps: list[dict]) -> bool:
+    """Whether "day" and "daily" in the question are already answered by what one row of the table is."""
+    if not _rows_are_days(r) or r.search(_ACROSS_DAYS):
+        return False
+    if r.search(_WHICH_DAY) and not all(item["operation"] in ("rank", "lookup_rows") for item in steps):
+        return False  # a figure alone does not say which day
+    return all(_keeps_days(item, r.schema.dates) for item in steps)
+
+
+def _means_one_row(r: Reading, i: int) -> bool:
+    """"Daily", "per day", "non-working days": the ways of saying "day" that mean no more than a row. "7 day",
+    "busiest day" and "the day on which" ask for something else."""
+    word, before = r.words[i].key, r.words[i - 1].key if i else ""
+    if word == "days":
+        return before.startswith("non") or any(at < i <= r.spans.get(at, at + 1) for at, _ in r.columns)
+    return word == "daily" or word == "day" and before in ("per", "a", "each")
+
+
+_PERIODS = {"month": "month", "months": "month", "monthly": "month", "quarter": "quarter", "quarters": "quarter",
+            "quarterly": "quarter", "year": "year", "years": "year", "yearly": "year", "annually": "year"}
+
+
+def _grouped_by_period(r: Reading, steps: list[dict], word: str) -> bool:
+    """"Which month" answered by grouping a column such as "mnth" that holds the month. A month or quarter
+    column alone mixes years, so it also needs a year column beside it, or rows dated within one year."""
+    unit = _PERIODS.get(word)
+    if not unit or word.endswith("ly") and r.has("average", "avg", "mean", "median", "typical"):
+        return False  # "average monthly sales" averages month totals, not the rows within each month
+    for item in steps:
+        p = item["params"]
+        columns = [c for c in strings([p.get("group_by"), p.get("x"), p.get("color")]) if c in r.schema.columns]
+        holds = {name for c in columns if len(c) >= 2 for name in (unit, "year") if _abbreviates(fold(c), name)}
+        if unit not in holds:
+            continue
+        if "year" in holds:
+            return True
+        if not r.schema.dates:
+            return False  # nothing shows that the months belong to one year
+        try:
+            rows = filter_rows(r.schema.df, p.get("filters", []), p.get("filter_mode", "all"))
+        except OpError:
+            return False
+        return all(rows[c].dt.year.nunique() <= 1 for c in r.schema.dates)
+    return False
+
+
 def unapplied(r: Reading, result: dict) -> bool:
     """Whether wording that changes the answer is missing from the plan, even though each word is familiar."""
     steps = steps_of(result)
@@ -985,7 +1062,10 @@ def unapplied(r: Reading, result: dict) -> bool:
         return True
     if not (dated or any(p.get("interval") for p in params)):
         used = " ".join(fold(s) for s in strings(params) if s in r.schema.columns)  # "a month" with Monthly Spend
-        if any(i not in inside and re.fullmatch(_TIME_WORDS, key) and re.match(r"day|dai|week|month|quarter|year|annual", key)[0] not in used
+        per_row = _daily_is_the_row(r, steps)
+        if any(i not in inside and re.fullmatch(_TIME_WORDS, key) and not (per_row and _means_one_row(r, i))
+               and re.match(r"day|dai|week|month|quarter|year|annual", key)[0] not in used
+               and not _grouped_by_period(r, steps, key)
                for i, key in enumerate(keys)):
             return True  # "which month" asks for periods; totals over the whole table do not answer it
     if r.has("missing", "blank", "null", "empty") and not r.search(r"\b(?:exclud\w+|ignor\w+|skipping|dropping|without) (?:the )?(?:missing|blank|empty|null)\b"):
@@ -1021,7 +1101,8 @@ def _missing_unit(r: Reading) -> str | None:
             continue
         word = keys[j]
         if (word in KEYWORDS or word in ("cent", "other", "them", "type", "kind", "and") or re.search(r"\d", word)
-                or re.fullmatch(_TIME_WORDS, word) or {word, word.rstrip("s"), re.sub(r"ies$", "y", word)} & known):
+                or all(re.fullmatch(_TIME_WORDS, part) for part in word.split("-"))  # "per year-month" is a period
+                or {word, word.rstrip("s"), re.sub(r"ies$", "y", word)} & known):
             continue
         return r.words[j].text
     return None
@@ -1201,8 +1282,9 @@ def local_plan(question: str, df, overview: dict, memory: Memory, *, offer_value
     if len(clauses) > 1:
         return _compound(clauses, df, overview, memory)
     if unit := _missing_unit(reading):
-        return decline(f"This file has no column for “{unit}”, so nothing can be computed per {unit}. "
-                       f"Its columns are: {', '.join(schema.columns[:12])}.")
+        refusal = decline(f"This file has no column for “{unit}”, so nothing can be computed per {unit}. "
+                          f"Its columns are: {', '.join(schema.columns[:12])}.")
+        return {**refusal, "unit": unit}  # with AI allowed, a column may still be proposed for the user to confirm
     if shorthand := _numeric_shorthand(reading):
         return shorthand
     for build in _BUILDERS:

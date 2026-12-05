@@ -201,7 +201,8 @@ not worth that on the free server.
 Bar (grouped, stacked or percent-stacked), pie, donut, histogram, line over time, scatter with an optional trend line,
 box, violin, cumulative distribution (ECDF), correlation heatmap and missing values. The builder sets X, Y, grouping,
 aggregation, sort order, top-N, filters, title, axis labels and colour; the same specification can be created and
-changed in Chat.
+changed in Chat. Box and violin plots group by categories, bands, or a numeric column with at most 20 distinct values
+(such as a quality score).
 
 **Bins are explicit.** `bin_width: 10` (“intervals of 10”) gives bands ten units wide; `bins: 10` gives ten equal bands;
 `bin_edges` (“0-40, 40-60, 60-100”) gives exactly those bands. A band includes its lower edge and excludes its upper one,
@@ -250,6 +251,32 @@ or “or”) is read in one place, `conditions.py`, for every kind of request; l
 dropped. The planner is `intent.py` (tables), `intent_charts.py` and `intent_compare.py`, with shared readings in
 `intent_slots.py`. An AI-written plan must also pass `verify.py`: it is checked against the question and the data for the
 rows analysed, invented conditions, and a missing ranking, threshold, summary or grouping.
+
+So that a correct plan is not refused for its form, the check also accepts a few other statements of the same thing, each
+deliberately narrow:
+
+- **Yes/no columns in plain words.** “On holidays”, “for smokers” or “non-working days” state one side of a column
+  holding two values such as 0/1 or yes/no. The column must be named once, in that frame, and the rest of the question
+  must be plain wording the check knows, with at most one other noun such as a measure's nickname (“rentals”). “Unless
+  on holidays”, “holidays and other days” or “the day before holidays” are therefore refused, as are the other side and
+  a plan without the filter.
+- **“Daily”, “per day” and “a day” in a table with one row per date** add nothing to a listing, a value per date, or a
+  mean, median or extreme. Totals and counts over many days, “7 day” or moving figures, “the day on which” and tables
+  with one row per month are not covered.
+- **A month column** answers “which month” only beside a year column or within rows dated to one year, and never
+  “average monthly”, which averages month totals.
+- **A restated condition** that selects exactly the same rows (`yr = 0` for “in 2011”) is replaced by the question's own
+  wording, which follow-ups then build on.
+- **“Unrecorded” or “not recorded”** mean missing, and excluding them keeps the recorded rows. Where the file holds a
+  label such as `unknown`, the word is read as that label.
+
+A plan whose filters match no rows is refused unless the question's own conditions match none.
+
+**Asking instead of refusing.** When only the column of a comparison is unnamed (“a final grade above 15” for `G3`), or a
+figure is asked per something no column is called (“per occupation”) and AI planning is allowed, the checked plan is put
+into a sentence and runs only after “yes”; its result says that the column was the AI's reading. The sentence covers
+every parameter of the plan, otherwise no offer is made. Questions that deny or set rows aside (“not”, “without”,
+“except”, “instead of”) get no offer.
 
 Names and values are read by the matching engine above (`reading.py` finds them in the question). Ambiguous names offer
 the candidates; records sharing a name are told apart by identifier and by the categories in which they differ. Column

@@ -404,8 +404,9 @@ def _spread(c: _Chart):
         if banding.requested(c.spec):
             _need(c.df, c.x, {"numeric"}, "X", c.kind)
             c.band()
-        elif _kind(c.df, c.x) not in ("categorical", "boolean"):
-            raise ChartError(f'Groups need a categorical X or bands of a numeric one; "{c.x}" is {_kind(c.df, c.x)}.')
+        elif _kind(c.df, c.x) not in ("categorical", "boolean") and not (_kind(c.df, c.x) == "numeric" and c.df[c.x].nunique() <= 20):
+            # Ratings and codes with few values group naturally; a wide measurement needs bands.
+            raise ChartError(f'Groups need a categorical X, a numeric one with at most 20 values, or bands; "{c.x}" is {_kind(c.df, c.x)}.')
         if c.df[c.x].nunique() > 20:
             raise ChartError(f'"{c.x}" has {c.df[c.x].nunique()} categories; {c.kind} plots support at most 20 groups.')
     sub = c.df[[k for k in (c.x, c.y) if k]].dropna()

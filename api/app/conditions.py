@@ -37,6 +37,11 @@ _SUFFIXES = (({"or"}, {"more", "higher", "above", "greater", "over", "longer", "
 _NEGATORS = {"not", "without", "excluding", "exclude", "excludes", "except", "outside", "ignoring", "ignore", "omitting",
              "neither", "nor", "arent", "isnt", "werent", "wasnt", "dont", "doesnt", "didnt"}
 _SKIPPED = {"the", "a", "an", "any", "in", "from", "for", "of", "at", "with", "is", "are", "was", "were", "be", "being"}
+_UNRECORDED = ("unrecorded", "unknown", "unreported", "unspecified")  # other ways of saying a value is missing
+_BLANK = ("missing", "blank", "empty", "null", *_UNRECORDED)
+_ABSENT_AFTER = re.compile(r"(?:values? )?(?:(?:is|are|was|were) )?(?:(?:missing|blank|empty|null|unrecorded|unknown|unreported|"
+                           r"unspecified)\b|not (?:been )?(?:recorded|known|reported|specified|given)\b)")
+_REMOVED = re.compile(r"(?:(?:values?|ones|rows|entries) )?(?:(?:are|were|is|was) )?(?:excluded|removed|dropped|omitted|ignored|left out)\b")
 _MONTHS = {name: number for number, names in enumerate((
     ("january", "jan"), ("february", "feb"), ("march", "mar"), ("april", "apr"), ("may",), ("june", "jun"), ("july", "jul"),
     ("august", "aug"), ("september", "sep", "sept"), ("october", "oct"), ("november", "nov"), ("december", "dec")), 1)
@@ -182,9 +187,9 @@ def _missingness(r: Reading, found: Restriction) -> None:
             k -= 1
         before = keys[k] if k >= 0 else ""
         start, stop, op = None, end, None
-        if before in ("no", "without", "lack", "lacks", "lacking", "missing", "blank", "empty"):
+        if before in ("no", "without", "lack", "lacks", "lacking", "missing", "blank", "empty", *_UNRECORDED):
             start, op = k, "is_null"
-        elif tail := re.match(r"(?:values? )?(?:is|are|was|were) (?:missing|blank|empty|null)\b", " ".join(keys[end:end + 3])):
+        elif tail := _ABSENT_AFTER.match(" ".join(keys[end:end + 4])):
             start, stop, op = at, end + len(tail[0].split()), "is_null"
         elif before in ("answer", "give", "record", "provide", "report", "fill") and k and keys[k - 1] in ("not", "didnt"):
             start, op = k - 2 if keys[k - 1] == "not" and keys[k - 2:k - 1] == ["did"] else k - 1, "is_null"
@@ -193,8 +198,23 @@ def _missingness(r: Reading, found: Restriction) -> None:
             start, op = k, "not_null"
         if op is None or all(r.used[start:at]) and start < at:
             continue
+        if any(start <= i < stop and keys[i] in (*_BLANK, "not") for i, _, _ in r.values):
+            continue  # "unknown" is a label in this file, so it is read as that label, not as a blank
+        # "Sex unknown ones excluded", "missing sex removed": the rows that do have it.
+        removed = op == "is_null" and _REMOVED.match(" ".join(keys[stop:stop + 5]))
+        if removed:
+            op, stop = "not_null", stop + len(removed[0].split())
+        # "Excluding missing sex", "leaving out birds with unrecorded sex": likewise.
+        negated = _negation(r, start)
+        if (negated is None and start > 1 and keys[start - 1] in ("with", "whose") and not r.used[start - 2]
+                and (keys[start - 2].endswith("s") or keys[start - 2] in (*ROW_NOUNS, "those", "anyone", "everyone", "people"))):
+            negated = _negation(r, start - 2)
+        if negated is not None:
+            r.consume(negated, start)
+            op = "not_null" if op == "is_null" else "is_null"
         r.consume(start, stop)
-        found.conditions.append(Condition(column, op, None, start, stop))
+        found.conditions.append(Condition(column, op, None, start if negated is None else negated, stop,
+                                          bool(removed) or negated is not None))
         found.subjects.add(at)
 
 
@@ -462,7 +482,9 @@ def _periods(r: Reading, found: Restriction, previous: list[dict]) -> None:
             i += 1
             continue
         when, end = read
-        if when.get("bare") and qualifier not in ("in", "during", "for", "since", "after", "before", "until", "till", "through", "between", "from"):
+        follows = fallback and re.fullmatch(r"(?:and |(?:how|what) about )+(?:19|20)\d\d\W*", r.low)  # "how about 2012"
+        if when.get("bare") and not follows and qualifier not in ("in", "during", "for", "since", "after", "before", "until", "till",
+                                                                 "through", "between", "from"):
             i += 1
             continue
         measured = any(c in r.schema.numeric and _mention_end(r, at) == start for at, c in r.columns)
