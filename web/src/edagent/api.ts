@@ -181,6 +181,18 @@ export type SessionResult = ChartResult | (ChatRecord & { id: string; created: s
 /** Results are changed from their latest state: a slow request must not overwrite a newer list. */
 export type ResultsChange = (change: (current: SessionResult[]) => SessionResult[]) => void;
 
+/** Where a catalogue dataset came from; sessions, saved copies and reports carry it. */
+export interface DatasetSource {
+  id: string; title: string; version: string; delivery: 'bundled' | 'downloaded';
+  description: string; variant: string; licence: string; licence_url: string; page: string | null; citation: string;
+  column_notes?: Record<string, string>; questions: string[];
+}
+
+export interface LibraryDataset extends DatasetSource {
+  category: string; rows: number; columns: number; bytes: number;
+  preview: { columns: string[]; rows: string[][] };
+}
+
 export interface SessionPayload {
   session_id: string;
   filename: string;
@@ -195,6 +207,7 @@ export interface SessionPayload {
   suggestions?: string[];
   highlights?: string[];
   scope?: ActiveScope | null;
+  source?: DatasetSource | null;
   warning?: string | null;
   results: SessionResult[];
 }
@@ -212,6 +225,11 @@ export const api = {
     // Reading a large file is slow on the free server: in simulation a workbook near the size limit took five minutes.
     return request<SessionPayload>('/api/sessions', { method: 'POST', body: fd, timeoutMs: 360_000 });
   },
+  library: () => request<{ datasets: LibraryDataset[] }>('/api/library'),
+  /** The server loads the chosen catalogue dataset; a saved copy also names the version it was made from. */
+  openDataset: (id: string, version?: string) => request<SessionPayload>(`/api/library/${encodeURIComponent(id)}/sessions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }), timeoutMs: 120_000,
+  }),
   session: (sid: string) => request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}`),
   roles: (sid: string, roles: Record<string, string>, dateFormats?: Record<string, string>) =>
     request<SessionPayload>(`/api/sessions/${encodeURIComponent(sid)}/roles`, {

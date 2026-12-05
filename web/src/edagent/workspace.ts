@@ -1,6 +1,7 @@
 /**
- * Opt-in copies of a workspace in this browser (IndexedDB): the uploaded file and the descriptions
- * needed to compute its results again. API keys, AI text and computed results are never stored.
+ * Opt-in copies of a workspace in this browser (IndexedDB): the uploaded file, or for a public dataset
+ * only its catalogue id and version, and the descriptions needed to compute its results again.
+ * API keys, AI text and computed results are never stored.
  */
 import type { Filter, SessionPayload } from './api';
 
@@ -12,7 +13,11 @@ export interface Recipe {
   results: Record<string, unknown>[];
 }
 
-export interface Workspace { id: string; filename: string; savedAt: string; file: Blob; recipe: Recipe }
+export interface Workspace {
+  id: string; filename: string; savedAt: string; recipe: Recipe;
+  file?: Blob;                                  // an uploaded file
+  library?: { id: string; version: string };    // or a catalogue dataset, fetched again on resume
+}
 
 const MAX_COPIES = 5;
 const MAX_RESULTS = 30; // matches the server's limit on one restore

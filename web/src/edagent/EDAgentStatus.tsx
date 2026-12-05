@@ -19,12 +19,12 @@ export function EDAgentHeader({ health, compact = false }: { health?: Health | n
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-400/40 bg-teal-400/15 px-3 py-0.5 font-mono text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-teal-200">
-              <ShieldCheck aria-hidden className="h-3.5 w-3.5" /> Additional tool · Isolated upload workbench
+              <ShieldCheck aria-hidden className="h-3.5 w-3.5" /> Additional tool · Isolated data workbench
             </span>
           </div>
           <h1 className="mt-2 font-serif text-3xl font-semibold tracking-tight text-white sm:text-5xl">EDAgent</h1>
           <p className="mt-2 max-w-3xl text-white/75">
-            A general-purpose exploratory-analysis assistant for <em>your own</em> dataset: import a file, review its structure and quality,
+            A general-purpose exploratory-analysis assistant for <em>your own</em> dataset or a small public one: review its structure and quality,
             build charts, optionally ask grounded questions, and export a report. It does not use or change the Allegheny County crash results
             shown elsewhere on this site.
           </p>
