@@ -51,7 +51,9 @@ catalogue and loader · `ingest.py` parsing + limits ·
 speaks of · `intent.py` local table plans and follow-ups, with `intent_charts.py`, `intent_compare.py` and the shared
 `intent_slots.py` · `verify.py` the check every AI-written plan must pass · `grounding.py` the check on AI
 interpretations · `memory.py` conversation state and clarifications · `plans.py` bounded multi-step plans ·
-`operations.py` validated calculations · `statistics.py` aggregation conventions · `inference.py` tests and effect
+`operations.py` validated calculations · `transforms.py` the cleaning operations ·
+`cleaning.py` previews, history and the working data · `cleaning_intent.py` cleaning asked for in Chat ·
+`recommendations.py` suggested fixes · `statistics.py` aggregation conventions · `inference.py` tests and effect
 sizes · `eda.py` automatic findings · `bins.py` value bands · `charts.py` chart evidence · `chat.py` optional provider
 planning · `privacy.py` what a provider may see · `narrate.py` computed wording and checked AI interpretation ·
 `eda_report.py`, `report.py` and `svg.py` reports and exports · `sessions.py` retention · `config.py` env settings ·

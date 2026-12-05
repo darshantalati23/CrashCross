@@ -1,9 +1,9 @@
 # EDAgent
 
-EDAgent profiles and analyses one dataset at a time: a file you upload, or one from its small public library. Every number
-comes from approved pandas operations on the server. The workspace has Overview, Quality, Rows, Visualise, Chat and
-Reports. In the library's synthetic **Assessment demo**, try “Compare Maya Rao with her classmates” in Chat and then
-“Show this graphically”.
+EDAgent profiles, cleans and analyses one dataset at a time: a file you upload, or one from its small public library.
+Every number comes from approved pandas operations on the server. The workspace has Overview, Quality & Clean, Rows,
+Visualise, Chat and Reports. In the library's synthetic **Assessment demo**, try “Compare Maya Rao with her classmates”
+in Chat and then “Show this graphically”.
 
 Everything except AI planning and AI interpretation works without any AI key.
 
@@ -77,6 +77,74 @@ Dates written as `03/04/2026` are ambiguous and stay text until a day/month orde
 values are never rewritten. Changing a role or date format raises the schema version, drops conversation state that used
 those columns, and marks earlier results **outdated**, each with a Recompute button.
 
+## Quality & Clean
+
+The tab shows the automatic checks, suggested fixes, a manual cleaning form, the history and the working data against
+the file as imported.
+
+**The import is never changed.** Confirmed changes make a separate working copy, which Overview, Rows, Visualise, Chat,
+global filters, reports and exports then use. A public dataset's file and its checksum are never altered. When cleaning
+starts, rows the import audit marked as structural (repeated headers, formula totals) are not part of the working data;
+Reset brings the original view back.
+
+### Operations
+
+| Operation | What it does | Safeguards |
+| --- | --- | --- |
+| Fill missing values | mean, median, most frequent value, a given value, previous or next value | tied modes and empty columns are reported; forward and backward fill need a date or numeric order column |
+| Remove rows with missing values | missing in any or all chosen columns | |
+| Remove duplicates | all columns or chosen ones; keep first, last or none | matching on columns without an identifier must be acknowledged: a shared name is not a duplicate |
+| Tidy text | trim, collapse spaces, change case | identifiers keep their case; case changes next to units must be acknowledged |
+| Replace or merge labels | exact values only | changing a number or code inside a label must be acknowledged |
+| Convert type | number, text, true/false, date | unreadable values refuse the change unless you choose to leave them missing; leading zeros and more than 15 digits are reported; ambiguous dates need a day/month order |
+| Rename, keep, remove or reorder columns | | names stay unique ignoring case |
+| Remove or keep rows by condition | the same conditions as filters | a label that is not exactly in the data is offered as a choice, never guessed |
+| Create a column | sum, average, difference, product, ratio, percentage, scale, round, numeric bands | a missing input or division by zero leaves the result missing |
+| Unusual values | cap or remove at bounds you give, or remove chosen records | Tukey fences are only a starting suggestion |
+
+There are no formulas, expressions or scripts: each operation is a fixed function with checked parameters
+(`api/app/transforms.py`). No threshold, currency, unit or conversion is assumed.
+
+### Preview, confirmation and history
+
+Every change is previewed first: the affected columns and rows, sample records before and after (label counts for text
+changes), the dimensions, missing cells and duplicates before and after, and any warnings, which must be ticked. Apply
+sends back the preview's id; it is refused (`409 stale_preview`) if the data or column settings changed meanwhile. Up to
+4 steps can be confirmed together; if one fails, nothing changes.
+
+Up to 25 confirmed changes are kept. **Undo** rebuilds the working data from the import by repeating all but the last
+change, so no copy is stored per step; **Redo** applies it again; a new change discards what could be redone; **Reset to
+original** asks first and clears the history. After any of these, global filters follow renamed columns (or are cleared,
+with a message, if they no longer work), saved results are marked **outdated** with a Recompute button, and the
+conversation context and cached report are dropped. Dates are given their day/month order on the imported file; on cleaned
+data use **Convert type**.
+
+### Suggested fixes
+
+Found with fixed rules from the profile, without AI (`api/app/recommendations.py`): exact duplicates, numbers stored as
+text, stray spaces, differently written or possibly misspelt category labels (never names, and never words with different
+first letters), ambiguous dates, missing values, constant columns and unusual values. **Preview fix** opens the same
+preview; suggestions that need a decision open the form filled in instead.
+
+### Cleaning in Chat
+
+Requests such as “Remove duplicate rows”, “Replace missing Quiz marks with the median”, “Standardise the spelling of
+Section names”, “Rename In-Sem 2 Total Marks to Total”, “Create a new column containing Quiz plus Project”, “Remove rows
+with negative revenue”, “Convert Date to a proper date column” and “Undo the previous cleaning operation” produce a
+**proposed change** with the same preview, and Apply or Cancel. Nothing changes from the message itself. Wording the
+local reader does not understand goes to the chosen provider only with planning consent (the request with recognised
+names masked, and column names and roles); its steps must use the operation, values, direction and rows the request
+states, or they are not shown (`api/app/cleaning_intent.py`).
+
+### Exports and saved copies
+
+**Download cleaned CSV** writes every working row (global filters do not limit it); dates in ISO form, numbers in full,
+and text a spreadsheet would read as a formula prefixed with an apostrophe. A spreadsheet may still drop leading zeros
+when it opens a CSV. **Download steps (JSON)** records the file's SHA-256, catalogue id and version, and every step with
+its parameters. Reports and session exports of cleaned data say so and list the changes. A saved copy keeps the original
+file (or catalogue reference), the steps and the checksum, and repeats the steps only on a file with that checksum;
+cleaned rows are never stored. Excel export and Python or notebook export are not provided.
+
 ## Global filters
 
 One set of filters (up to 10 conditions, all or any) applies to Rows, Visualise, Chat and reports. The active filters and
@@ -87,14 +155,17 @@ only** turns close matching off (`"exact": true` in the API).
 
 ## Search and matching
 
-Row search, global and chart filters, chat plans and clarification replies use one engine (`entities.py`,
+Row search, global and chart filters, chat plans, cleaning and clarification replies use one engine (`entities.py`,
 `filters.py`). Stages run from most to least certain: equality ignoring case and spacing; the same words ignoring accents
-and punctuation; words in order; initials; any order; then spelling. A spelling correction applies on its own only when
-one label is clearly ahead and the difference looks like a typing slip; a changed letter (“Patil” for “Patel”) is only
-suggested.
+and punctuation; words in order; initials; any order; then spelling. A spelling correction needs one clearly leading
+label, a difference that looks like a typing slip and unchanged first letters (“early” is never read as “yearly”); a
+changed letter (“Patil” for “Patel”) is only suggested. Where the match decides which rows are analysed or changed, a
+correction applies on its own only when another word of the label was typed exactly (“Vishsh Shah”); a single corrected
+word (“Nroth”, “county” for “country”) is asked about first. A Rows search, which only lists rows, may show the one
+likely label and says so.
 
 **Rows** offers three searches. With names `Vishesh Kumar Shah`, `Vishesh Amar Patel` and two records called
-`Maya Avani Rao`:
+`Maya Avani Rao` (a filter or question using a lone misspelt word asks first):
 
 | Typed | Matches | Contains | Starts with |
 | --- | --- | --- | --- |
@@ -157,6 +228,11 @@ tables, charts, comparisons of one record with the others, correlations, associa
 missing values, the best or worst day, week, month, quarter or year of a date column, and the automatic analysis.
 Exclusions (“except East”, “all customers but Globex”) become “not equal” filters.
 
+“Average X by (per, for each) Y” groups by Y even when Y is a number or date, such as a rating, semester or year;
+“average X and Y” stays two figures. Numeric groups are listed in their own order unless a ranking is asked for. A
+column with more than 50 values offers 10 intervals, or months and weeks for dates, instead of being cut short. A local
+or AI plan that drops a requested grouping is rejected.
+
 Row questions such as “Who got 38 marks?”, “Which transactions had Revenue above 100?” and “Who scored at least 30?”
 return identifiers and measurements, with exact counts. “Above” is strict and “at least” includes the cutoff. Score
 shorthand uses a clearly named overall measure when available and asks for a column when choices are plausible. For a
@@ -200,7 +276,7 @@ says so and names the message it skipped.
 A clarification can be answered by clicking an option or in words (“yes”, “the second one”, “the one in East”, “the
 male one”, or just the identifier). An
 unanswered question is repeated once; after that the first option is used and the assumption stated. Unsupported requests
-(forecasts, causes, editing data, sending files, writing code) say so at once and, where possible, offer the closest
+(forecasts, causes, sending files, writing code) say so at once and, where possible, offer the closest
 supported analysis.
 
 One message may hold up to 4 steps (“which region sold most, and how is it split across products”), and a later step may
@@ -276,11 +352,12 @@ session**, on memory-pressure eviction, or when the server restarts. While a ses
 pending question, AI settings and report survive switching tabs.
 
 Nothing is stored in the browser unless the visitor chooses **Save a copy on this device**. That stores the uploaded file
-(for a public dataset only its catalogue id and version), column settings, global filters and the descriptions of up to
-30 saved results (at most 5 copies) in IndexedDB. API keys,
-AI-written text, results and conversation context are not stored. **Resume** uploads the file again, or opens the same dataset version from the
-library, and `POST /api/sessions/{sid}/restore` recomputes every result; items that cannot be rebuilt are listed. Copies can be
-deleted from the upload page or Reports. Anyone using the same browser profile can open them.
+(for a public dataset only its catalogue id and version), column settings, cleaning steps with the file's checksum, global
+filters and the descriptions of up to 30 saved results (at most 5 copies) in IndexedDB. API keys,
+AI-written text, results, cleaned rows and conversation context are not stored. **Resume** uploads the file again, or opens
+the same dataset version from the library, and `POST /api/sessions/{sid}/restore` repeats the cleaning and recomputes every
+result; items that cannot be rebuilt are listed. A saved copy is treated as untrusted input: every step is validated again.
+Copies can be deleted from the upload page or Reports. Anyone using the same browser profile can open them.
 
 ## Limits on the free tier
 
@@ -291,6 +368,11 @@ threads with at most 24 queued (then `429 server_busy`), and NumPy uses one math
 upload limit (2 MB for other requests) are refused as they arrive, uploads are rate limited per client and in total, and
 chat, provider calls and reports are rate limited. Production must use one API process. On a free server a large file
 takes minutes to read, especially a large workbook; the page waits up to six minutes.
+
+Cleaning holds the import and one working copy (counted separately against the session budget) and builds the next one
+beside them. A change that would need more than the whole budget is refused (`413 too_large_to_clean`); otherwise idle
+sessions are dropped first. One upload or cleaned table is built at a time, a session keeps at most 25 changes and 5
+pending previews, and previews and changes are limited to 30 a minute per session (`CLEANING_RATE_PER_MIN`).
 
 A file such as one of 248,810 rows × 191 columns is far beyond these limits and is not supported: reading all of it needs
 about 1 GB. Keep only the columns and rows needed and upload that extract. [VALIDATION.md](VALIDATION.md) gives the
@@ -312,7 +394,10 @@ All routes are under `/api` and return errors as `{"error": {"code", "message"}}
 | `POST /sessions/{sid}/charts`, `/chat`, `/report` | Charts, questions, EDA report |
 | `POST /sessions/{sid}/results/{rid}/recompute`, `DELETE …/results/{rid}` | Update or remove a saved result |
 | `POST /sessions/{sid}/restore` | Rebuild a saved workspace on a fresh upload |
-| `GET /sessions/{sid}/export/{report.html,results.json,bundle.zip}` | Session export |
+| `GET /sessions/{sid}/cleaning` | Suggested fixes for the working data |
+| `POST /sessions/{sid}/transforms/preview`, `/apply` | Preview `{steps}`; apply `{preview_id, acknowledge}` |
+| `POST /sessions/{sid}/transforms/undo`, `/redo`, `/reset` | `{data_version}`; reset also needs `confirm` |
+| `GET /sessions/{sid}/export/{report.html,results.json,bundle.zip,cleaned.csv,history.json}` | Session export, cleaned data and steps |
 | `POST /models` | Check a provider's model |
 
 ## Testing
@@ -342,6 +427,7 @@ npm.cmd --prefix web run build
 `api/tests/datasets.py` builds synthetic tables (students, sales, sensors, flowers and others); expected answers are
 computed with pandas, independently of the application. `benchmark.py`, `holdout.py`, `holdout2.py` and `devset.py` are
 question sets that have all been inspected during development, so they measure regressions, not generalisation.
-`measure_memory.py` times a session on files near the limits and `measure_large.py` the options for a much larger table.
-Two opt-in scripts call Groq with synthetic data using the key in `api/.env`: `live_groq_smoke.py` and
-`live_groq_benchmark.py` (compares models). Results are recorded in [VALIDATION.md](VALIDATION.md).
+`measure_memory.py` times a session, including cleaning, on files near the limits and `measure_large.py` the options for a
+much larger table. Three opt-in scripts call Groq with synthetic data using the key in `api/.env`: `live_groq_smoke.py`,
+`live_groq_cleaning.py` and `live_groq_benchmark.py` (compares models). Results are recorded in
+[VALIDATION.md](VALIDATION.md).

@@ -3,11 +3,13 @@
  * only its catalogue id and version, and the descriptions needed to compute its results again.
  * API keys, AI text and computed results are never stored.
  */
-import type { Filter, SessionPayload } from './api';
+import type { Filter, SessionPayload, Step } from './api';
 
 export interface Recipe {
   roles: Record<string, string>;
   date_formats: Record<string, string>;
+  cleaning?: Step[][];     // confirmed changes in order, repeated only on the same file
+  source_sha256?: string;
   filters: Filter[];
   filter_mode: 'all' | 'any';
   results: Record<string, unknown>[];
@@ -26,6 +28,7 @@ export function recipeOf(s: SessionPayload): Recipe {
   return {
     roles: Object.fromEntries(s.overview.column_info.filter((c) => c.role_source === 'user').map((c) => [c.name, c.role ?? c.kind])),
     date_formats: s.date_formats ?? {},
+    ...(s.cleaning?.batches.length ? { cleaning: s.cleaning.batches, source_sha256: s.source_sha256 } : {}),
     filters: s.scope?.filters ?? [],
     filter_mode: s.scope?.mode ?? 'all',
     results: s.results.slice(-MAX_RESULTS).map((r) => (r.kind === 'chat'

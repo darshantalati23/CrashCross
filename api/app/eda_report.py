@@ -24,7 +24,7 @@ from .util import clean
 
 # Per depth: charts attached to findings, summary histograms and summary bar charts.
 DEPTHS = {"quick": (3, 2, 1), "detailed": (8, 4, 2)}
-SECTIONS = {"summary": "Executive summary", "overview": "Dataset overview", "quality": "Data quality",
+SECTIONS = {"summary": "Executive summary", "preparation": "Data preparation", "overview": "Dataset overview", "quality": "Data quality",
             "distributions": "Distributions", "relationships": "Relationships", "groups": "Group comparisons",
             "trends": "Trends over time", "outliers": "Outliers", "statistics": "Statistical findings",
             "limitations": "Limitations", "conclusions": "Conclusions",
@@ -212,7 +212,8 @@ def _conclusions(findings: list[dict]) -> str:
 
 
 def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format: str, depth: str = "quick",
-                 objective: str | None = None, scope: dict | None = None, notes: list[str] = (), source: dict | None = None) -> str:
+                 objective: str | None = None, scope: dict | None = None, notes: list[str] = (), source: dict | None = None,
+                 prepared: dict | None = None) -> str:
     """A complete HTML document. `df` and `overview` are the session's rows under the global filters."""
     finding_charts, histograms, bars = DEPTHS[depth]
     detailed = depth == "detailed"
@@ -242,6 +243,13 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
         body["overview"].append("<h3>Column notes from the dataset documentation</h3>" + _table(
             ["column", "meaning"], [{"column": k, "meaning": v} for k, v in source["column_notes"].items()], 100))
 
+    if prepared:
+        before = prepared["original"]
+        body["preparation"] = [
+            f"<p>The figures in this report describe <b>cleaned data</b>. The file as imported had {before['rows']:,} rows and "
+            f"{before['columns']} columns, {before['missing_cells']:,} empty cells and {before['duplicate_rows']:,} duplicate rows. "
+            "These changes were applied, in order, before the analysis:</p>",
+            _list([_esc(title) for title in prepared["steps"]], "ol")]
     if notes:
         body["quality"].append("<p>Noted while reading the file:</p>" + _list([_esc(n) for n in notes]))
     warnings = [f"<b>{_esc(w['column'] or 'Dataset')}</b> — {_esc(w['message'])}" for w in ov["warnings"]]
@@ -299,6 +307,8 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
                 "Roles set by you": ", ".join(c["name"] for c in ov["column_info"] if c["role_source"] == "user") or "none",
                 "Reporting thresholds": "|r| or |ρ| ≥ 0.4; ε² ≥ 0.06 or |rank-biserial| ≥ 0.3; Cramér's V ≥ 0.25; adjusted p < 0.05",
                 "Random sampling": "fixed seed 0"}
+    if prepared:
+        settings["Data"] = f"cleaned: {len(prepared['steps'])} change(s), see Data preparation"
     if source:
         settings = {**source_rows(source), **settings}
     body["reproducibility"].append(_table(["setting", "value"], [{"setting": k, "value": v} for k, v in settings.items()]))

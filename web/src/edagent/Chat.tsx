@@ -2,6 +2,7 @@
 import { FormEvent, useRef, useState } from 'react';
 import { Bot, Send, Settings2 } from 'lucide-react';
 import { api, ApiError, ChatRecord, Health, ResultsChange, SessionPayload } from './api';
+import { ChatProposal } from './ChatProposal';
 import { AssistanceSettings, assistanceStatus, ConsentNotice, useAssistance } from './Assistance';
 import { Outdated, ResultView } from './ResultView';
 import { sessionRef, useSessionState } from './sessionState';
@@ -28,8 +29,8 @@ const Question = ({ text }: { text: string }) =>
 
 interface Failure { message: string; fromProvider: boolean }
 
-export function Chat({ session, health, onResultsChange }: {
-  session: SessionPayload; health: Health; onResultsChange: ResultsChange;
+export function Chat({ session, health, onResultsChange, onUpdate }: {
+  session: SessionPayload; health: Health; onResultsChange: ResultsChange; onUpdate: (next: SessionPayload) => void;
 }) {
   const saved = session.results.filter((r) => r.kind === 'chat') as (ChatRecord & { id: string; created: string })[];
   // The conversation and its settings stay with the session while other tabs are open.
@@ -76,7 +77,7 @@ export function Chat({ session, health, onResultsChange }: {
         });
       }
       else setTransient((t) => [...t, { ...res, _t: new Date().toISOString() } as ChatRecord]);
-      if (res.type === 'answer' || res.type === 'clarify' || res.type === 'note') setQ('');
+      if (res.type === 'answer' || res.type === 'clarify' || res.type === 'note' || res.type === 'proposal') setQ('');
       setReset(false);
       setTimeout(() => latest.current?.scrollIntoView({ block: 'start' }), 50); // a long answer is read from its top
     } catch (e) {
@@ -129,8 +130,12 @@ export function Chat({ session, health, onResultsChange }: {
                 {m.type === 'decline' && <Badge tone="warn">Not answered</Badge>}
                 {m.type === 'error' && <Badge tone="warn">Could not interpret</Badge>}
                 {m.type === 'note' && <Badge tone="neutral">Conversation</Badge>}
+                {m.type === 'proposal' && <Badge tone="accent">Proposed change</Badge>}
+                {m.type === 'proposal' && m.provider && m.provider !== 'local' && <Badge tone="neutral">Planned with {providerLabel(m.provider)}</Badge>}
               </p>
-              {m.type === 'answer' ? (
+              {m.type === 'proposal' ? (
+                <ChatProposal session={session} message={m} id={m.t} onUpdate={onUpdate} />
+              ) : m.type === 'answer' ? (
                 <>
                   <Outdated session={session} record={m} scope={m.result?.scope} onResultsChange={onResultsChange} />
                   {m.explanation && <Explanation text={m.explanation} />}

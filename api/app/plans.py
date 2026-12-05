@@ -66,7 +66,8 @@ def _label(result: dict, kind: str):
     if kind == "value":
         return rows[0].get("value") if result.get("operation") == "aggregate" and len(rows) == 1 else None
     if result.get("operation") == "group_aggregate":
-        return rows[0].get("group")
+        listed = result.get("params", {}).get("order") == "group"  # the first row of a list by label leads nothing
+        return None if listed else rows[0].get("group")
     if result.get("operation") == "value_counts":
         return rows[0].get("value")
     return None

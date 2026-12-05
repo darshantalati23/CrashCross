@@ -17,7 +17,7 @@ from .intent_charts import _bands, _chart, _default_agg, _follow_up_chart
 from .intent_compare import _COMPARE, _compare, _follow_up_compare
 from .intent_slots import (
     _CHART_NOUNS, _COUNTING, NUMBER_WORDS, adding, _aggregates, _binning, _chart_type, _choose_column, _groups,
-    inside_names, _labels, _measures, merge, _paired, strings, top_count)
+    inside_names, _labels, _measures, merge, numbered, _paired, split_columns, strings, top_count)
 from .memory import Memory
 from .plans import MAX_STEPS, clarify, decline, offer, plan, step, steps_of
 from .profile import ADDITIVE_NAMES
@@ -31,6 +31,7 @@ _SUPERLATIVES = ("most", "least", "fewest", "more", "less", "fewer", "top", "bot
 _INSIGHTS = r"\binsights?\b|\binteresting\b|\bkey findings?\b|\bexploratory\b|\beda\b|\banaly[sz]e (?:this|the|my) (?:data|dataset|file|table)\b"
 _CAUSE_WORDS = r"\b(?:influences?|affects?|drives?|determines?|impacts?)\b"
 _DIFFERENCE = r"\b(?:differ|differs|differences?|differently)\b|\bsignificantly different\b"
+_RANKING = r"\b(?:highest|lowest|most|least|fewest|largest|smallest|biggest|best|worst|greatest|rank|ranked|peak|busiest|higher|lower)\b"
 _ASSOCIATED = r"\b(?:associated|related|linked|correlated|connected|factors?|distinguish(?:es)?|differentiates?)\b|" + _CAUSE_WORDS
 _SHARE_WORD = r"percent(?:age)?|proportion|fraction|share|%"
 _SHARE_LINKS = {"are", "is", "was", "were", "have", "has", "had", "who", "that", "which", "would", "did", "do", "does",
@@ -78,8 +79,8 @@ def _refuse(low: str) -> dict | None:
     if re.match(r"(?:please )?(?:can you )?(?:delete|remove|drop|erase|overwrite|edit|modify|update|replace) ", low) and \
             re.search(r"\b(rows?|records?|values?|data|cells?|entries|columns?)\b", low) and \
             not re.search(r"\b(chart|graph|plot|colou?r|bins?|intervals?|trendline|filter)\b", low):
-        return decline("EDAgent never edits your uploaded data. You can leave rows out of an analysis with a filter instead, "
-                       "for example “average Total for the South section”.")
+        return decline("The imported file is never edited, and I couldn't turn this into a cleaning step. Quality & Clean "
+                       "previews changes to a working copy; a filter leaves rows out of one analysis.")
     if re.match(r"(?:please )?(?:can you )?(?:e-?mail|send|share|post|upload|publish|message|text) ", low):
         return decline("EDAgent only analyses the uploaded file and cannot send or share anything. "
                        "Use the Reports tab to download results.")
@@ -93,7 +94,10 @@ def _unsupported(r: Reading, memory: Memory) -> dict | None:
     forecast = r.search(r"\b(?:predict|prediction|forecast|forecasting)\b|\bnext (?:year|month|week|semester|quarter|term)\b")
     # A column that happens to be called "Cause" has already been consumed, so it does not count.
     causal = any(not r.used[i] and w.key in ("cause", "causes", "caused", "causing") for i, w in enumerate(r.words))
-    why = causal or r.search(r"\bwhy\b|\bwhat caus\w+\b|\breason for\b")
+    # "Which reason for choosing the school …" asks about a column called reason; only an unread word asks why.
+    reason = any(not r.used[i] and w.key == "reason" and [x.key for x in r.words[i + 1:i + 2]] == ["for"]
+                 for i, w in enumerate(r.words))
+    why = causal or reason or r.search(r"\bwhy\b|\bwhat caus\w+\b")
     if not (forecast or why):
         return None
     limitation = ("EDAgent describes the data it holds; it does not forecast future values." if forecast
@@ -281,13 +285,15 @@ def _group_difference(r: Reading, memory: Memory) -> dict | None:
     if where.problem or "sum" in _aggregates(r):  # a difference between totals is a grouped total, not a rank test
         return None
     numeric = _measures(r, where)
-    groups = _groups(r, where, r.schema.categories) or _paired(r)[:1]
+    paired = _paired(r)
+    groups = _groups(r, where, r.schema.categories) or paired[:1]
     if not groups and len(r.values) == 1:
         groups = [r.values[0][1]]
     if len(numeric) != 1 or len(groups) != 1:
         return None
-    # One named value of the grouping column still means "compare it with the other groups".
-    return plan(step("group_compare", group_by=groups[0], target=numeric[0], **where.params(skip=set(groups))))
+    # One named value of the grouping column still means "compare it with the other groups"; two or more
+    # name the groups to compare.
+    return plan(step("group_compare", group_by=groups[0], target=numeric[0], **where.params(skip=set(groups) - set(paired))))
 
 
 def _relationship(r: Reading, memory: Memory) -> dict | None:
@@ -353,6 +359,40 @@ def _period(r: Reading, memory: Memory) -> dict | None:
                      **({"order": order} if order else {}), **where.params()))
 
 
+# ---- grouping by numbers and dates ----------------------------------------------------------------
+MAX_GROUPS = 50  # the most one grouped table lists
+
+
+def _listed(r: Reading, key: str, ranked: bool) -> dict:
+    """Numeric and date groups are listed in their own order, all of them, unless a ranking was asked for."""
+    if ranked or not numbered(r.schema, key):
+        return {}
+    shown = int(r.schema.df[key].nunique(dropna=False))
+    return {"order": "group", **({"top_n": min(shown, MAX_GROUPS)} if shown > 20 else {})}
+
+
+def _too_many_groups(r: Reading, keys: list[str], metric: dict, rows: dict) -> dict | None:
+    """A number or date with more values than one table lists: offer intervals instead of cutting it short unasked."""
+    wide = next((k for k in keys if numbered(r.schema, k) and r.schema.df[k].nunique() > MAX_GROUPS), None)
+    if not wide:
+        return None
+    distinct = f"{wide} has {r.schema.df[wide].nunique():,} distinct values, more than one table lists ({MAX_GROUPS})."
+    if len(keys) > 1:
+        return decline(f"{distinct} Group by it alone, or filter the rows first.")
+    each = plan(step("group_aggregate", group_by=wide, order="group", top_n=MAX_GROUPS, **metric, **rows))
+    if wide in r.schema.dates:
+        choices = [(f"Group {wide} by {unit}", plan(step("group_aggregate", group_by=wide, interval=unit, **metric, **rows)))
+                   for unit in ("month", "week")]
+    elif "metrics" in metric:
+        choices = []
+    else:
+        banded = {k: v for k, v in metric.items() if k == "target" or (k == "agg" and "target" in metric)}
+        choices = [(f"Cut {wide} into 10 equal intervals", plan(step("bin_counts", column=wide, bins=10, **banded, **rows)))]
+    choices.append((f"Show the first {MAX_GROUPS} values of {wide}", each))
+    labels, plans = zip(*choices)
+    return clarify(f"{distinct} How should I group it?", labels, plans)
+
+
 def _count(r: Reading, memory: Memory) -> dict | None:
     schema = r.schema
     ranked = r.search(r"\b(most|fewest|least)\b(?: number of)? (\w+)")
@@ -361,19 +401,30 @@ def _count(r: Reading, memory: Memory) -> dict | None:
         return None
     top = top_count(r)
     where = restrict(r)
-    if where.problem or (_groups(r, where, schema.numeric) and _aggregates(r)):
+    split = split_columns(r, where)
+    if where.problem or (set(_groups(r, where, schema.numeric)) - set(split) and _aggregates(r)):
         return None  # "the count and the average of ..." is a grouped table
     columns = _groups(r, where, schema.columns)
     rows = where.params()
     if r.has("distinct", "unique", "different") and columns:
-        return plan(step("aggregate", agg="count_distinct", target=columns[0], **rows))
-    if r.has("valid") and columns:
+        counted = [c for c in columns if c not in split] if split else columns
+        if split and counted:
+            return plan(step("group_aggregate", group_by=split[0], agg="count_distinct", target=counted[0],
+                             **_listed(r, split[0], bool(ranked or top)), **rows))
+        if counted:
+            return plan(step("aggregate", agg="count_distinct", target=counted[0], **rows))
+    if r.has("valid") and columns and not split:
         return plan(step("aggregate", agg="count_valid", target=columns[0], **rows))
-    groups = _groups(r, where, schema.categories)
-    if groups and (r.search(r"\b(?:each|per|by|in every|every)\b") or ranked or top):
+    groups = list(dict.fromkeys(split + _groups(r, where, schema.categories))) if split else _groups(r, where, schema.categories)
+    if groups and (split or r.search(r"\b(?:each|per|by|in every|every)\b") or ranked or top):
         order = {"order": "asc"} if (ranked and ranked[1] != "most") or (top and top[0] == "bottom") else {}
         limit = {"top_n": top[1]} if top else {}
-        return plan(step("group_aggregate", group_by=groups[0], agg="count_rows", **order, **limit, **rows))
+        keys = groups[:3] if split and len(groups) > 1 else groups[0]
+        if not (ranked or top):
+            if wide := _too_many_groups(r, groups[:3] if split else groups[:1], {"agg": "count_rows"}, rows):
+                return wide
+            order = _listed(r, groups[0], False)
+        return plan(step("group_aggregate", group_by=keys, agg="count_rows", **order, **limit, **rows))
     if ranked or top:
         return None
     # "how many customers" asks for different customers, never for the number of rows.
@@ -495,10 +546,12 @@ def _group(r: Reading, memory: Memory) -> dict | None:
     where = restrict(r)
     if where.problem:
         return None
-    numeric = _measures(r, where)
     paired = _paired(r)
-    groups = _groups(r, where, _labels(schema)) or paired[:1]
-    cue = r.search(r"\b(?:by|per|each|across|between|which|rank|compare|top|bottom|for every)\b")
+    split = split_columns(r, where)
+    # An explicit "by X" says what to group by; another label mentioned elsewhere is then not a grouping.
+    groups = split or _groups(r, where, _labels(schema)) or paired[:1]
+    numeric = [c for c in _measures(r, where) if c not in groups]
+    cue = split or r.search(r"\b(?:by|per|each|across|between|which|rank|compare|top|bottom|for every)\b")
     if not (groups and numeric and (cue or top)):
         return None
     # "How does East compare by section?" shows every section; "by section for East" shows East.
@@ -506,6 +559,7 @@ def _group(r: Reading, memory: Memory) -> dict | None:
     extra: dict = where.params(skip=set(groups) - set(paired) if reference else set())
     if top:
         extra.update(top_n=top[1], order="asc" if top[0] == "bottom" else "desc")
+    ranked = bool(top or r.search(_RANKING))
     agg, order = _ranked_groups(r, numeric[0], groups[0])
     if order:
         extra.setdefault("order", order)
@@ -513,10 +567,18 @@ def _group(r: Reading, memory: Memory) -> dict | None:
     asked = _aggregates(r)
     counted = r.search(r"\b(?:count|number) of (\w+)")
     counted = bool(counted and asked and counted[1] in _row_words(schema))  # "the number of tickets and average hours"
+    counted = counted or bool(split and asked and r.search(_COUNTING))
     if len(numeric) > 1 or counted:  # every measure named, never just the first
         metrics = [{"agg": a, "target": c} for c in numeric[:4] for a in (asked or [_default_agg(r, c)])[:3]]
-        return plan(step("group_aggregate", group_by=keys, metrics=[{"agg": "count_rows"}] * counted + metrics, **extra))
-    return plan(step("group_aggregate", group_by=keys, target=numeric[0], agg=agg, **extra))
+        metric = {"metrics": [{"agg": "count_rows"}] * counted + metrics}
+    else:
+        metric = {"target": numeric[0], "agg": agg}
+    if not ranked:
+        rows = {k: extra[k] for k in ("filters", "filter_mode") if k in extra}
+        if wide := _too_many_groups(r, groups[:3], metric, rows):
+            return wide
+        extra.update(_listed(r, groups[0], False))
+    return plan(step("group_aggregate", group_by=keys, **metric, **extra))
 
 
 def _aggregate(r: Reading, memory: Memory) -> dict | None:
@@ -654,6 +716,9 @@ def _recalculate(r: Reading, operation: str, params: dict, numeric: list[str], g
     if groups and (operation == "group_aggregate" or r.search(r"\b(?:by|per|each)\b")):
         operation, params["group_by"], changed = "group_aggregate", groups[0], True
         params.pop("interval", None)
+        if params.get("order") == "group":  # the order of the previous grouping column's own values
+            del params["order"]
+            params.pop("top_n", None)
         kept = [f for f in params.get("filters", []) if not (f["column"] == groups[0] and f["op"] in ("eq", "in"))]
         if len(kept) < len(params.get("filters", [])):
             r.notes.append(f"Removed the earlier {groups[0]} condition to show every group.")
@@ -734,6 +799,7 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     operation = memory.query["operation"]
     if operation not in ("aggregate", "group_aggregate", "associations", "bin_counts", "rank", "share"):
         return None
+    regrouped = False
     sorting = "asc" if r.search(_ASCENDING) else "desc" if r.search(_DESCENDING) else None
     short = len(r.words) <= 7 and (sorting or r.has("instead", "only", "ones"))
     if not (FOLLOW_UP_OPENING.match(r.low) or short):
@@ -759,7 +825,13 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     where = restrict(r, previous=params.get("filters"))
     if where.problem or where.having:
         return None
-    numeric, groups = _groups(r, where, r.schema.numeric), _groups(r, where, r.schema.categories)
+    # "And by quality?" regroups. After a ranking, or when the number is a wide measurement beside a table
+    # that is already grouped, "by units instead" swaps the measurement.
+    ranked = "top_n" in params and params.get("order") != "group"
+    split = [c for c in split_columns(r, where, fragment=True)
+             if c not in r.schema.numeric or operation == "aggregate" or (not ranked and r.schema.df[c].nunique() <= 20)]
+    numeric = [c for c in _groups(r, where, r.schema.numeric) if c not in split]
+    groups = list(dict.fromkeys(split + _groups(r, where, r.schema.categories)))
     asked = _aggregates(r)
     if operation == "bin_counts":
         if numeric:
@@ -776,9 +848,16 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
         if edited is None:
             return None
         operation, changed = edited[0], edited[1] or changed
+        regrouped = operation == "group_aggregate" and groups and params.get("group_by") == groups[0]
     filtered = _refilter(r, operation, params, where, dropped)
     if filtered is None or not (filtered or changed):
         return None
+    if operation == "group_aggregate" and regrouped and not (top or sorting):
+        metric = {k: params[k] for k in ("target", "agg", "metrics") if k in params}
+        rows = {k: params[k] for k in ("filters", "filter_mode") if params.get(k)}
+        if wide := _too_many_groups(r, [params["group_by"]], metric, rows):
+            return wide
+        params.update(_listed(r, params["group_by"], False))
     return plan(step(operation, **{k: v for k, v in params.items() if v != []}))
 
 
@@ -866,6 +945,18 @@ def _unresolved_one(r: Reading, steps: list[dict]) -> bool:
                    or any(f.get("column") in r.schema.identifiers for f in s["params"].get("filters", [])) for s in steps)
 
 
+def _ungrouped(r: Reading, steps: list[dict]) -> bool:
+    """"Average X by Y" answered without a row per Y (as two separate averages, say), Y being a number or a date."""
+    wanted = [c for c in split_columns(r.copy(), r.restriction or Restriction()) if numbered(r.schema, c)]
+
+    def splits(item: dict, column: str) -> bool:
+        p = item["params"]
+        shapes = [p.get(k) for k in ("group_by", "x", "color", "row", "col")]
+        return column in strings(shapes + [p.get("column")] * (item["operation"] == "bin_counts"))
+
+    return any(not any(splits(item, column) for item in steps) for column in wanted)
+
+
 def unapplied(r: Reading, result: dict) -> bool:
     """Whether wording that changes the answer is missing from the plan, even though each word is familiar."""
     steps = steps_of(result)
@@ -878,7 +969,7 @@ def unapplied(r: Reading, result: dict) -> bool:
     def says(pattern: str) -> bool:
         return any(i not in inside and re.fullmatch(pattern, key) for i, key in enumerate(keys))
 
-    if _unresolved_one(r, steps) or _wrong_count(r, steps):
+    if _unresolved_one(r, steps) or _wrong_count(r, steps) or _ungrouped(r, steps):
         return True
     if r.search(_TOTAL_THRESHOLD) and not any("having" in p for p in params):
         return True  # a threshold on a total applies to groups, not to single rows
@@ -1082,8 +1173,10 @@ def _compound(clauses: list[str], df, overview: dict, memory: Memory) -> dict | 
 
 
 def _closing_that(r: Reading) -> str | None:
-    """"How many is that?": a closing "that" with nothing in the message to refer to."""
-    return "that" if r.words and r.words[-1].key == "that" and not (r.entity or r.records or r.values) else None
+    """"How many is that?" or "split that one by season": a "that" with nothing in the message to refer to."""
+    keys = [w.key for w in r.words]
+    pointing = keys[-1:] == ["that"] or any(keys[i:i + 2] == ["that", "one"] for i in range(len(keys)))
+    return "that" if pointing and not (r.entity or r.records or r.values) else None
 
 
 def local_plan(question: str, df, overview: dict, memory: Memory, *, offer_values: bool = True) -> dict | None:

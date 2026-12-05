@@ -102,8 +102,9 @@ export function KeepCopy({ s }: { s: SessionPayload }) {
     <section aria-labelledby="keep-copy" className="plate space-y-3 p-5">
       <h3 id="keep-copy" className="font-serif text-xl font-semibold text-ink">Keep a copy on this device</h3>
       <p className="text-sm leading-relaxed text-ink-soft">
-        Optional. Stores {dataset ? 'which public dataset and version you opened' : 'your uploaded file'}, column settings, global filters and the
-        descriptions of up to 30 saved results in this browser, so you can resume after the server session expires; results are computed again then. API keys, AI-written text and
+        Optional. Stores {dataset ? 'which public dataset and version you opened' : 'your uploaded file'}, column settings, cleaning steps,
+        global filters and the descriptions of up to 30 saved results in this browser, so you can resume after the server session expires;
+        cleaning is repeated on the same file and results are computed again then. Cleaned copies of the data, API keys, AI-written text and
         conversation context are not stored. Anyone using this browser profile can open the copy, so avoid this on a shared computer.
       </p>
       {file || dataset ? (

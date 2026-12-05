@@ -259,7 +259,7 @@ def _ranking_problem(clause: str, groups: list[str], evidence: Evidence) -> str 
         mine = [r for r in rows if groups[0] in _row_labels(r)]
         if not mine:
             continue
-        if item.get("partial") and low != (item.get("order") == "ascending"):
+        if item.get("partial") and item.get("order") != ("ascending" if low else "descending"):
             verdicts.append(False)  # the other end of the ranking was not sent
             continue
         values = sorted((_measure(r, counting) for r in rows), reverse=not low)

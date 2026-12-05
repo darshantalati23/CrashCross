@@ -9,7 +9,7 @@ University): **police-reported crashes in Allegheny County, Pennsylvania, 2004�
   `v7-20261130T171533Z` and tables preserve the final report’s display values; nothing re-runs the notebook or the models.
 - **EDAgent** — a separate, general-purpose EDA tool for a user's own CSV/TSV/JSON/JSONL/XLSX file or a small
   public dataset:
-  import audits, automatic analysis, shared filters, charts, local analytical chat with optional AI planning,
+  import audits, reversible data cleaning with previews, automatic analysis, shared filters, charts, local analytical chat with optional AI planning,
   entity comparisons, offline EDA reports and session export.
 
 ## Repository layout

@@ -1,6 +1,18 @@
-# Handoff — EDAgent Phase 3B, 2026-12-05
+# Handoff — EDAgent Phase 4, 2026-12-05
 
 ## Current state
+
+Phases 1 to 3B are in `main` (`4da90c8`). Phase 4 is on `feature/edagent-intelligent-data-cleaning` for project-owner
+review; it is not merged or deployed. It fixes grouping by numbers (“average X by Y”), asks before applying a lone
+spelling correction, keeps the full EDAgent heading with a dataset open, and adds the Quality & Clean workspace:
+previewed, confirmed and reversible cleaning (by hand, from suggestions or from Chat), cleaned CSV and step exports and
+saved copies that repeat the changes. See [EDAgent](EDAGENT.md), [VALIDATION](VALIDATION.md) for results and
+[DEPLOYMENT](DEPLOYMENT.md) for the checks after merging.
+
+Open limits: local chat declines much free phrasing without AI (see the Phase 4 evaluation); nothing from Phase 4 has
+run on Render, Vercel or Linux; Excel and notebook export are not provided.
+
+## Earlier handoff: Phase 3B
 
 Phases 1 to 3 are in `main` (`efd6c3c`). Phase 3B is on `feature/edagent-smart-search-and-dataset-library` for
 project-owner review; it is not merged or deployed. It unifies text matching (Rows offers Matches, Contains and Starts
@@ -12,8 +24,8 @@ After merging: the existing Render and Vercel setup needs no new settings. Check
 fetched public dataset on the deployed site (the API fetches from `archive.ics.uci.edu`), and try Chat on a phone. API
 clients that sent `match: "smart"` keep working; filter requests may now answer `422 needs_choice`.
 
-Open limits: no independent chat accuracy estimate (Phase 2's sealed results still apply), and local chat reads
-“average X by Y” as two averages when Y is a number not set as a category.
+The two limits recorded then (no independent chat estimate; “average X by Y” read as two averages) are addressed in
+Phase 4.
 
 CrashCross uses the final 68-page report for the Overview, six chapters, Appendices A–H, 25 figure
 captions and 46 tables. All 25 analytical figures have interactive Plotly renderings. The fixed-grid

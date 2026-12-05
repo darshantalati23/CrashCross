@@ -80,20 +80,22 @@ def _whole(df: pd.DataFrame, ov: dict, column: str) -> pd.Series:
     return df[column] if table is None else table[column]
 
 
-def search_entity(df: pd.DataFrame, ov: dict, column: str, value: str, mode: str = "smart") -> tuple[pd.DataFrame, dict]:
+def search_entity(df: pd.DataFrame, ov: dict, column: str, value: str, mode: str = "smart",
+                  discovering: bool = False) -> tuple[pd.DataFrame, dict]:
     """Rows for a typed value, and how it was read.
 
     "smart" prefers equality and then resolves the value as an entity. The other modes are literal:
     when one finds nothing, likely labels are offered beside the empty result, never mixed into it.
+    `discovering` is for a search that only lists rows (see entities.match_entity).
     """
     column = _col(df, column)
     if not isinstance(value, str) or not value.strip() or len(value) > 500 or mode not in SEARCH_MODES:
         raise OpError("Search needs a non-empty value and a valid search mode.")
     approximate = _approximate(df, ov, column)
     if mode == "smart" and approximate:
-        hits, found = match_entity(df[column], value, apply_at=_apply_at(ov, column))
+        hits, found = match_entity(df[column], value, apply_at=_apply_at(ov, column), discovering=discovering)
         if found["method"] != "exact" and "whole" in ov:
-            everywhere = match_entity(ov["whole"][column], value, apply_at=_apply_at(ov, column))[1]
+            everywhere = match_entity(ov["whole"][column], value, apply_at=_apply_at(ov, column), discovering=discovering)[1]
             # The typed words name something the global filters leave out: do not answer with another label.
             if everywhere["method"] == "exact" or found["method"] == "fuzzy_corrected" and everywhere.get("value") != found.get("value"):
                 return df.iloc[0:0], resolution(value, "unmatched", "filtered_out", 0, [])
@@ -204,6 +206,8 @@ def _condition(s: pd.Series, column: str, op: Any, value: Any) -> pd.Series:
             target = [pd.Timestamp(v) for v in values if isinstance(v, str)]
             if len(target) != len(values) or any(pd.isna(v) for v in target):
                 raise ValueError
+            if zone := getattr(s.dtype, "tz", None):  # a date without a zone means the column's own
+                target = [v.tz_localize(zone) if v.tzinfo is None else v for v in target]
         except (ValueError, TypeError):
             raise OpError("Date filters need valid date strings.") from None
         source = s

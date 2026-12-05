@@ -80,7 +80,8 @@ class _Chart:
         if not self.color:
             return None
         k = _kind(self.df, self.color)
-        if k not in ("categorical", "boolean"):
+        few = k == "numeric" and self.df[self.color].nunique() <= MAX_COLOR_LEVELS  # ratings and codes
+        if k not in ("categorical", "boolean") and not few:
             raise ChartError(f'Colour grouping needs a categorical column; "{self.color}" is {k}.')
         levels = self.df[self.color].dropna().unique().tolist()
         if len(levels) > MAX_COLOR_LEVELS:
@@ -199,11 +200,15 @@ def _grouped(c: _Chart, sub: pd.DataFrame, xkey: str, levels: list | None, agg: 
 
 def _ordered_categories(c: _Chart, sub: pd.DataFrame, agg: str) -> list:
     """Category values in display order: band order, or ranked by the pooled value of all colours."""
-    sort = c.spec.get("sort") or ("bands" if c.bands else "descending")
+    # Numbers used as categories (ratings, semesters) read in their own order unless a ranking was asked for.
+    numbers = not c.bands and pd.api.types.is_numeric_dtype(sub[c.x]) and c.spec.get("top_n") is None
+    sort = c.spec.get("sort") or ("bands" if c.bands else "number" if numbers else "descending")
     if sort == "bands" and c.bands:
         present = set(sub[c.x].dropna())
         extra = [None] if sub[c.x].isna().any() else []
         return [label for label in c.bands.labels if label in present or agg.startswith("count")] + extra
+    if sort == "number" and numbers:
+        return sorted(sub[c.x].dropna().unique()) + ([None] if sub[c.x].isna().any() else [])
     if sort not in ("descending", "ascending", "label"):
         raise ChartError("Sort is descending, ascending or label.")
     target = sub[c.y] if c.y else sub[c.x]

@@ -17,6 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 import pandas as pd
 
@@ -46,9 +47,15 @@ class Session:
     source: dict | None = None                      # provenance of a catalogue dataset; see library.provenance
     report: tuple[tuple, str] | None = None         # the last EDA report and what it was computed from
     last_search: tuple | None = None                # positions found by the last row search; see main.search_rows
-    chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # held by everything that changes the session
     result_sizes: list[int] = field(default_factory=list)
-    frame_bytes: int = 0
+    frame_bytes: int = 0            # the import, plus the working data once cleaning has changed it
+    source_bytes: int = 0
+    checksum: str = ""              # SHA-256 of the imported file; a saved copy's changes replay only on that file
+    data_version: int = 1           # raised by every change to the working data
+    cleaning: Any = None            # cleaning.Cleaning once a change has been applied
+    previews: dict = field(default_factory=dict)  # changes shown to the user and waiting; see cleaning.py
+    suggested: tuple | None = None  # the last suggested fixes and the versions they were found for
 
     def touch(self) -> None:
         self.last_access = time.time()
@@ -59,7 +66,7 @@ class Session:
 
     def add_result(self, result: dict) -> dict:
         result = clean({"id": uuid.uuid4().hex[:12], "created": datetime.now(timezone.utc).isoformat(),
-                        "schema_version": self.schema_version, **result})
+                        "schema_version": self.schema_version, "data_version": self.data_version, **result})
         size = len(json.dumps(result, ensure_ascii=False).encode())
         if size > MAX_SAVED_RESULT_BYTES:
             raise MemoryError("The result is too large to save. Use fewer columns, records or categories.")
@@ -73,7 +80,8 @@ class Session:
     def replace_result(self, rid: str, changes: dict) -> dict:
         """Store a recomputed version of a saved result under the same id."""
         i = next(i for i, result in enumerate(self.results) if result["id"] == rid)
-        updated = clean({**self.results[i], **changes, "id": rid, "schema_version": self.schema_version})
+        updated = clean({**self.results[i], **changes, "id": rid, "schema_version": self.schema_version,
+                         "data_version": self.data_version})
         size = len(json.dumps(updated, ensure_ascii=False).encode())
         if size > MAX_SAVED_RESULT_BYTES or sum(self.result_sizes) - self.result_sizes[i] + size > SESSION_RESULT_BYTES:
             raise MemoryError("The recomputed result is too large to keep.")
@@ -112,11 +120,26 @@ class SessionStore:
             return sum(s.frame_bytes + sum(s.result_sizes) + (len(s.report[1]) if s.report else 0)
                        + (s.last_search[2].nbytes if s.last_search else 0) for s in self._s.values()) / 1e6
 
-    def trim(self, limit_mb: float, max_sessions: int | None = None) -> None:
-        """Drop the sessions idle longest until what is held fits the limits."""
+    def trim(self, limit_mb: float, max_sessions: int | None = None, keep: Session | None = None) -> None:
+        """Drop the sessions idle longest until what is held fits the limits. `keep` is never dropped."""
         with self._lock:
-            while self._s and (self.memory_mb() > limit_mb or max_sessions is not None and len(self._s) > max_sessions):
-                del self._s[min(self._s.values(), key=lambda s: s.last_access).id]
+            while others := [s for s in self._s.values() if s is not keep]:
+                if not (self.memory_mb() > limit_mb or max_sessions is not None and len(self._s) > max_sessions):
+                    break
+                del self._s[min(others, key=lambda s: s.last_access).id]
+
+    def headroom(self, s: Session, working: pd.DataFrame) -> None:
+        """Make room to build a changed copy of the working data beside what the session already holds."""
+        size = self._mb(working)
+        need = s.source_bytes / 1e6 + 2 * size  # the import, the working data and the new table
+        if need > settings.session_memory_budget_mb:
+            raise MemoryError(f"Changing this dataset needs about {need:.0f} MB, more than the "
+                              f"{settings.session_memory_budget_mb} MB this server allows. Upload fewer rows or columns to clean it.")
+        self.trim(settings.session_memory_budget_mb - 2 * size, keep=s)
+
+    def measure(self, s: Session, source: pd.DataFrame) -> None:
+        """Account for the working data after a change. Shared columns are counted twice, to be safe."""
+        s.frame_bytes = s.source_bytes + (0 if s.df is source else round(self._mb(s.df) * 1e6))
 
     def create(self, **kw) -> Session:
         self.cleanup()
@@ -126,7 +149,7 @@ class SessionStore:
         with self._lock:
             self.trim(settings.session_memory_budget_mb - need, settings.max_sessions - 1)
             sid = secrets.token_urlsafe(24)
-            s = Session(id=sid, frame_bytes=round(need * 1e6), **kw)
+            s = Session(id=sid, frame_bytes=round(need * 1e6), source_bytes=round(need * 1e6), **kw)
             self._s[sid] = s
             return s
 

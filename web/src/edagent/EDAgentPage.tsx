@@ -1,12 +1,13 @@
 import { DragEvent, KeyboardEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Upload, FileWarning, Trash2, AlertTriangle, Info, Clock,
+  Upload, FileWarning, Trash2, Clock,
   Database, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
 } from 'lucide-react';
 import { api, ApiError, Health, ResultsChange, SessionPayload } from './api';
 import { ChartBuilder } from './ChartBuilder';
 import { Chat } from './Chat';
 import { FilterBar } from './Filters';
+import { QualityCleanTab } from './QualityClean';
 import { ReportsTab } from './Reports';
 import { forgetSessionState, remember, useSessionState, useStillWanted } from './sessionState';
 import { SavedWorkspaces } from './Workspaces';
@@ -18,7 +19,7 @@ import {
   ensureEDAgentWarmup, getCachedSession, getCachedSessionAgeMs,
   getWarmupSnapshot, retryEDAgentWarmup, setCachedSession, subscribeWarmup,
 } from './warmup';
-import { Badge, Callout, DataTable, Disclosure, ErrorNote, Segmented, Spinner } from '../components/ui';
+import { Callout, DataTable, Disclosure, ErrorNote, Segmented, Spinner } from '../components/ui';
 import type { Cell, Row } from '../lib/data';
 
 const SESSION_KEY = 'edagent.session';
@@ -286,11 +287,12 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
       {dateColumns.length > 0 && (
         <div className="card space-y-2.5 p-4 text-sm">
           <p className="font-semibold text-ink">Dates that could be read two ways</p>
-          <p className="text-ink-soft">These were kept as text. Choose the order to analyse them as dates; the uploaded values are not changed.</p>
+          <p className="text-ink-soft">These were kept as text. Choose the order to analyse them as dates; the uploaded values are not changed.
+            {!!s.cleaning?.history.length && ' While the data is cleaned, convert them under Quality & Clean instead.'}</p>
           <div className="flex flex-wrap gap-3">
             {dateColumns.map((column) => (
               <label key={column}>{column}
-                <select className="input mt-1 block" value={s.date_formats?.[column] ?? ''} disabled={savingRole}
+                <select className="input mt-1 block" value={s.date_formats?.[column] ?? ''} disabled={savingRole || !!s.cleaning?.history.length}
                   onChange={(e) => setDateFormat(column, e.target.value)}>
                   <option value="">Keep as text</option>
                   <option value="dmy">Day-Month-Year</option>
@@ -330,80 +332,6 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
         </p>}
         {roleError && <ErrorNote>{roleError}</ErrorNote>}
       </Disclosure>
-    </div>
-  );
-}
-
-function QualityTab({ s }: { s: SessionPayload }) {
-  const w = s.overview.warnings;
-  const warnCount = w.filter((x) => x.severity === 'warning').length;
-  const infoCount = w.length - warnCount;
-  const missing = [...s.overview.column_info].filter((c) => c.missing > 0).sort((a, b) => b.missing - a.missing);
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge tone={warnCount > 0 ? 'warn' : 'ok'}>{warnCount} warning{warnCount === 1 ? '' : 's'}</Badge>
-        <Badge tone="neutral">{infoCount} informational note{infoCount === 1 ? '' : 's'}</Badge>
-        <Badge tone="neutral">{missing.length} column{missing.length === 1 ? '' : 's'} with missing values</Badge>
-      </div>
-
-      {w.length === 0 ? (
-        <div className="card p-5 text-sm text-ink-soft">No issues were flagged by the automatic checks.</div>
-      ) : (
-        <ul className="space-y-2.5">
-          {w.map((x, i) => (
-            <li
-              key={i}
-              className={`flex items-start gap-3 rounded-xl border border-l-4 px-4 py-3.5 text-sm shadow-sm ${
-                x.severity === 'warning'
-                  ? 'border-signal/35 border-l-signal bg-signal-soft/75 text-ink'
-                  : 'border-paper-line border-l-accent bg-white text-ink-soft'
-              }`}
-            >
-              {x.severity === 'warning'
-                ? <AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-signal" />
-                : <Info aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-accent" />}
-              <span><strong className="text-ink">{x.column ?? 'Dataset'}</strong> — {x.message}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <div className="plate p-5 sm:p-6">
-        <h3 className="mb-3 font-serif text-xl font-semibold text-ink">Missing values by column</h3>
-        {missing.length === 0 ? (
-          <p className="text-sm text-ink-soft">No missing values.</p>
-        ) : (
-          <DataTable
-            rows={missing as unknown as Row[]}
-            maxHeight={360}
-            columns={[
-              { key: 'name', label: 'Column', format: (v) => <span className="font-semibold text-ink">{String(v)}</span> },
-              { key: 'missing', label: 'Missing', align: 'right', format: (v) => fmt(v) },
-              {
-                key: 'missing_percent',
-                label: 'Missing %',
-                align: 'right',
-                format: (v) => {
-                  const pct = Number(v);
-                  return (
-                    <span className="inline-flex items-center justify-end gap-2.5">
-                      <span className="hidden h-2 w-24 overflow-hidden rounded-full bg-paper-well sm:inline-block" aria-hidden>
-                        <span className="block h-full rounded-full bg-signal" style={{ width: `${Math.min(100, Math.max(3, pct))}%` }} />
-                      </span>
-                      <span className="font-mono text-xs tabular-nums">{pct.toFixed(2)}%</span>
-                    </span>
-                  );
-                },
-              },
-            ]}
-          />
-        )}
-      </div>
-
-      <p className="text-xs text-ink-faint">
-        Checks: duplicates, missingness (&gt; 20% / &gt; 50%), constant columns, likely identifiers, mixed numeric/text values, high cardinality and IQR outliers. Flags are prompts for review, not automatic corrections — nothing is changed in your data.
-      </p>
     </div>
   );
 }
@@ -544,7 +472,7 @@ export function EDAgentPage() {
 
   return (
     <div>
-      <EDAgentHeader health={health} compact={!!session} />
+      <EDAgentHeader health={health} />
 
       <div className={`mx-auto max-w-7xl px-4 lg:px-8 ${session ? 'py-4' : 'py-8'}`}>
         {healthErr ? (
@@ -588,6 +516,10 @@ export function EDAgentPage() {
                   <p className="flex flex-wrap items-center gap-2">
                     <span className="break-all font-serif text-base font-semibold text-white">{session.filename}</span>
                     <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[0.68rem] text-teal-200">{session.format}</span>
+                    {!!session.cleaning?.history.length && <button type="button" onClick={() => setTab('quality')}
+                      className="rounded-full bg-teal-400/20 px-2 py-0.5 text-[0.68rem] font-semibold text-teal-100 underline-offset-2 hover:underline">
+                      Cleaned · {session.cleaning.history.length} change{session.cleaning.history.length === 1 ? '' : 's'}
+                    </button>}
                   </p>
                   <p className="flex flex-wrap items-center gap-x-1 text-xs text-white/70">
                     {session.overview.rows.toLocaleString()} rows × {session.overview.columns} columns
@@ -615,7 +547,7 @@ export function EDAgentPage() {
                 onChange={setTab}
                 options={[
                   { value: 'overview', label: 'Overview' },
-                  { value: 'quality', label: `Quality (${session.overview.warnings.length})` },
+                  { value: 'quality', label: `Quality & Clean (${session.overview.warnings.length})` },
                   { value: 'rows', label: 'Rows' },
                   { value: 'charts', label: 'Visualise' },
                   { value: 'chat', label: 'Chat' },
@@ -633,10 +565,10 @@ export function EDAgentPage() {
             <div id="edagent-panel" role="tabpanel" aria-labelledby={`edagent-tab-${tab}`} className={tab === 'chat' ? 'space-y-3' : 'space-y-5'}>
               {tab !== 'overview' && tab !== 'quality' && <FilterBar session={session} onUpdate={update} />}
               {tab === 'overview' && <OverviewTab s={session} onUpdate={update} />}
-              {tab === 'quality' && <QualityTab s={session} />}
+              {tab === 'quality' && <QualityCleanTab s={session} onUpdate={update} />}
               {tab === 'rows' && <RowsTab s={session} />}
               {tab === 'charts' && <ChartBuilder session={session} onResultsChange={onResults} />}
-              {tab === 'chat' && <Chat key={session.session_id} session={session} health={health} onResultsChange={onResults} />}
+              {tab === 'chat' && <Chat key={session.session_id} session={session} health={health} onResultsChange={onResults} onUpdate={update} />}
               {tab === 'reports' && <ReportsTab s={session} onDelete={() => close(true)} />}
             </div>
           </div>

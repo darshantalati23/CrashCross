@@ -26,7 +26,8 @@ STUDENTS, SALES = students(), sales()
     ("Priya Nair", "Priya Nair", "exact"),                          # not confused with Priyanka Nair
 ])
 def test_a_clearly_intended_name_resolves(typed, expected, method):
-    hits, found = match_entity(STUDENTS["Student Name"], typed)
+    # A lone corrected word ("Velra") may be shown by a row search but is confirmed before it filters analyses.
+    hits, found = match_entity(STUDENTS["Student Name"], typed, discovering=typed == "Velra")
     assert STUDENTS.loc[hits, "Student Name"].tolist() == [expected]
     assert found["status"] == "matched" and found["method"] == method
 
@@ -92,8 +93,7 @@ def test_typing_slips(a, b, expected):
 
 
 @pytest.mark.parametrize("column,typed,expected", [
-    ("Region", "Nroth", "North"), ("Customer", "Globx", "Globex"), ("Customer", "Acme Crop", "Acme Corp"),
-    ("Customer", "Stark", "Stark Industries"),
+    ("Customer", "Acme Crop", "Acme Corp"), ("Customer", "Stark", "Stark Industries"),
 ])
 def test_filter_values_resolve_and_disclose_the_substitution(column, typed, expected):
     ov = build_overview(SALES)
@@ -101,6 +101,13 @@ def test_filter_values_resolve_and_disclose_the_substitution(column, typed, expe
                                                     "filters": [{"column": column, "op": "eq", "value": typed}]})
     assert result["table"]["rows"][0]["value"] == pytest.approx(SALES.loc[SALES[column] == expected, "Revenue"].sum())
     assert expected in result["notes"][0] and result["params"]["filters"][0]["value"] == expected
+
+
+@pytest.mark.parametrize("column,typed,expected", [("Region", "Nroth", "North"), ("Customer", "Globx", "Globex")])
+def test_a_lone_misspelt_filter_value_is_confirmed_not_applied(column, typed, expected):
+    with pytest.raises(NeedsChoice) as raised:
+        resolve_filters(SALES, build_overview(SALES), [{"column": column, "op": "eq", "value": typed}])
+    assert raised.value.candidates == [expected]
 
 
 def test_exact_filters_and_ambiguous_values():

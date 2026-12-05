@@ -2,8 +2,8 @@
 
 export const API_BASE = (import.meta.env.VITE_EDAGENT_API_URL ?? '').replace(/\/$/, '');
 
-/** A value the server will not guess at: each choice carries the filters that would then apply. */
-export interface FilterChoice { label: string; filters: Filter[] }
+/** A value the server will not guess at: each choice carries the filters, or cleaning steps, that would then apply. */
+export interface FilterChoice { label: string; filters: Filter[]; steps?: Step[] }
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public choices: FilterChoice[] = []) {
@@ -104,6 +104,46 @@ export interface Filter { column: string; op: string; value?: unknown; exact?: b
 export interface Scope { description: string; rows: number; total_rows: number }
 export interface ActiveScope extends Scope { filters: Filter[]; mode: 'all' | 'any'; notes: string[] }
 
+/** One approved cleaning operation with its parameters. */
+export interface Step { operation: string; params: Record<string, unknown> }
+
+export interface RowSample { columns: string[]; rows: Record<string, unknown>[] }
+
+export interface DataSummary { rows: number; columns: number; missing_cells: number; duplicate_rows: number }
+
+export interface PreviewStep extends Step {
+  title: string; columns: string[]; rows_removed: number; values_changed: number;
+  columns_added: string[]; columns_removed: string[]; renamed: Record<string, string>; notes: string[];
+  removed?: RowSample & { total: number };
+  changed?: { total: number; before: RowSample; after: RowSample };
+  labels?: { column: string; counts: { label: string; before: number; after: number }[] };
+}
+
+/** What a change would do. Nothing is changed until it is applied under its preview_id. */
+export interface Preview {
+  preview_id: string; data_version: number; steps: PreviewStep[]; before: DataSummary; after: DataSummary; risks: string[];
+}
+
+export interface CleaningState {
+  history: { id: string; at: string; titles: string[]; rows_removed: number; values_changed: number }[];
+  redo: string[];
+  limit: number;
+  batches: Step[][];
+  original: DataSummary;
+  current: DataSummary;
+  columns_added: string[];
+  columns_removed: string[];
+  columns_renamed: Record<string, string>;
+  columns_changed: string[];
+}
+
+export interface Recommendation {
+  id: string; title: string; issue: string; affected: number; treatment: string; consequence: string;
+  steps: Step[]; needs_decision: boolean;
+}
+
+export type HistoryAction = 'undo' | 'redo' | 'reset';
+
 export interface ResultBody {
   table_role?: 'plotted' | 'summary';
   scope?: Scope; // global filters it was computed under
@@ -138,6 +178,7 @@ export interface ChartResult extends ResultBody {
   id: string;
   created: string;
   schema_version?: number; // column roles it was computed under
+  data_version?: number;   // cleaned data it was computed from
   global_filters?: boolean;
   retained_result_ids?: string[];
 }
@@ -145,7 +186,15 @@ export interface ChartResult extends ResultBody {
 export interface ChatRecord {
   id?: string;
   kind: 'chat';
-  type: 'answer' | 'clarify' | 'decline' | 'error' | 'note';
+  type: 'answer' | 'clarify' | 'decline' | 'error' | 'note' | 'proposal';
+  // A proposal to change the data: steps with their preview or a choice to make, or an undo, redo or reset.
+  steps?: Step[];
+  preview?: Preview;
+  choices?: FilterChoice[];
+  notes?: string[];
+  action?: HistoryAction;
+  titles?: string[];
+  data_version?: number;
   question: string;
   message?: string;
   options?: string[];
@@ -204,6 +253,9 @@ export interface SessionPayload {
   ttl_minutes: number;
   schema_version?: number;
   date_formats?: Record<string, string>;
+  data_version?: number;
+  source_sha256?: string;
+  cleaning?: CleaningState | null;
   suggestions?: string[];
   highlights?: string[];
   scope?: ActiveScope | null;
@@ -213,7 +265,12 @@ export interface SessionPayload {
 }
 
 export type ReportDepth = 'quick' | 'detailed';
-export type ExportKind = 'report.html' | 'results.json' | 'bundle.zip';
+export type ExportKind = 'report.html' | 'results.json' | 'bundle.zip' | 'cleaned.csv' | 'history.json';
+
+/** A JSON request to one session. Cleaning rebuilds tables, which is slow on the free server for large files. */
+const post = <T,>(sid: string, path: string, body: object) => request<T>(`/api/sessions/${encodeURIComponent(sid)}/${path}`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), timeoutMs: 180_000,
+});
 
 export const api = {
   health: (options?: { timeoutMs?: number; signal?: AbortSignal }) =>
@@ -270,6 +327,13 @@ export const api = {
       }),
       timeoutMs: 120_000,
     }),
+  recommendations: (sid: string) =>
+    request<{ data_version: number; recommendations: Recommendation[] }>(`/api/sessions/${encodeURIComponent(sid)}/cleaning`),
+  previewSteps: (sid: string, steps: Step[]) => post<Preview>(sid, 'transforms/preview', { steps }),
+  applyPreview: (sid: string, previewId: string, acknowledge: boolean) =>
+    post<SessionPayload>(sid, 'transforms/apply', { preview_id: previewId, acknowledge }),
+  history: (sid: string, action: HistoryAction, dataVersion: number) =>
+    post<SessionPayload>(sid, `transforms/${action}`, { data_version: dataVersion, confirm: action === 'reset' }),
   exportFile: (sid: string, kind: ExportKind) =>
     request<Blob>(`/api/sessions/${encodeURIComponent(sid)}/export/${kind}`, { as: 'blob', timeoutMs: 120_000 }),
   report: (sid: string, depth: ReportDepth, objective?: string) => request<Blob>(`/api/sessions/${encodeURIComponent(sid)}/report`, {

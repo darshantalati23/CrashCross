@@ -145,7 +145,9 @@ def _negation(r: Reading, at: int) -> int | None:
     """Where the words that leave out the phrase starting at `at` begin, if there are any."""
     keys = [w.key for w in r.words]
     k = at - 1
-    while k >= 0 and keys[k] in _SKIPPED:
+    # "is not = Active" and "not equal to Active" negate across the words that state the comparison.
+    while k >= 0 and (keys[k] in _SKIPPED or keys[k] in ("=", "equal", "equals")
+                      or keys[k] == "to" and k and keys[k - 1] == "equal"):
         k -= 1
     if k < 0:
         return None
@@ -321,6 +323,32 @@ def _bounds(r: Reading, found: Restriction, previous: list[dict]) -> None:
         r.consume(start, end)
 
 
+def _numbered_values(r: Reading, found: Restriction) -> None:
+    """"For quality 5", "semester is 3": a whole-number code named with its value restricts the rows to it."""
+    keys = [w.key for w in r.words]
+    for at, column in list(r.columns):
+        if column not in r.schema.numeric or at in found.subjects:
+            continue
+        end = _mention_end(r, at)
+        linked = keys[end:end + 1] in (["is"], ["of"], ["="])
+        number = end + linked
+        if number >= len(keys) or r.used[number] or not re.fullmatch(r"-?\d+", keys[number]):
+            continue
+        if not linked and not (at and keys[at - 1] in ("for", "in", "of", "with", "where", "at", "is")):
+            continue
+        values = r.schema.df[column].dropna()
+        # Only a column of few whole numbers is a code; "revenue of 500" in a wide measure stays unread.
+        if not pd.api.types.is_integer_dtype(values) or not 0 < values.nunique() <= 100:
+            continue
+        negated = _negation(r, at)
+        if negated is not None:
+            r.consume(negated, at)
+        found.conditions.append(Condition(column, "ne" if negated is not None else "eq", int(keys[number]),
+                                          negated if negated is not None else at, number + 1, negated is not None))
+        found.subjects.add(at)
+        r.consume(end, number + 1)
+
+
 # ---- date periods --------------------------------------------------------------------------------
 def _period(keys: list[str], j: int) -> tuple[dict, int] | None:
     """A date, month, quarter or year written at word `j`: ({year, month, day, quarter}, next word)."""
@@ -383,7 +411,9 @@ def _periods(r: Reading, found: Restriction, previous: list[dict]) -> None:
             found.problem = f"Which date column do you mean: {', '.join(r.schema.dates[:4])}?"
             return
         dates = r.schema.df[column].dropna()
-        bounds = [(op, bound) for op, bound in (("gte", low), ("lt", high)) if bound is not None]
+        zone = getattr(dates.dtype, "tz", None)  # a period is read in the column's own time zone
+        bounds = [(op, bound.tz_localize(zone) if zone and bound.tzinfo is None else bound)
+                  for op, bound in (("gte", low), ("lt", high)) if bound is not None]
         inside = pd.Series(True, index=dates.index)
         for op, bound in bounds:
             inside &= dates >= bound if op == "gte" else dates < bound
@@ -608,6 +638,7 @@ def restrict(r: Reading, *, previous: list[dict] | None = None, thresholds: bool
     _missingness(r, found)
     _periods(r, found, previous)
     _bounds(r, found, previous)
+    _numbered_values(r, found)
     r.late_names()
     _attributes(r, found)
     _values(r, found)

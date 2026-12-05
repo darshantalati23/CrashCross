@@ -2,6 +2,17 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-05 — EDAgent Phase 4: grouping, matching and reversible cleaning
+
+- Branch `feature/edagent-intelligent-data-cleaning`; not merged or deployed.
+- “Average X by Y” groups by numbers and dates; a lone misspelt value is asked about; the full heading stays with a
+  dataset open.
+- Quality & Clean: eleven previewed operations, suggested fixes, cleaning from Chat, undo/redo/reset by replay, cleaned CSV
+  and step exports, reports that disclose cleaning, saved copies that repeat it.
+- Independent evaluation: accuracy targets not met (Groq basic 74%, follow-ups 47%, complex 42%); see VALIDATION.
+- Fixed ten findings of an independent code review.
+- Next worth doing: loosen `verify.py` where it rejects correct plans, then measure on a new unseen question set.
+
 ## 2026-12-05 — EDAgent Phase 3B: matching, compact chat and public datasets
 
 - Branch `feature/edagent-smart-search-and-dataset-library`; not merged or deployed.

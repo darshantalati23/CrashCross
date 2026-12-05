@@ -82,13 +82,21 @@ def _groups(result: dict) -> str | None:
                 f"{describe([{'column': metric, **rule}])}.")
         listed = "; ".join(f"{label(row)} ({_fmt(row[field])})" for row in rows[:8])
         return text + (f" {'Highest first' if result['params'].get('order') != 'asc' else 'Lowest first'}: {listed}." if rows else "")
+    order = result.get("params", {}).get("order")
+    if order == "group":  # listed by label, so the extremes are found among the rows rather than at their ends
+        ranked = sorted((row for row in rows if row.get(field) is not None), key=lambda row: -row[field])
+        if not ranked:
+            return None
+        rows = ranked
     if rows[0].get(field) is None:
         return None
-    ascending = result.get("params", {}).get("order") == "asc"
+    ascending = order == "asc"
     metric = facts["metrics"].split(", ")[0]
     share = f" ({_fmt(rows[0]['percent_of_total'])}% of the total)" if rows[0].get("percent_of_total") is not None else ""
     text = f"{'Lowest' if ascending else 'Highest'} group value for {metric}: {label(rows[0])}, {_fmt(rows[0][field])}{share}."
     if evidence["output_truncated"]:
+        if order == "group":  # only the groups listed were compared
+            text = f"Highest among the groups listed for {metric}: {label(rows[0])}, {_fmt(rows[0][field])}."
         return text + f" The partial table shows {evidence['results_returned']} of {evidence['results_total']} groups."
     known = [row for row in rows if row.get(field) is not None]
     if len(known) > 1:
@@ -185,7 +193,8 @@ def grounded(result: dict) -> str:
         return _share(result)
     if op == "lookup_rows":
         count = evidence["rows_matched"]
-        searched = "rows left by the global filters" if evidence.get("global_filters") else "uploaded rows"
+        searched = ("rows left by the global filters" if evidence.get("global_filters")
+                    else "rows of the cleaned data" if evidence.get("cleaned") else "uploaded rows")
         if not count:
             return f"No records match after searching all {evidence['rows_searched']:,} {searched}."
         noun = "record" if count == 1 else "records"
@@ -288,9 +297,10 @@ def evidence_for_ai(results: list[dict], private_columns: set[str]) -> tuple[str
 
 
 def _mark_partial(item: dict, params: dict) -> None:
-    """Say that only one end of a ranking was sent, so nothing may be claimed about the other."""
-    ascending = params.get("order") in ("asc", "bottom") or item.get("order") == "ascending"
-    item.update(partial=True, order="ascending" if ascending else "descending")
+    """Say that only one end of a ranking was sent, so nothing may be claimed about the other. Groups listed by
+    label have no ranked end at all."""
+    order = item.get("order") or {"asc": "ascending", "bottom": "ascending", "group": "label"}.get(params.get("order"), "descending")
+    item.update(partial=True, order=order)
 
 
 def checked_interpretation(text: str, evidence: str, labels: dict[str, str]) -> tuple[str | None, str | None]:

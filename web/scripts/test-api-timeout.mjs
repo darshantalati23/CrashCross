@@ -89,7 +89,7 @@ function renderChat(health, session = { results: [], overview: { kinds: {}, colu
   const state = loadModule('sessionState.ts', { './api': {} });
   for (const [name, value] of Object.entries(remembered)) state.remember(session.session_id, name, value);
   const shared = { './api': {}, './sessionState': state, '../components/ui': ui };
-  const { Chat } = loadModule('Chat.tsx', { ...shared, './Assistance': loadModule('Assistance.tsx', shared), './ResultView': {} });
+  const { Chat } = loadModule('Chat.tsx', { ...shared, './Assistance': loadModule('Assistance.tsx', shared), './ResultView': {}, './ChatProposal': {} });
   return renderToStaticMarkup(React.createElement(Chat, { session, health, onResultsChange() {} }));
 }
 
@@ -290,3 +290,46 @@ test('warmup rejects malformed health payloads instead of marking ready', async 
   assert.equal(res.status, 'error');
   assert.equal(res.errorCode, 'invalid_health');
 });
+
+test('the EDAgent heading is the same before and after a dataset is opened', () => {
+  const { EDAgentHeader } = loadModule('EDAgentStatus.tsx', { './api': {} });
+  const health = { ai: { providers: [], server_configured: false, byok_allowed: false } };
+  const html = renderToStaticMarkup(React.createElement(EDAgentHeader, { health }));
+  assert.match(html, /<h1[^>]*sm:text-5xl[^>]*>EDAgent<\/h1>/);
+  assert.match(html, /general-purpose exploratory-analysis assistant/);
+  assert.match(html, /API connected/);
+  assert.equal(EDAgentHeader.length, 1); // one shared form, with no compact variant
+  const page = readFileSync(new URL('../src/edagent/EDAgentPage.tsx', import.meta.url), 'utf8');
+  assert.equal([...page.matchAll(/<EDAgentHeader[^>]*>/g)].map((m) => m[0]).join(), '<EDAgentHeader health={health} />');
+});
+
+test('cleaning is previewed, applied by preview id and reset only with confirmation', async () => {
+  const calls = [];
+  const { api } = client(async (url, init) => {
+    calls.push([new URL(url).pathname, JSON.parse(init.body)]);
+    return { ok: true, json: async () => ({}) };
+  });
+  const steps = [{ operation: 'drop_duplicates', params: { keep: 'first' } }];
+  await api.previewSteps('s', steps);
+  await api.applyPreview('s', 'p1', false);
+  await api.history('s', 'undo', 3);
+  await api.history('s', 'reset', 4);
+  assert.deepEqual(calls, [
+    ['/api/sessions/s/transforms/preview', { steps }],
+    ['/api/sessions/s/transforms/apply', { preview_id: 'p1', acknowledge: false }],
+    ['/api/sessions/s/transforms/undo', { data_version: 3, confirm: false }],
+    ['/api/sessions/s/transforms/reset', { data_version: 4, confirm: true }],
+  ]);
+});
+
+test('a saved copy keeps the cleaning steps and the file they belong to, never cleaned rows', () => {
+  const { recipeOf } = loadModule('workspace.ts', { './api': {} });
+  const session = { overview: { column_info: [] }, results: [], source_sha256: 'abc',
+    cleaning: { batches: [[{ operation: 'drop_duplicates', params: {} }]] } };
+  const recipe = JSON.parse(JSON.stringify(recipeOf(session)));
+  assert.deepEqual(recipe.cleaning, session.cleaning.batches);
+  assert.equal(recipe.source_sha256, 'abc');
+  assert.equal('rows' in recipe, false);
+  assert.equal(recipeOf({ ...session, cleaning: null }).cleaning, undefined);
+});
+

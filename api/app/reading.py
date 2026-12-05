@@ -31,12 +31,13 @@ well good bad strong weak improve improvement where area areas rank ranks ranked
 find search display print view present detail details information info summary
 transaction transactions sale sales response responses sample samples case cases ones everything take takes taken took spent
 across among amongst ever recorded reading readings measurement measurements observed take taking consider keep
-bring brings brought altogether
+bring brings brought
 actually anybody anyone somebody someone else came come comes whats hows whos showing shows strongly closely
 """.split())
 
 AGGREGATES = {
     "average": "mean", "avg": "mean", "mean": "mean", "median": "median", "sum": "sum", "total": "sum", "combined": "sum",
+    "altogether": "sum",  # "how much did each section bring in altogether" is a total, never an average
     "minimum": "min", "min": "min", "smallest": "min", "lowest": "min", "maximum": "max", "max": "max", "largest": "max",
     "highest": "max", "greatest": "max", "std": "std", "stdev": "std", "deviation": "std",
 }
@@ -70,6 +71,7 @@ PERSON = re.compile(r"(?<![a-z])(name|student|employee|patient|person|member|aut
 _LOGIC = {"no", "not", "yes"}
 _COMPARISON_SYMBOLS = {"=", "<", ">", "<=", ">="}
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+_UNEQUAL = re.compile(r"\s*(?:!=|<>|≠)\s*")
 
 
 @dataclass
@@ -136,7 +138,8 @@ class Reading:
     """The slots found in a question. Each word is consumed at most once."""
 
     def __init__(self, text: str, schema: Schema):
-        self.text, self.schema = _THOUSANDS.sub("", text.strip()), schema
+        # "!=" and "<>" are negations; split into words they would otherwise read as "=" or "above".
+        self.text, self.schema = _UNEQUAL.sub(" not = ", _THOUSANDS.sub("", text.strip())), schema
         self.words = split(self.text)
         self.used = [False] * len(self.words)
         self.columns: list[tuple[int, str]] = []
@@ -148,6 +151,7 @@ class Reading:
         self.restriction = None             # set by conditions.restrict
         self.notes: list[str] = []
         self.guessed: dict[int, tuple[str, list[str]]] = {}  # value read approximately: typed text and its notes
+        self.uncertain: list[tuple[str, str, str]] = []  # (column, typed text, likely label) awaiting confirmation
         self.low = " ".join(w.key for w in self.words)
         self._row_nouns()
         self._columns(multiword=True)
@@ -238,6 +242,11 @@ class Reading:
                                       or (n == 1 and keys[0] in (fold(column) + "d", fold(column) + "ed"))):
                         continue
                     if n == 1 and keys[0] in FILLER | KEYWORDS | _LOGIC and keys[0] not in ("marks", "mark", "student"):
+                        continue
+                    # "Wines with alcohol above 13" names rows, not the "diluted wines" column that holds the word.
+                    follows = self.words[i + 1].key if n == 1 and i + 1 < len(self.words) else ""
+                    if follows in ("with", "that", "who", "whose", "having") and len(named) > 1 and keys[0].endswith("s"):
+                        self.consume(i, i + 1)
                         continue
                     if n > 1 and all(k in FILLER | KEYWORDS for k in keys):
                         continue
@@ -362,8 +371,8 @@ class Reading:
                 guessed = None
                 if not hit and n <= 2 and len(key) >= 4 and not any(w in FILLER | KEYWORDS for w in key.split()):
                     said = len(self.notes)
-                    hit = self._misspelled_value(key)
-                    guessed = hit and (self.span(i, i + n), self.notes[said:])
+                    hit, confident = self._misspelled_value(key, self.span(i, i + n))
+                    guessed = hit and confident and (self.span(i, i + n), self.notes[said:])
                 if not hit:
                     continue
                 column, value = next((h for h in hit if h[0] in near), hit[0])
@@ -385,8 +394,10 @@ class Reading:
                 return column, self.words[k]
         return None
 
-    def _misspelled_value(self, key: str) -> list | None:
-        found = []
+    def _misspelled_value(self, key: str, typed: str) -> tuple[list | None, bool]:
+        """Category values a misspelt word could mean, and whether the correction is certain enough to
+        apply. An uncertain one keeps the typed text, so that running the plan asks which label was meant."""
+        found, doubtful = [], []
         for column in self.schema.categories:
             if column not in self.schema.df or (column in self.schema.names and PERSON.search(column)):
                 continue
@@ -398,7 +409,10 @@ class Reading:
                 value = result["candidates"][0]
                 found.append((column, value))
                 self.notes.append(f'Matched “{key}” to the {column} value “{value}”.')
-        return found or None
+            elif result["status"] == "suggestions" and len(result["candidates"]) == 1:
+                doubtful.append((column, typed))
+                self.uncertain.append((column, typed, str(result["candidates"][0])))
+        return (found, True) if found else (doubtful or None, False)
 
     def fix_keywords(self) -> None:
         """Read misspelt summary words ("mena", "avrage") as the statistic they intend."""

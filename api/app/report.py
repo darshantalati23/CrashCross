@@ -10,10 +10,15 @@ import html
 import io
 import json
 import zipfile
+from collections.abc import Iterator
 from datetime import datetime, timezone
 
+import pandas as pd
+
+from .cleaning import preparation, public as public_cleaning
 from .scope import public as public_scope
 from .sessions import Session
+from .transforms import date_text
 from .svg import render
 from .util import clean
 
@@ -87,6 +92,18 @@ def _body_html(res: dict, figure_id: str, ov: dict, schema_version) -> str:
     return "".join(parts)
 
 
+def preparation_html(s: Session) -> str:
+    """What was changed before the analysis, so that cleaned data is never mistaken for the file as imported."""
+    steps = preparation(s)
+    if not steps:
+        return ""
+    before = s.cleaning.original
+    return (f"<p><b>These figures describe cleaned data, not the file as imported</b> ({before['rows']:,} rows × "
+            f"{before['columns']} columns then, {s.overview['rows']:,} × {s.overview['columns']} now). Changes applied, in order:</p>"
+            "<ol>" + "".join(f"<li>{_esc(title)}</li>" for title in steps) + "</ol>"
+            "<p class='muted'>Results saved before a change keep the figures of the earlier data until recomputed.</p>")
+
+
 def html_report(s: Session) -> str:
     ov = s.overview
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -98,6 +115,7 @@ def html_report(s: Session) -> str:
     if s.scope:
         parts.append(f"<p><b>Global filters at export:</b> {_esc(s.scope['description'])} ({s.scope['rows']:,} of "
                      f"{s.scope['total_rows']:,} rows). Each result notes the filters it was computed under.</p>")
+    parts.append(preparation_html(s))
     parts.append("<h2>1. Dataset overview</h2>")
     parts.append(_table(["measure", "value"], [
         {"measure": "Rows", "value": ov["rows"]}, {"measure": "Columns", "value": ov["columns"]},
@@ -153,6 +171,7 @@ def results_json(s: Session) -> str:
     overview = {**s.overview, "column_info": columns}
     return json.dumps(clean({"filename": s.filename, "format": s.file_format, "source": s.source, "overview": overview, "notes": s.notes,
                              "import_audit": s.details, "schema_version": s.schema_version, "global_filters": public_scope(s.scope),
+                             "data_version": s.data_version, "data_preparation": preparation(s),
                              "results": s.results, "exported": datetime.now(timezone.utc).isoformat()}), indent=2, default=str)
 
 
@@ -175,6 +194,39 @@ def _spreadsheet_cell(value) -> str:
     if (text.startswith(("\t", "\r", "\n")) or candidate.startswith(("=", "+", "-", "@"))) and not _is_number(candidate):
         return "'" + text
     return text
+
+
+CSV_CHUNK = 5000
+
+
+def cleaned_csv(df: pd.DataFrame) -> Iterator[bytes]:
+    """The working data as CSV, written a few thousand rows at a time. Text that a spreadsheet would
+    read as a formula is prefixed with an apostrophe; numbers are written in full."""
+    # Dates are written once for the whole column, so that every chunk uses the same form.
+    dated = {c: date_text(df[c]) for c in df.columns if pd.api.types.is_datetime64_any_dtype(df[c])}
+    text = [c for c in df.columns if df[c].dtype == object or isinstance(df[c].dtype, (pd.StringDtype, pd.CategoricalDtype))]
+    header = [_spreadsheet_cell(c) for c in df.columns]
+    for start in range(0, len(df) or 1, CSV_CHUNK):
+        part = df.iloc[start:start + CSV_CHUNK].copy()
+        for column, written in dated.items():
+            part[column] = written.iloc[start:start + CSV_CHUNK]
+        for column in text:
+            part[column] = part[column].astype("object").map(_spreadsheet_cell, na_action="ignore")
+        yield part.to_csv(index=False, header=header if start == 0 else False, lineterminator="\n").encode("utf-8")
+
+
+def history_json(s: Session) -> str:
+    """The confirmed changes with every parameter needed to repeat them on the same file."""
+    c = s.cleaning
+    source = {k: s.source[k] for k in ("id", "version", "sha256", "title", "licence")} if s.source else None
+    return json.dumps(clean({
+        "format": "edagent.cleaning-history", "version": 1, "exported": datetime.now(timezone.utc).isoformat(),
+        "dataset": {"filename": s.filename, "format": s.file_format, "sha256": s.checksum, "library": source,
+                    "date_formats": (c.source if c else s.df).attrs.get("date_formats", {})},
+        "original": c.original if c else None,
+        "current": {"rows": s.overview["rows"], "columns": s.overview["columns"]},
+        "batches": [{"applied": item["at"], "titles": item["titles"], "steps": item["steps"]} for item in (c.history if c else [])],
+    }), indent=2, ensure_ascii=False)
 
 
 def _is_number(v: str) -> bool:

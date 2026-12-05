@@ -12,6 +12,7 @@ import json
 from contextlib import asynccontextmanager
 from time import monotonic
 
+from . import cleaning_intent
 from .config import settings
 from .entities import MARGIN, fold, ratio
 from .filters import NeedsChoice
@@ -169,6 +170,10 @@ is_null, not_null. All filters are applied together by default, or use filter_mo
 For a follow-up, use the prior operation metadata when relevant. Use only literal values from the question.
 Words such as ENTITY_1 stand for names the user typed; pass them through unchanged.
 Never decide that an entity is absent. The server scans the rows.
+"Average X by (per, for each) Y" is group_aggregate with group_by Y and target X, even when Y is a number
+such as a rating or year; use order "group" there unless a ranking is asked for. "X and Y" is two separate figures.
+A request to change, clean or edit the data itself (not just to analyse it) is prepared elsewhere: reply
+{"type":"clean"} and nothing more.
 Prefer one step. When the question truly needs several, return up to %d steps in order; a later step may
 use "$step1.top" (the leading group of step 1) or "$step1.entity" as a filter value.
 The formats are:
@@ -196,7 +201,7 @@ def _parse_plan(text: str) -> dict:
     shorthand = data.get("type", data.get("operation"))
     if isinstance(shorthand, str) and shorthand in OPERATIONS and data.get("operation", shorthand) == shorthand:
         data = {**data, "type": "plan", "operation": shorthand}
-    allowed = {"plan": {"operation", "params", "steps"}, "clarify": {"message", "options"}, "decline": {"message"}}
+    allowed = {"plan": {"operation", "params", "steps"}, "clarify": {"message", "options"}, "decline": {"message"}, "clean": set()}
     kind = data.get("type")
     if not isinstance(kind, str) or kind not in allowed or data.keys() - allowed[kind] - {"type"}:
         raise ValueError("The planner returned unsupported fields.")
@@ -206,7 +211,7 @@ def _parse_plan(text: str) -> dict:
         check_steps(data["steps"])
     elif kind == "plan" and (not isinstance(data.get("operation"), str) or not isinstance(data.get("params"), dict)):
         raise ValueError("A plan requires an operation and parameters.")
-    if kind != "plan" and not isinstance(data.get("message"), str):
+    if kind not in ("plan", "clean") and not isinstance(data.get("message"), str):
         raise ValueError("A clarification or decline requires a message.")
     options = data.get("options", [])
     if not isinstance(options, list) or len(options) > 4 or any(not isinstance(option, str) for option in options):
@@ -313,6 +318,15 @@ async def _ai_plan(question: str, df, overview: dict, memory: Memory, byok_key: 
             faults = "; it ".join(found.problems)
             reply = decline(f"The AI's plan was not run because it {faults}. Try naming the columns and conditions directly.")
             retry = f"\nYour previous plan was rejected: it {faults}. Return a corrected JSON object."
+    return reply, {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
+
+
+async def plan_cleaning(question: str, df, overview: dict, byok_key: str | None, provider: str | None,
+                        model: str | None) -> tuple[dict, dict]:
+    """Ask the chosen provider for cleaning steps. They are checked here and only ever previewed."""
+    async with provider_slot():
+        llm = await _llm(provider, byok_key, model)
+        reply = await cleaning_intent.plan_with_ai(question, df, overview, llm, calculate)
     return reply, {"provider": llm.provider.name, "model": llm.model, "provider_notes": llm.notes}
 
 
@@ -467,6 +481,8 @@ async def _answer(question: str, df, overview: dict, memory: Memory, byok_key: s
             return {"question": question, "type": "decline",
                     "message": "Local chat couldn't turn this question into an analysis. Try naming the columns and conditions, or allow AI assistance."}
         plan, provider_used = await _ai_plan(question, view, overview, memory, byok_key, provider, model)
+        if plan["type"] == "clean":  # the provider read it as a change to the data: the caller prepares a proposal
+            return {"question": question, "type": "clean"}
         if plan["type"] == "error":
             return {"question": question, **plan}
         if plan["type"] == "clarify":
