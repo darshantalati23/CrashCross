@@ -2,3 +2,5 @@
 web/public/data/** -text
 *.pdf binary
 *.png binary
+# EDAgent's bundled datasets are verified against recorded hashes, so their bytes must not change.
+api/app/public_data/*.csv -text

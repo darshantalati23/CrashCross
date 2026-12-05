@@ -126,6 +126,8 @@ def build_overview(df: pd.DataFrame) -> dict:
         kind = df.attrs.get("roles", {}).get(c) or guess
         if c in df.attrs.get("role_overrides", {}):
             reason = "set by you"
+        elif kind != guess and df.attrs.get("documented_roles", {}).get(c) == kind:
+            reason = "from the dataset's documentation"
         elif kind != guess:
             reason = "detected from the whole file"
         missing = int(s.isna().sum())

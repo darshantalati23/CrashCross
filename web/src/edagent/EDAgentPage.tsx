@@ -1,32 +1,28 @@
 import { DragEvent, KeyboardEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Upload, FileWarning, Trash2, AlertTriangle, Info, Clock,
-  Database, Search, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
+  Database, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
 } from 'lucide-react';
 import { api, ApiError, Health, ResultsChange, SessionPayload } from './api';
 import { ChartBuilder } from './ChartBuilder';
 import { Chat } from './Chat';
 import { FilterBar } from './Filters';
 import { ReportsTab } from './Reports';
-import { forgetSessionState, remember, useSessionState } from './sessionState';
+import { forgetSessionState, remember, useSessionState, useStillWanted } from './sessionState';
 import { SavedWorkspaces } from './Workspaces';
-import { formatBytes, formatResultValue } from './ResultView';
+import { fmt, formatBytes } from './ResultView';
+import { Attribution, ColumnNotes, PublicLibrary } from './Library';
+import { RowsTab } from './Rows';
 import { EDAgentErrorPanel, EDAgentHeader, EDAgentLoadingPanel } from './EDAgentStatus';
 import {
   ensureEDAgentWarmup, getCachedSession, getCachedSessionAgeMs,
   getWarmupSnapshot, retryEDAgentWarmup, setCachedSession, subscribeWarmup,
 } from './warmup';
-import { Badge, Callout, DataTable, Disclosure, ErrorNote, Spinner } from '../components/ui';
+import { Badge, Callout, DataTable, Disclosure, ErrorNote, Segmented, Spinner } from '../components/ui';
 import type { Cell, Row } from '../lib/data';
 
 const SESSION_KEY = 'edagent.session';
-const DEMO_CSV = `Name,Record ID,Quiz,Project,Total,Section,Date
-Maya Avani Rao,0001,8,19,27,North,2026-01-12
-Noah Kai Park,0002,6,17,23,South,2026-01-12
-Julia Rose Lima,0003,8,19,27,North,2026-02-12
-Sam Ellis Chen,0004,9,23,32,South,2026-02-12
-Isaac Elio Cruz,0005,,16,,North,2026-03-12
-`;
+const DATASET_KEY = 'edagent.dataset'; // the catalogue id of the open public dataset, to reopen it after expiry
 type Tab = 'overview' | 'quality' | 'rows' | 'charts' | 'chat' | 'reports';
 
 /** The sections of a session as tabs: Tab reaches the selected one, and the arrow keys, Home and End move between them. */
@@ -53,32 +49,33 @@ function SectionTabs({ options, value, onChange }: { options: { value: Tab; labe
   );
 }
 
-function readSid() {
+function readStored(key: string) {
   try {
-    return sessionStorage.getItem(SESSION_KEY);
+    return sessionStorage.getItem(key);
   } catch {
     return null;
   }
 }
-function writeSid(v: string | null) {
+function store(key: string, value: string | null) {
   try {
-    if (v) sessionStorage.setItem(SESSION_KEY, v);
-    else sessionStorage.removeItem(SESSION_KEY);
+    if (value) sessionStorage.setItem(key, value);
+    else sessionStorage.removeItem(key);
   } catch {
     /* storage unavailable: session lasts for this page view only */
   }
 }
-
-const fmt = (v: unknown) =>
-  v === null || v === undefined
-    ? '–'
-    : typeof v === 'number'
-      ? (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { maximumSignificantDigits: 4 }))
-      : String(v);
+const readSid = () => readStored(SESSION_KEY);
+const writeSid = (v: string | null) => store(SESSION_KEY, v);
 
 const memoryLabel = (o: SessionPayload['overview']) => formatBytes(o.memory_bytes ?? o.memory_mb * 1e6);
 
-function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: SessionPayload, file: File) => void }) {
+type Start = 'upload' | 'library';
+
+/** The two ways to begin: your own file, or a dataset from the library. */
+function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: SessionPayload, file?: File) => void }) {
+  const [start, setStart] = useState<Start>('upload');
+  const [browsed, setBrowsed] = useState(false); // the library stays mounted once opened, so a load survives switching back
+  const wanted = useStillWanted();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
@@ -97,13 +94,16 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
     }
     setBusy(true);
     try {
-      onLoaded(await api.upload(file), file);
+      const opened = await api.upload(file);
+      if (wanted(opened)) onLoaded(opened, file);
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
       setBusy(false);
     }
   };
+
+  const choose = (next: Start) => { setBrowsed(true); setStart(next); };
 
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
@@ -113,7 +113,12 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <Segmented<Start> label="How to start" value={start} onChange={choose}
+        options={[{ value: 'upload', label: 'Upload your dataset' }, { value: 'library', label: 'Explore public datasets' }]} />
+
+      {(browsed || start === 'library') && <div hidden={start !== 'library'}><PublicLibrary onLoaded={onLoaded} /></div>}
+      <div hidden={start !== 'upload'} className="space-y-5">
       <div
         onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
         onDragLeave={() => setDrag(false)}
@@ -154,19 +159,20 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
           <label htmlFor="edagent-file" className="btn-primary cursor-pointer px-6 py-2.5">
             {busy ? 'Uploading and profiling…' : 'Choose file'}
           </label>
-          <button type="button" className="btn-secondary" disabled={busy}
-            onClick={() => send(new File([DEMO_CSV], 'assessment-demo.csv', { type: 'text/csv' }))}>Try sample dataset</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => choose('library')}>No file? Explore public datasets</button>
         </div>
         {busy && <div className="mt-4 flex justify-center"><Spinner label="Reading and checking the file. A large one, especially Excel, can take a few minutes on the free server…" /></div>}
       </div>
 
       {error && <ErrorNote><FileWarning aria-hidden className="mr-1.5 inline h-4 w-4" />{error}</ErrorNote>}
+      </div>
 
       <SavedWorkspaces onResumed={onLoaded} />
 
       <Callout kind="note" title="Privacy and retention">
         Your parsed data is held only in the EDAgent server’s memory for this session — it is not saved to a database or permanent storage
-        (the upload is buffered transiently while it is received), and it is not combined with the crash research data. A session is deleted after {L.session_ttl_minutes} minutes without activity, when you choose “Delete session”, or
+        (the upload is buffered transiently while it is received), and it is not combined with the crash research data. Public datasets are
+        handled the same way. A session is deleted after {L.session_ttl_minutes} minutes without activity, when you choose “Delete session”, or
         on memory-pressure eviction or when the server restarts. Nothing is kept in your browser unless you choose “Save a copy” under Reports. When you enable AI planning, questions that need AI and the dataset’s
         column names and roles are shared with the selected provider.
       </Callout>
@@ -213,6 +219,7 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
     return apply(roles, formats);
   };
   const o = s.overview;
+  const source = s.source;
   const selectedColumn = o.column_info.find((c) => c.name === roleColumn);
   const tiles: [string, string][] = [
     ['Rows', o.rows.toLocaleString()],
@@ -241,6 +248,13 @@ function OverviewTab({ s, onUpdate }: { s: SessionPayload; onUpdate: (next: Sess
         <h3 id="dataset-highlights" className="mb-2 font-semibold text-ink">What stands out</h3>
         <ul className="list-disc space-y-1 pl-5 text-ink-soft">{s.highlights.map((note) => <li key={note}>{note}</li>)}</ul>
       </section>}
+      {source && <Disclosure summary={`About this dataset: ${source.title}`}>
+        <div className="space-y-3">
+          <p className="text-ink-soft">{source.description} {source.variant}.</p>
+          <ColumnNotes notes={source.column_notes} />
+          <Attribution source={source} />
+        </div>
+      </Disclosure>}
       <DataTable
         rows={o.column_info as unknown as Row[]}
         maxHeight={520}
@@ -394,102 +408,6 @@ function QualityTab({ s }: { s: SessionPayload }) {
   );
 }
 
-function RowsTab({ s }: { s: SessionPayload }) {
-  const [offset, setOffset] = useState(0);
-  const [data, setData] = useState<Awaited<ReturnType<typeof api.rows>> | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [column, setColumn] = useState(s.overview.column_info[0]?.name ?? '');
-  const [value, setValue] = useState('');
-  const [match, setMatch] = useState('smart');
-  const [search, setSearch] = useState<{ column: string; value: string; match: string } | undefined>();
-  const identifiers = new Set(s.overview.kinds.identifier);
-  const limit = 50;
-
-  const filtered = s.scope?.description ?? '';
-  useEffect(() => setOffset(0), [filtered]);
-  useEffect(() => {
-    let active = true;
-    setErr(null);
-    setData(null);
-    api.rows(s.session_id, offset, limit, search)
-      .then((d) => { if (active) setData(d); })
-      .catch((e: ApiError) => { if (active) setErr(e.message); });
-    return () => { active = false; };
-  }, [s.session_id, offset, search, filtered]);
-
-  return (
-    <div className="space-y-4">
-      <div className="plate p-5">
-        <p className="mb-3 flex items-center gap-2 text-sm text-ink-soft">
-          <Search aria-hidden className="h-4 w-4 text-signal" />
-          Search {s.scope ? 'the rows left by the global filters' : 'every uploaded row'}. Smart matching handles abbreviated names and suggests possible spelling corrections.
-        </p>
-        <form
-          className="flex flex-wrap items-end gap-2.5"
-          onSubmit={(e) => { e.preventDefault(); setOffset(0); setSearch({ column, value, match }); }}
-        >
-          <label className="text-sm font-semibold text-ink">
-            Column
-            <select aria-label="Search column" className="input mt-1 block min-w-[10rem]" value={column} onChange={(e) => setColumn(e.target.value)}>
-              {s.overview.column_info.map((c) => <option key={c.name}>{c.name}</option>)}
-            </select>
-          </label>
-          <label className="text-sm font-semibold text-ink">
-            Match
-            <select aria-label="Search matching" className="input mt-1 block" value={match} onChange={(e) => setMatch(e.target.value)}>
-              <option value="smart">Smart match</option>
-              <option value="eq">Equals</option>
-              <option value="contains">Contains</option>
-              <option value="starts_with">Starts with</option>
-            </select>
-          </label>
-          <label className="min-w-[12rem] flex-1 text-sm font-semibold text-ink">
-            Value
-            <input aria-label="Search value" className="input mt-1 block w-full" maxLength={500} value={value} onChange={(e) => setValue(e.target.value)} placeholder="Type value to match…" />
-          </label>
-          <button className="btn-primary" type="submit" disabled={!value.trim()}>Search all rows</button>
-          <button className="btn-secondary" type="button" onClick={() => { setOffset(0); setSearch(undefined); setValue(''); }}>Clear search</button>
-        </form>
-      </div>
-
-      {err && <ErrorNote>{err}</ErrorNote>}
-      {!err && !data && <Spinner />}
-      {data && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-obsidian px-4 py-2.5 text-sm text-white/85">
-            <p role="status">
-              Searched all <strong className="font-mono text-white">{data.rows_searched.toLocaleString()}</strong> rows;{' '}
-              <strong className="font-mono text-teal-300">{data.total.toLocaleString()}</strong> matching records.
-            </p>
-            <div className="flex items-center gap-2">
-              <button className="btn-dark py-1 text-xs" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
-              <span className="font-mono text-xs text-white/75">
-                Rows {data.total ? offset + 1 : 0}–{Math.min(offset + limit, data.total)} of {data.total.toLocaleString()}
-              </span>
-              <button className="btn-dark py-1 text-xs" disabled={offset + limit >= data.total} onClick={() => setOffset(offset + limit)}>Next</button>
-            </div>
-          </div>
-          {data.resolution?.status === 'ambiguous' && <ErrorNote>Several labels match. Choose an exact label to narrow the search.</ErrorNote>}
-          {data.resolution?.method === 'fuzzy_corrected' && <p role="status" className="text-sm text-ink-soft">
-            Used the dataset label “{data.resolution.candidates[0]}” for “{search?.value}”.
-          </p>}
-          {data.resolution?.status === 'suggestions' && <div className="flex flex-wrap gap-2">
-            {data.resolution.candidates.map((candidate) => <button key={candidate} type="button" className="btn-secondary"
-              onClick={() => { setValue(candidate); setMatch('eq'); setOffset(0); setSearch({ column, value: candidate, match: 'eq' }); }}>{candidate}</button>)}
-          </div>}
-          <DataTable
-            rows={data.rows as Row[]}
-            maxHeight={560}
-            columns={data.columns.map((c) => ({
-              key: c, label: c, format: (v: Cell) => identifiers.has(c) ? formatResultValue(v, true) : fmt(v),
-            }))}
-          />
-        </>
-      )}
-    </div>
-  );
-}
-
 export function EDAgentPage() {
   const warmup = useSyncExternalStore(subscribeWarmup, getWarmupSnapshot, getWarmupSnapshot);
   const health = warmup.health;
@@ -499,6 +417,7 @@ export function EDAgentPage() {
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [sessionError, setSessionError] = useState('');
   const [expired, setExpired] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const [tab, setTab] = useSessionState<Tab>(session?.session_id ?? '', 'tab', 'overview');
 
   useEffect(() => {
@@ -551,8 +470,9 @@ export function EDAgentPage() {
     return () => { active = false; };
   }, [health, session]);
 
-  const loaded = (s: SessionPayload, file: File) => {
-    remember(s.session_id, 'upload', file); // kept in memory in case the user asks to save a copy
+  const loaded = (s: SessionPayload, file?: File) => {
+    if (file) remember(s.session_id, 'upload', file); // kept in memory in case the user asks to save a copy
+    store(DATASET_KEY, s.source?.id ?? null);
     writeSid(s.session_id);
     setCachedSession(s);
     setExpired(false);
@@ -579,10 +499,27 @@ export function EDAgentPage() {
     }
     setSessionError('');
     if (session) forgetSessionState(session.session_id);
+    store(DATASET_KEY, null);
     writeSid(null);
     setCachedSession(null);
     setSession(null);
   };
+
+  // A public dataset can be loaded again with one click, without any file.
+  const reopen = async (id: string) => {
+    setReopening(true);
+    setSessionError('');
+    try {
+      const opened = await api.openDataset(id);
+      if (readSid()) void api.remove(opened.session_id).catch(() => { /* it expires on its own */ }); // something else was opened meanwhile
+      else loaded(opened);
+    } catch (err) {
+      setSessionError((err as ApiError).message);
+    } finally {
+      setReopening(false);
+    }
+  };
+  const lastDataset = expired ? readStored(DATASET_KEY) : null;
 
   // Passive polling reconciles retained results without extending inactivity.
   useEffect(() => {
@@ -607,9 +544,9 @@ export function EDAgentPage() {
 
   return (
     <div>
-      <EDAgentHeader health={health} />
+      <EDAgentHeader health={health} compact={!!session} />
 
-      <div className="mx-auto max-w-7xl px-4 py-8 lg:px-8">
+      <div className={`mx-auto max-w-7xl px-4 lg:px-8 ${session ? 'py-4' : 'py-8'}`}>
         {healthErr ? (
           <EDAgentErrorPanel
             message={healthErr}
@@ -628,40 +565,46 @@ export function EDAgentPage() {
             </div>}
             {expired && (
               <Callout kind="caution" title="Your previous session has expired">
-                Sessions are kept for {health.limits.session_ttl_minutes} minutes without activity and are cleared when the server restarts. Upload the
-                file again to continue, or resume a copy you saved on this device. Other charts and answers are no longer available unless you exported them.
+                Sessions are kept for {health.limits.session_ttl_minutes} minutes without activity and are cleared when the server restarts.
+                {lastDataset ? ' Open the public dataset again to continue,' : ' Upload the file again to continue,'} or resume a copy you
+                saved on this device. Other charts and answers are no longer available unless you exported them.
+                {lastDataset && <span className="mt-2 block"><button type="button" className="btn-primary py-1.5" disabled={reopening}
+                  onClick={() => reopen(lastDataset)}>{reopening ? 'Loading…' : 'Open the same public dataset again'}</button></span>}
               </Callout>
             )}
             <UploadPanel health={health} onLoaded={loaded} />
           </div>
         ) : (
-          <div className="space-y-6">
+          <div className="space-y-3">
             {sessionError && <ErrorNote>{sessionError}</ErrorNote>}
             {session.warning && <Callout kind="caution" title="Please check">{session.warning}</Callout>}
-            {/* Active session telemetry bar */}
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-obsidian-border bg-obsidian p-5 text-white shadow-elevated">
-              <div className="flex items-start gap-3.5">
-                <span className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-white">
-                  <FileSpreadsheet aria-hidden className="h-5 w-5" />
+            {/* Active session bar */}
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-obsidian-border bg-obsidian px-3.5 py-2.5 text-white shadow-elevated">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-white">
+                  <FileSpreadsheet aria-hidden className="h-4 w-4" />
                 </span>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <p className="font-serif text-lg font-semibold text-white">{session.filename}</p>
-                    <span className="rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-[0.7rem] text-teal-200">{session.format}</span>
-                  </div>
-                  <p className="mt-0.5 text-sm text-white/80">
+                <div className="min-w-0">
+                  <p className="flex flex-wrap items-center gap-2">
+                    <span className="break-all font-serif text-base font-semibold text-white">{session.filename}</span>
+                    <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[0.68rem] text-teal-200">{session.format}</span>
+                  </p>
+                  <p className="flex flex-wrap items-center gap-x-1 text-xs text-white/70">
                     {session.overview.rows.toLocaleString()} rows × {session.overview.columns} columns
                     {session.details?.sheet ? ` · sheet “${String(session.details.sheet)}”` : ''}
+                    <Clock aria-hidden className="ml-1 h-3 w-3" /> expires after {session.ttl_minutes} idle minutes
                   </p>
-                  <p className="mt-0.5 flex items-center gap-1 text-xs text-white/55">
-                    <Clock aria-hidden className="h-3 w-3" /> Expires after {session.ttl_minutes} minutes of inactivity.
-                  </p>
+                  {session.source && <p className="break-words text-xs text-white/70">
+                    Public dataset: {session.source.page
+                      ? <a className="underline underline-offset-2 hover:text-white" href={session.source.page} target="_blank" rel="noopener noreferrer">{session.source.title}</a>
+                      : session.source.title} · {session.source.licence}
+                  </p>}
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2.5">
-                <button type="button" className="btn-dark" onClick={() => close(false)}>Upload another file</button>
-                <button type="button" className="btn-primary" onClick={() => close(true)}>
-                  <Trash2 aria-hidden className="h-4 w-4" /> Delete session
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn-dark px-3 py-1.5 text-xs" onClick={() => close(false)}>Change dataset</button>
+                <button type="button" className="btn-primary px-3 py-1.5 text-xs" onClick={() => close(true)}>
+                  <Trash2 aria-hidden className="h-3.5 w-3.5" /> Delete session
                 </button>
               </div>
             </div>
@@ -687,7 +630,7 @@ export function EDAgentPage() {
               </div>
             </div>
 
-            <div id="edagent-panel" role="tabpanel" aria-labelledby={`edagent-tab-${tab}`} className="space-y-6">
+            <div id="edagent-panel" role="tabpanel" aria-labelledby={`edagent-tab-${tab}`} className={tab === 'chat' ? 'space-y-3' : 'space-y-5'}>
               {tab !== 'overview' && tab !== 'quality' && <FilterBar session={session} onUpdate={update} />}
               {tab === 'overview' && <OverviewTab s={session} onUpdate={update} />}
               {tab === 'quality' && <QualityTab s={session} />}

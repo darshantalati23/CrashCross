@@ -2,7 +2,8 @@
  * Interface state that outlives a tab switch: held in memory per analysis session, never written to
  * browser storage. A request that finishes after its tab was closed still records its outcome here.
  */
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { api, SessionPayload } from './api';
 
 const values = new Map<string, unknown>();
 const listeners = new Set<() => void>();
@@ -36,6 +37,22 @@ export function useSessionState<T>(sid: string, name: string, initial: T) {
     remember(sid, name, typeof next === 'function' ? (next as (p: T) => T)(previous) : next);
   }, [sid, name, key, fallback]);
   return [value, set] as const;
+}
+
+/**
+ * For panels that open a session: a load that finishes after its panel has gone (the user opened
+ * something else meanwhile) must not take the screen over. Its server session is deleted instead.
+ */
+export function useStillWanted() {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return useCallback((opened: SessionPayload) => {
+    if (!mounted.current) void api.remove(opened.session_id).catch(() => { /* it expires on its own */ });
+    return mounted.current;
+  }, []);
 }
 
 /** Forget everything about a session that was closed or replaced. */

@@ -1,5 +1,92 @@
 # Validation record
 
+## EDAgent Phase 3B: matching, compact chat and public datasets (2026-12-05)
+
+Windows 11, Python 3.13.7, Node 22.16.0. Baseline `efd6c3c`: 602 backend tests, 11 frontend tests and the build passed;
+the site verifier reported 749 passes and the known notebook checksum mismatch. Final results are in the table below.
+Nothing was deployed, nothing ran on Linux or Render, and no live AI provider was called; chat language understanding
+was not re-evaluated and no accuracy claim is made.
+
+| Check | Final |
+| --- | --- |
+| API tests | 702 passed |
+| Frontend tests, build | 18 passed; build passed |
+| `verify_site_data.py` | 749 passed, 1 known failure (unchanged) |
+
+### Matching
+
+New tests cover typed variations of one name, accents, shared names, ambiguity, literal Contains/Starts with with
+separate suggestions, strict mode, numbered labels, codes and identifiers, short input, long text, filter substitution
+and choices, recomputation under other filters, chat exclusions, search paging, and students, sales and survey labels.
+Two defects found on the way were fixed: “Section 2” could resolve to “Section 25” through the initials stage, and “average
+Marks for Section 2” recursed until the server answered with an error (both reproduced on the baseline).
+
+On 200,000 rows with 9,000 distinct names, a search took 34 ms exact and about 0.2 s with spelling on this machine
+(0.6 s and 3 s under the CPU cap below); the next page of the same search took under 10 ms from the stored positions.
+
+### Public datasets (live sources)
+
+`live_library_smoke.py` fetched and opened all seven from their real sources: hashes and shapes matched, every example
+question was answered without AI, and Quick and Detailed reports carried provenance (Detailed longer in every case).
+Loader failures (missing file, web page, damaged or wrong archive, changed content, oversize with and without a declared
+length, redirects elsewhere, loops, timeouts, concurrency, rate limit, unknown ids, version mismatch) are tested with
+mocked replies.
+
+| Dataset | Table in memory | First load | From memory | Under 0.1 CPU cap |
+| --- | ---: | ---: | ---: | ---: |
+| Palmer Penguins (bundled) | 0.07 MB | 0.21 s | 0.18 s | 2.3 s |
+| Iris (bundled) | 0.02 MB | 0.13 s | 0.14 s | 1.2 s |
+| Assessment demo (bundled) | < 0.01 MB | 0.12 s | 0.13 s | 1.7 s |
+| Student Performance | 0.40 MB | 1.97 s | 0.35 s | 8.9 s |
+| Bike Sharing | 0.10 MB | 4.70 s | 0.27 s | 8.3 s |
+| Wine Quality (red) | 0.17 MB | 1.84 s | 0.19 s | 6.6 s |
+| Wine Recognition | 0.02 MB | 1.43 s | 0.24 s | 6.6 s |
+
+“First load” includes the download, whose time depends on the network. The capped run used a Windows job object limiting
+the process to about 0.1 CPU and 512 MB: with all seven open and their questions asked, peak memory was 155 MB (213 MB
+after also uploading 200,000 rows), and Detailed reports took 4 to 7 s. This approximates Render's free tier; it is not a
+measurement of it. Starting the application under the cap took about a minute.
+
+Added to Git for the library: 20,126 bytes of data (largest file 15,241 bytes) and a 13 KB manifest.
+
+### Independent review of the branch
+
+A separate reviewing agent probed the branch with synthetic data and a stub in place of any provider. Its eight findings
+were reproduced or confirmed, fixed and covered by tests:
+
+- A global filter applied while a row search ran could cache rows from outside the filter.
+- An AI plan for a misspelt exclusion passed the review and could answer for the excluded rows only.
+- Unit words beside numbers were respelled (“10 mg” to “10 mcg”), and decimals or signs were split from numbers.
+- Under global filters, a real label that was filtered out could be replaced by a similar one.
+- “Starts with” suggestions on long text could occupy a worker for tens of seconds.
+- A library load finishing late could replace a dataset opened in the meantime.
+- Rows said that partial-search rows shared one label.
+- Some malformed filter bodies caused a server error.
+
+It also found one wrong column note (study failures), now corrected.
+
+### Browser
+
+Built-in browser pane against the local API and Vite (an isolated profile, no sign-ins), at 375, 768 and 1440 px. The
+API ran with a made-up Groq key whose requests were answered by a local mock, so consent, an assisted answer and a
+rate-limit failure could be exercised without any external call. Checked: consent notice and its replacement by the
+status line; settings as a side panel and as a bottom sheet, Tab order, Escape and focus return; the composer visible
+on first view and through a long conversation, not covering the latest message or the footer; a wide result table
+scrolling inside its box; draft and conversation kept across tabs; Rows modes and suggestions; library preview, a live
+UCI download, a reference-only saved copy, the expired-session reload and resume. No page scrolled sideways.
+
+### Code size
+
+Lines including comments and blanks: `api/app` Python 10,010 → 10,482; `web/src/edagent` 2,574 → 3,042. The growth is
+the loader (about 170 lines), the matching rules and filter choices, the library interface, and the chat settings
+panel; the Rows tab moved out of the page file, and chat's duplicated consent and entity-pinning paths were merged.
+
+### Not verified
+
+Production (Render, Vercel), Linux, real phones and their keyboards, screen readers, a live Groq call, and the public
+sources at any later date. Local chat still reads “average X by Y” as two averages when Y is a number that is not
+documented or set as a category.
+
 ## EDAgent Phase 3 practical workflows (2026-12-05)
 
 Baseline `330cd7f927fda21d17d95dc1de87a6c863ba49f9` passed 582 backend tests, 10 frontend tests and the build.

@@ -1,15 +1,19 @@
-# Handoff — EDAgent Phase 3, 2026-12-05
+# Handoff — EDAgent Phase 3B, 2026-12-05
 
 ## Current state
 
-Phases 1 and 2 are in `main`. Phase 3 is on `feature/edagent-practical-intelligence-and-reports` and is ready for project-owner
-review. Chat offers Groq planning after session consent. Basic marks filters, filtered-population follow-ups, record previews
-and paging run locally. Overview brings profile observations forward, and Detailed reports run additional investigations
-when supported by the dataset. See [EDAgent](EDAGENT.md) for behaviour and limits and [VALIDATION](VALIDATION.md) for measured results.
+Phases 1 to 3 are in `main` (`efd6c3c`). Phase 3B is on `feature/edagent-smart-search-and-dataset-library` for
+project-owner review; it is not merged or deployed. It unifies text matching (Rows offers Matches, Contains and Starts
+with; filters never change a population without disclosure or a choice), turns Chat into a compact workspace with
+settings behind one button, and adds a library of seven small public datasets. See [EDAgent](EDAGENT.md) for behaviour,
+limits and how to add a dataset, and [VALIDATION](VALIDATION.md) for results.
 
-Use the existing Render and Vercel setup after merge. Confirm `/api/health` reports Groq as configured, then consent using
-a synthetic upload. Chat clients that call the API directly now have to send `allow_ai: true`. The previous independently
-authored Phase 2 sets still show poor accuracy on unfamiliar questions, and Phase 3 has no new independent accuracy estimate.
+After merging: the existing Render and Vercel setup needs no new settings. Check `/api/health`, open one bundled and one
+fetched public dataset on the deployed site (the API fetches from `archive.ics.uci.edu`), and try Chat on a phone. API
+clients that sent `match: "smart"` keep working; filter requests may now answer `422 needs_choice`.
+
+Open limits: no independent chat accuracy estimate (Phase 2's sealed results still apply), and local chat reads
+“average X by Y” as two averages when Y is a number not set as a category.
 
 CrashCross uses the final 68-page report for the Overview, six chapters, Appendices A–H, 25 figure
 captions and 46 tables. All 25 analytical figures have interactive Plotly renderings. The fixed-grid
@@ -27,7 +31,7 @@ The Overview hero includes a desktop-only (`>= 1280px`, fine-pointer, reduced-mo
 cartographic SVG (`HeroArt.tsx`) combining topographic contours, road corridors with moving nodes, and
 intersection ripples in the CrashCross palette.
 
-EDAgent’s benchmark and tests use synthetic datasets. The Windows notebook checksum mismatch predates the upgrade;
+EDAgent’s benchmark and tests use synthetic datasets (the public library's three bundled files aside). The Windows notebook checksum mismatch predates the upgrade;
 the two notebook paths resolve to the same Git blob. No research files were rebuilt.
 
 ## Release status

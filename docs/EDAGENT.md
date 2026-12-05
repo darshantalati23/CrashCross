@@ -1,10 +1,64 @@
 # EDAgent
 
-EDAgent profiles and analyses one uploaded dataset at a time. Every number comes from approved pandas operations on the
-server. The workspace has Overview, Quality, Rows, Visualise, Chat and Reports. **Try sample dataset** loads five
-synthetic assessments; in Chat, try “Compare Maya Rao with her classmates” and then “Show this graphically”.
+EDAgent profiles and analyses one dataset at a time: a file you upload, or one from its small public library. Every number
+comes from approved pandas operations on the server. The workspace has Overview, Quality, Rows, Visualise, Chat and
+Reports. In the library's synthetic **Assessment demo**, try “Compare Maya Rao with her classmates” in Chat and then
+“Show this graphically”.
 
 Everything except AI planning and AI interpretation works without any AI key.
+
+## Public dataset library
+
+The landing page offers **Upload your dataset** and **Explore public datasets**. Each card shows size, delivery, licence
+and source; **Preview** shows three sample rows, column notes, example questions and the citation without loading
+anything. **Analyse** opens an ordinary session: every tab, report, export and limit works as for an upload. The session
+bar names the source, Overview holds the documentation, and reports and exports record variant, licence, citation and the
+file's SHA-256. After a session expires, one click opens the same dataset again; a saved copy keeps only its id and
+version.
+
+| Dataset | Variant | Rows × columns | Data file | Licence | Delivery |
+| --- | --- | ---: | ---: | --- | --- |
+| Palmer Penguins | `penguins.csv`, palmerpenguins commit 156daa4 | 344 × 8 | 15,241 B | CC0 1.0 | bundled |
+| Iris | UCI `data.csv` export | 150 × 5 | 4,615 B | CC BY 4.0 | bundled |
+| Assessment demo | synthetic records written for EDAgent | 5 × 7 | 270 B | CC0 1.0 | bundled |
+| Student Performance | UCI `student-mat.csv` (mathematics course) | 395 × 33 | 56,993 B | CC BY 4.0 | fetched |
+| Bike Sharing | UCI `day.csv` (daily totals) | 731 × 16 | 57,569 B | CC BY 4.0 | fetched |
+| Wine Quality | UCI `winequality-red.csv` | 1,599 × 12 | 84,199 B | CC BY 4.0 | fetched |
+| Wine Recognition | UCI `wine.data`, column names from `wine.names` | 178 × 14 | 10,782 B | CC BY 4.0 | fetched |
+
+No restaurant or retail table is included: no small one was found whose licence for reuse could be verified.
+
+### How loading works
+
+`api/app/public_data/catalogue.json` is the only manifest; `api/app/library.py` is the loader. The browser sends a
+catalogue id, never an address. Listing the library reads the manifest only; data is read or fetched when chosen.
+Downloads use HTTPS to approved hosts (currently `archive.ics.uci.edu`), re-check every redirect, allow 3 redirects, 45
+seconds and 2 MB (counted while streaming), and refuse web pages. A ZIP is opened in memory and only the named member is
+read. The data file must match the manifest's SHA-256 and shape, so a changed source is reported, never analysed.
+Verified downloads are cached in at most 1 MB of memory and shared by people who choose them together; nothing is written
+to disk. Loading counts against the same rate limits, one-file-at-a-time parsing and session memory budget as an upload.
+
+Some files need a little care, all stated in the manifest: penguins marks missing values as `NA`; `wine.data` has no
+header row; some integer codes (bike season and weekday, study-time bands, wine cultivar) are documented as categories,
+which you can still change. The bike archive's readme labels season codes differently from what its dates show; the
+column note follows the dates.
+
+### Adding a dataset
+
+1. Check the licence on the source's own page, not only that the file downloads, and keep the citation. Prefer data
+   without personal details.
+2. Pin a source: a commit or versioned address, or the publisher's archive. A new host must be added to `ALLOWED_HOSTS`.
+3. Keep data files well under 2 MB. Bundle a file in `api/app/public_data/` only if it is tiny and may be redistributed
+   (all bundled data is about 20 KB); `.gitattributes` keeps its bytes exact.
+4. Add one entry: the SHA-256 and size of the data file itself (the ZIP member, if used), rows, columns, filename, three
+   preview rows copied from it, and only where needed `header`, `missing`, `roles` and `column_notes`.
+
+   ```powershell
+   (Get-FileHash -Algorithm SHA256 .\data.csv).Hash.ToLower()
+   ```
+
+5. Write three to five example questions with real column names. The local planner must answer each without AI.
+6. Run `test_library.py` and `live_library_smoke.py` (below) and check the column roles in Overview.
 
 ## Import and analytical roles
 
@@ -28,7 +82,48 @@ those columns, and marks earlier results **outdated**, each with a Recompute but
 One set of filters (up to 10 conditions, all or any) applies to Rows, Visualise, Chat and reports. The active filters and
 the number of rows in view are shown above every tab, and each result records the filters it was computed under. Column
 roles stay as profiled on the whole file, so a filtered subset is never retyped. Filters that match no rows are refused.
-A chart may add its own filters or ignore the global ones.
+A chart may add its own filters or ignore the global ones. How typed values are read is described below; **Exact text
+only** turns close matching off (`"exact": true` in the API).
+
+## Search and matching
+
+Row search, global and chart filters, chat plans and clarification replies use one engine (`entities.py`,
+`filters.py`). Stages run from most to least certain: equality ignoring case and spacing; the same words ignoring accents
+and punctuation; words in order; initials; any order; then spelling. A spelling correction applies on its own only when
+one label is clearly ahead and the difference looks like a typing slip; a changed letter (“Patil” for “Patel”) is only
+suggested.
+
+**Rows** offers three searches. With names `Vishesh Kumar Shah`, `Vishesh Amar Patel` and two records called
+`Maya Avani Rao`:
+
+| Typed | Matches | Contains | Starts with |
+| --- | --- | --- | --- |
+| `Vishesh Shah`, `Shah Vishesh`, `Vishsh Shah` | matched to Vishesh Kumar Shah, and says so | no rows; offers that name | no rows |
+| `Vishesh` | both rows, listed as candidates | both rows | both rows |
+| `Vishsh Kum` | suggests Vishesh Kumar Shah | no rows; offers it | no rows; offers likely beginnings |
+| `Maya Rao` | both Maya records, noting they may be different people | no rows; offers the name | no rows; offers the name |
+
+Literal results are never mixed with suggestions, and a common prefix returns every literal hit. Identifiers, numbers,
+dates, true/false values and text that is really a code (mostly without letters, or e-mail addresses) are matched
+exactly in every mode. Numbers inside labels must be typed exactly: `Sectoin 2` reads as `Section 2`, never as
+`Section 3` or `Section 25`. A sign or decimal point belongs to its number (`-5`, `0.5`), and a short word beside a
+number is never respelled (`mg` is not `mcg`). Fewer than four letters are never corrected. Long free text (typically
+more than eight words) is searched for the phrase or all the words, never respelled; input over 80 characters gets no
+spelling suggestions, and neither do columns with more than 10,000 distinct labels, which the result says.
+
+Typed values are read against the whole upload. A label that the global filters leave out is reported as filtered out
+(or simply matches nothing), never replaced by a similar label that remains.
+
+**Filters** change the analysed rows, so they are stricter. Only “is” and “is one of” are substituted without asking, and
+only for one clear label; the substitution is shown, and the filter is marked exact so that recomputing it never reads
+the typed words again. “Is not”, “contains” and “starts with” are never changed: if the typed text seems to mean another
+label, the interface offers the choices (`422 needs_choice`). Chat does the same, keeps the settled label in its plan, and
+asks before excluding anything it would have had to guess. An AI plan for a misspelt exclusion is refused unless it
+repeats the words as written, so that running it asks which label was meant.
+
+Paging through a row search reuses the positions found (under 1 MB per session, replaced by the next search and ignored
+after a filter or role change). Caching normalised labels instead was measured at about 17 MB for 48,000 labels and was
+not worth that on the free server.
 
 ## Charts
 
@@ -48,6 +143,12 @@ ECDF curves are thinned to 1,000 points; each chart says so, and its statistics 
 in this chart” lists exactly what is drawn, or a summary when the figure draws raw points.
 
 ## Chat
+
+The conversation comes first. The question box stays at the bottom of the screen through a long conversation and stops
+with it above the page footer. Beside it, **Chat settings** holds the provider, model, key, consent and interpretation: a
+side panel on wide screens, a sheet on phones. A line underneath shows the mode: local only, assistance on, or provider
+unavailable. Four starter questions are offered, with more on request; **Start a new analysis** clears what earlier
+questions established without deleting saved results.
 
 ### Local planner and entity resolution
 
@@ -74,11 +175,9 @@ dropped. The planner is `intent.py` (tables), `intent_charts.py` and `intent_com
 `intent_slots.py`. An AI-written plan must also pass `verify.py`: it is checked against the question and the data for the
 rows analysed, invented conditions, and a missing ranking, threshold, summary or grouping.
 
-Column names, category values and names are resolved in one place (`entities.py`, `reading.py`): exact, then same words
-ignoring case and accents, words in order, initials, any order, and finally spelling. A spelling correction is applied
-only when one label is clearly ahead and the difference looks like a typing slip, and the answer says so. **Anything
-containing digits, such as a roll number or order ID, is matched exactly and never corrected.** Ambiguous names offer the
-candidates; records sharing a name are told apart by identifier and by the categories in which they differ.
+Names and values are read by the matching engine above (`reading.py` finds them in the question). Ambiguous names offer
+the candidates; records sharing a name are told apart by identifier and by the categories in which they differ. Column
+names follow similar rules, and a column name containing digits is never corrected.
 
 Wording that can mean two things is handled by stated assumptions. “Top 3 customers by Revenue” totals each customer;
 “which student has the lowest Total” ranks individual rows, because student names are nearly unique.
@@ -109,10 +208,12 @@ use a label found by an earlier one. Steps run in order under a 20-second budget
 
 ## AI providers
 
-Chat offers Groq and the configured Auto model (`GROQ_MODEL=openai/gpt-oss-120b`). Select **Allow Groq assistance** once
-for the analysis session. Questions first use the local planner and use Groq when the local planner needs help.
-**Use local chat only** withdraws that consent. Switching providers requires a new consent. API clients must send
-`allow_ai: true` to permit a planning request. If the configured Groq model is withdrawn or rate limited, one other
+Chat offers Groq and the configured Auto model (`GROQ_MODEL=openai/gpt-oss-120b`). A short notice offers **Allow Groq
+assistance** or **Keep local only**, with what is sent folded underneath; once decided, it gives way to the status line,
+which still offers consent if it was turned down. Questions first use the local planner and use Groq when the local
+planner needs help. **Use local chat only** in Chat settings withdraws consent. Switching providers requires a new
+consent, and public datasets are treated like uploads. API clients must send `allow_ai: true` to permit a planning
+request. If the configured Groq model is withdrawn or rate limited, one other
 supported Groq model is tried and the answer identifies its planner. The selected provider stays the same.
 Other configured providers remain selectable. The interface shows each provider as not configured,
 configured, working, rate limited, invalid model, authentication failed, timed out or unavailable.
@@ -174,10 +275,11 @@ Uploads and results live only in server memory. A session is deleted after 60 mi
 session**, on memory-pressure eviction, or when the server restarts. While a session is open, the chat draft, messages,
 pending question, AI settings and report survive switching tabs.
 
-Nothing is stored in the browser unless the visitor chooses **Save a copy on this device**. That stores the uploaded file,
-column settings, global filters and the descriptions of up to 30 saved results (at most 5 copies) in IndexedDB. API keys,
-AI-written text, results and conversation context are not stored. **Resume** uploads the file again and
-`POST /api/sessions/{sid}/restore` recomputes every result; items that cannot be rebuilt are listed. Copies can be
+Nothing is stored in the browser unless the visitor chooses **Save a copy on this device**. That stores the uploaded file
+(for a public dataset only its catalogue id and version), column settings, global filters and the descriptions of up to
+30 saved results (at most 5 copies) in IndexedDB. API keys,
+AI-written text, results and conversation context are not stored. **Resume** uploads the file again, or opens the same dataset version from the
+library, and `POST /api/sessions/{sid}/restore` recomputes every result; items that cannot be rebuilt are listed. Copies can be
 deleted from the upload page or Reports. Anyone using the same browser profile can open them.
 
 ## Limits on the free tier
@@ -196,12 +298,15 @@ measurements behind these limits and the options considered for larger files.
 
 ## API
 
-All routes are under `/api` and return errors as `{"error": {"code", "message"}}`.
+All routes are under `/api` and return errors as `{"error": {"code", "message"}}`. A filter that needs a choice returns
+`needs_choice` with `choices: [{label, filters}]`. Library errors are `unknown_dataset`, `dataset_version`,
+`dataset_unavailable`, `dataset_changed` and `dataset_too_large`.
 
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | Status, provider readiness and limits |
 | `POST /sessions`, `GET`/`DELETE /sessions/{sid}` | Upload, restore the view (does not extend the idle timer), delete |
+| `GET /library`, `POST /library/{id}/sessions` | List public datasets; open one (optional `{"version"}` for saved copies) |
 | `POST /sessions/{sid}/roles`, `/filters` | Column roles and date formats; global filters |
 | `GET /sessions/{sid}/rows`, `POST /rows/search` | Page through and search rows |
 | `POST /sessions/{sid}/charts`, `/chat`, `/report` | Charts, questions, EDA report |
@@ -222,6 +327,12 @@ api/.venv/Scripts/python api/tests/benchmark.py -v
 
 ```powershell
 node --test web/scripts/test-api-timeout.mjs
+```
+
+Opening every public dataset from its real source (needs a network connection):
+
+```powershell
+api/.venv/Scripts/python api/tests/live_library_smoke.py
 ```
 
 ```powershell

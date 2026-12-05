@@ -4,7 +4,7 @@ import { Filter as FilterIcon, Plus, X } from 'lucide-react';
 import { api, ApiError, ColumnInfo, Filter, SessionPayload } from './api';
 import { ErrorNote } from '../components/ui';
 
-export interface Condition { column: string; op: string; text: string }
+export interface Condition { column: string; op: string; text: string; exact?: boolean }
 
 const TEXT_OPS: [string, string][] = [['eq', 'is'], ['ne', 'is not'], ['contains', 'contains'], ['starts_with', 'starts with'], ['in', 'is one of']];
 const ORDER_OPS: [string, string][] = [['eq', '='], ['ne', '≠'], ['gt', '>'], ['gte', '≥'], ['lt', '<'], ['lte', '≤']];
@@ -16,25 +16,46 @@ const opsFor = (c?: ColumnInfo) => [
 ];
 
 export const fromFilters = (filters: Filter[]): Condition[] => filters.map((f) => ({
-  column: f.column, op: f.op, text: Array.isArray(f.value) ? f.value.join(', ') : f.value === undefined ? '' : String(f.value),
+  column: f.column, op: f.op, exact: f.exact, text: Array.isArray(f.value) ? f.value.join(', ') : f.value === undefined ? '' : String(f.value),
 }));
 
-/** Complete conditions as API filters; unfinished rows are ignored. The server validates every value. */
-export function toFilters(conditions: Condition[], columns: ColumnInfo[]): Filter[] {
+/**
+ * Complete conditions as API filters; unfinished rows are ignored. The server validates every value.
+ * `exact` stops the server reading a close spelling. It is already set on a condition whose label was
+ * settled on earlier, and `strict` sets it on all of them.
+ */
+export function toFilters(conditions: Condition[], columns: ColumnInfo[], strict = false): Filter[] {
   return conditions.flatMap((c) => {
     if (c.op === 'is_null' || c.op === 'not_null') return [{ column: c.column, op: c.op }];
     const text = c.text.trim();
     if (!text) return [];
     const numeric = columns.find((k) => k.name === c.column)?.kind === 'numeric';
     const read = (v: string): string | number => (numeric && v !== '' && Number.isSafeInteger(Number(v)) || numeric && /^-?\d*\.\d+$/.test(v) ? Number(v) : v);
-    return [{ column: c.column, op: c.op, value: c.op === 'in' ? text.split(',').map((v) => read(v.trim())).filter((v) => v !== '') : read(text) }];
+    const value = c.op === 'in' ? text.split(',').map((v) => read(v.trim())).filter((v) => v !== '') : read(text);
+    return [{ column: c.column, op: c.op, value, ...(strict || c.exact ? { exact: true } : {}) }];
   });
 }
 
-export function FilterEditor({ columns, conditions, onChange, idPrefix }: {
-  columns: ColumnInfo[]; conditions: Condition[]; onChange: (next: Condition[]) => void; idPrefix: string;
+/** A refused filter request: either a choice between labels, applied with one click, or a plain error. */
+export function FilterError({ error, disabled, onPick }: { error: ApiError; disabled?: boolean; onPick: (filters: Filter[]) => void }) {
+  if (!error.choices.length) return <ErrorNote>{error.message}</ErrorNote>;
+  return (
+    <div role="alert" className="rounded-xl border border-accent/40 bg-accent-soft/60 px-4 py-3 text-sm">
+      <p className="font-semibold text-ink">{error.message}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {error.choices.map((choice) => <button key={choice.label} type="button" className="btn-secondary py-1 text-xs"
+          disabled={disabled} onClick={() => onPick(choice.filters)}>{choice.label}</button>)}
+      </div>
+    </div>
+  );
+}
+
+export function FilterEditor({ columns, conditions, onChange, strict, onStrict, idPrefix }: {
+  columns: ColumnInfo[]; conditions: Condition[]; onChange: (next: Condition[]) => void;
+  strict: boolean; onStrict: (strict: boolean) => void; idPrefix: string;
 }) {
-  const update = (i: number, change: Partial<Condition>) => onChange(conditions.map((c, j) => (j === i ? { ...c, ...change } : c)));
+  // An edited condition is read afresh, so it drops any exact flag it carried.
+  const update = (i: number, change: Partial<Condition>) => onChange(conditions.map((c, j) => (j === i ? { ...c, exact: false, ...change } : c)));
   return (
     <div className="space-y-2">
       {conditions.map((c, i) => {
@@ -63,11 +84,18 @@ export function FilterEditor({ columns, conditions, onChange, idPrefix }: {
           </div>
         );
       })}
-      {conditions.length < 10 && (
-        <button type="button" className="btn-secondary py-1.5 text-xs" onClick={() => onChange([...conditions, { column: columns[0]?.name ?? '', op: 'eq', text: '' }])}>
-          <Plus aria-hidden className="h-3.5 w-3.5" /> Add condition
-        </button>
-      )}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {conditions.length < 10 && (
+          <button type="button" className="btn-secondary py-1.5 text-xs" onClick={() => onChange([...conditions, { column: columns[0]?.name ?? '', op: 'eq', text: '' }])}>
+            <Plus aria-hidden className="h-3.5 w-3.5" /> Add condition
+          </button>
+        )}
+        {conditions.length > 0 && (
+          <label className="flex items-center gap-1.5 text-xs text-ink-soft">
+            <input type="checkbox" checked={strict} onChange={(e) => onStrict(e.target.checked)} /> Exact text only (never read a close spelling)
+          </label>
+        )}
+      </div>
     </div>
   );
 }
@@ -79,23 +107,24 @@ export function FilterBar({ session, onUpdate }: { session: SessionPayload; onUp
   const [open, setOpen] = useState(false);
   const [conditions, setConditions] = useState<Condition[]>([]);
   const [mode, setMode] = useState<'all' | 'any'>('all');
+  const [strict, setStrict] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ApiError | null>(null);
 
   const edit = () => {
     setConditions(scope ? fromFilters(scope.filters) : [{ column: columns[0]?.name ?? '', op: 'eq', text: '' }]);
     setMode(scope?.mode ?? 'all');
-    setError('');
+    setError(null);
     setOpen(true);
   };
   const apply = async (filters: Filter[]) => {
     setBusy(true);
-    setError('');
+    setError(null);
     try {
       onUpdate(await api.filters(session.session_id, filters, mode));
       setOpen(false);
     } catch (e) {
-      setError((e as ApiError).message);
+      setError(e as ApiError);
     } finally {
       setBusy(false);
     }
@@ -117,10 +146,11 @@ export function FilterBar({ session, onUpdate }: { session: SessionPayload; onUp
           {scope && <button type="button" className="btn-secondary py-1 text-xs" disabled={busy} onClick={() => apply([])}>Clear</button>}
         </div>
       </div>
+      {!!scope?.notes.length && <ul className="mt-1 text-xs text-ink-soft">{scope.notes.map((note) => <li key={note}>{note}</li>)}</ul>}
       {open && (
         <div className="mt-3 space-y-2.5 border-t border-paper-line pt-3">
           <p className="text-xs text-ink-soft">These apply to Rows, Visualise, Chat and reports. The uploaded data is not changed.</p>
-          <FilterEditor columns={columns} conditions={conditions} onChange={setConditions} idPrefix="global" />
+          <FilterEditor columns={columns} conditions={conditions} onChange={setConditions} strict={strict} onStrict={setStrict} idPrefix="global" />
           <div className="flex flex-wrap items-center gap-3">
             {conditions.length > 1 && (
               <label className="flex items-center gap-1.5">Rows must match
@@ -130,13 +160,14 @@ export function FilterBar({ session, onUpdate }: { session: SessionPayload; onUp
                 </select>
               </label>
             )}
-            <button type="button" className="btn-primary py-1.5" disabled={busy} onClick={() => apply(toFilters(conditions, columns))}>
+            <button type="button" className="btn-primary py-1.5" disabled={busy} onClick={() => apply(toFilters(conditions, columns, strict))}>
               {busy ? 'Applying…' : 'Apply filters'}
             </button>
           </div>
         </div>
       )}
-      {error && <div className="mt-2"><ErrorNote>{error}</ErrorNote></div>}
+      {error && <div className="mt-2"><FilterError error={error} disabled={busy}
+        onPick={(filters) => { setConditions(fromFilters(filters)); apply(filters); }} /></div>}
     </section>
   );
 }

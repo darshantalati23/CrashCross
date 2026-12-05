@@ -43,7 +43,9 @@ class Session:
     memory: Memory = field(default_factory=Memory)  # conversation context; see memory.py
     scope: dict | None = None                       # global filters; see scope.py
     schema_version: int = 1
+    source: dict | None = None                      # provenance of a catalogue dataset; see library.provenance
     report: tuple[tuple, str] | None = None         # the last EDA report and what it was computed from
+    last_search: tuple | None = None                # positions found by the last row search; see main.search_rows
     chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     result_sizes: list[int] = field(default_factory=list)
     frame_bytes: int = 0
@@ -107,7 +109,8 @@ class SessionStore:
 
     def memory_mb(self) -> float:
         with self._lock:
-            return sum(s.frame_bytes + sum(s.result_sizes) + (len(s.report[1]) if s.report else 0) for s in self._s.values()) / 1e6
+            return sum(s.frame_bytes + sum(s.result_sizes) + (len(s.report[1]) if s.report else 0)
+                       + (s.last_search[2].nbytes if s.last_search else 0) for s in self._s.values()) / 1e6
 
     def trim(self, limit_mb: float, max_sessions: int | None = None) -> None:
         """Drop the sessions idle longest until what is held fits the limits."""

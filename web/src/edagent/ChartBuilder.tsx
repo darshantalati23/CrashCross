@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, LineChart, ScatterChart, Grid3x3, BoxSelect, Columns3, PieChart, Donut, Spline, TrendingUp, SquareDashed, Trash2 } from 'lucide-react';
-import { api, ApiError, ChartResult, ColumnInfo, ResultsChange, SessionPayload } from './api';
-import { Condition, FilterEditor, toFilters } from './Filters';
+import { api, ApiError, ChartResult, ColumnInfo, Filter, ResultsChange, SessionPayload } from './api';
+import { Condition, FilterEditor, FilterError, fromFilters, toFilters } from './Filters';
 import { Outdated, ResultView } from './ResultView';
-import { ErrorNote, Spinner } from '../components/ui';
+import { Spinner } from '../components/ui';
 
 type ChartType = 'bar' | 'pie' | 'donut' | 'histogram' | 'line' | 'scatter' | 'box' | 'violin' | 'ecdf' | 'heatmap' | 'missing';
 type Kind = ColumnInfo['kind'];
@@ -102,9 +102,10 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
   const [method, setMethod] = useState('pearson');
   const [columns, setColumns] = useState<string[]>([]);
   const [conditions, setConditions] = useState<Condition[]>([]);
+  const [strict, setStrict] = useState(false);
   const [includeStructural, setIncludeStructural] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
   const rule = RULES[type];
   const charts = session.results.filter((r): r is ChartResult => r.kind === 'chart');
   const info = (name: string) => cols.find((c) => c.name === name);
@@ -142,7 +143,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
 
   const spec = (): Record<string, unknown> => {
     const result: Record<string, unknown> = { chart_type: type, include_structural: includeStructural };
-    const filters = toFilters(conditions, cols);
+    const filters = toFilters(conditions, cols, strict);
     if (filters.length) result.filters = filters;
     for (const [key, text] of Object.entries(titles)) if (text.trim()) result[key] = text.trim();
     if (colour && !color) result.colour = colour;
@@ -165,17 +166,17 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
     return result;
   };
 
-  const create = async () => {
+  const create = async (filters?: Filter[]) => {
     setBusy(true);
     setError(null);
     try {
-      const res = await api.chart(session.session_id, spec());
+      const res = await api.chart(session.session_id, filters ? { ...spec(), filters } : spec());
       onResultsChange((current) => {
         const retained = new Set(res.retained_result_ids ?? current.map((r) => r.id));
         return [...current.filter((r) => retained.has(r.id) && r.id !== res.id), res];
       });
     } catch (e) {
-      setError((e as ApiError).message);
+      setError(e as ApiError);
     } finally {
       setBusy(false);
     }
@@ -185,7 +186,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
     try {
       await api.deleteResult(session.session_id, id);
     } catch (err) {
-      setError((err as ApiError).message);
+      setError(err as ApiError);
       return;
     }
     onResultsChange((current) => current.filter((r) => r.id !== id));
@@ -338,7 +339,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
         <details className="mt-3 rounded-xl border border-paper-line bg-white px-4 py-3">
           <summary className="cursor-pointer text-sm font-semibold text-ink">Filters, titles and colour{conditions.length > 0 && ` (${conditions.length} filter${conditions.length === 1 ? '' : 's'})`}</summary>
           <div className="mt-3 space-y-3">
-            <FilterEditor columns={cols} conditions={conditions} onChange={setConditions} idPrefix="chart" />
+            <FilterEditor columns={cols} conditions={conditions} onChange={setConditions} strict={strict} onStrict={setStrict} idPrefix="chart" />
             <div className="flex flex-wrap gap-3">
               {([['title', 'Chart title'], ['x_label', 'X axis label'], ['y_label', 'Y axis label']] as const).map(([key, label]) => (
                 <Field key={key} label={label}>
@@ -358,7 +359,8 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
         </details>
 
         {problems.length > 0 && <p className="mt-3 text-sm font-medium text-signal-dark">{problems.join(' ')}</p>}
-        {error && <div className="mt-3"><ErrorNote>{error}</ErrorNote></div>}
+        {error && <div className="mt-3"><FilterError error={error} disabled={busy}
+          onPick={(filters) => { setConditions(fromFilters(filters)); create(filters); }} /></div>}
         {Boolean((session.details.structure as { excluded_rows?: unknown[] } | undefined)?.excluded_rows?.length) && (
           <label className="mt-3 flex gap-2 text-sm">
             <input type="checkbox" checked={includeStructural} onChange={(e) => setIncludeStructural(e.target.checked)} />
@@ -366,7 +368,7 @@ export function ChartBuilder({ session, onResultsChange }: { session: SessionPay
           </label>
         )}
         <div className="mt-5 flex flex-wrap items-center gap-3">
-          <button type="button" className="btn-primary" disabled={busy || problems.length > 0} onClick={create}>
+          <button type="button" className="btn-primary" disabled={busy || problems.length > 0} onClick={() => create()}>
             {busy ? 'Computing…' : 'Create chart'}
           </button>
           <span className="text-xs text-ink-faint">The chart and its computed table are saved to this session.</span>

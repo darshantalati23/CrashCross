@@ -12,6 +12,14 @@ export const formatResultValue = (v: unknown, identifier = false) => {
   return String(v);
 };
 
+/** A table cell in the profile and row views, in the browser's locale. */
+export const fmt = (v: unknown) =>
+  v === null || v === undefined
+    ? '–'
+    : typeof v === 'number'
+      ? (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { maximumSignificantDigits: 4 }))
+      : String(v);
+
 /** Decimal units, so that a small file never reads as "0.0 MB". */
 export const formatBytes = (bytes: number) =>
   bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1e6).toFixed(2)} MB`;

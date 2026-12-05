@@ -18,7 +18,7 @@ from .eda import analyse, op_associations, overview_highlights, unusual_values
 from .filters import OpError
 from .ingest import DATE_FORMATS, analysis_view
 from .profile import build_overview
-from .report import _esc, _table
+from .report import _esc, _table, source_rows
 from .svg import render
 from .util import clean
 
@@ -212,7 +212,7 @@ def _conclusions(findings: list[dict]) -> str:
 
 
 def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format: str, depth: str = "quick",
-                 objective: str | None = None, scope: dict | None = None, notes: list[str] = ()) -> str:
+                 objective: str | None = None, scope: dict | None = None, notes: list[str] = (), source: dict | None = None) -> str:
     """A complete HTML document. `df` and `overview` are the session's rows under the global filters."""
     finding_charts, histograms, bars = DEPTHS[depth]
     detailed = depth == "detailed"
@@ -238,6 +238,9 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
         {"measure": "Exact duplicate rows", "value": ov["duplicate_rows"]}]))
     body["overview"].append(_table(["name", "role", "dtype", "missing", "missing_percent", "unique", "role_reason"],
                                    ov["column_info"], 300, rest=_NOWHERE_ELSE))
+    if source and source.get("column_notes"):
+        body["overview"].append("<h3>Column notes from the dataset documentation</h3>" + _table(
+            ["column", "meaning"], [{"column": k, "meaning": v} for k, v in source["column_notes"].items()], 100))
 
     if notes:
         body["quality"].append("<p>Noted while reading the file:</p>" + _list([_esc(n) for n in notes]))
@@ -296,6 +299,8 @@ def build_report(df: pd.DataFrame, overview: dict, *, filename: str, file_format
                 "Roles set by you": ", ".join(c["name"] for c in ov["column_info"] if c["role_source"] == "user") or "none",
                 "Reporting thresholds": "|r| or |ρ| ≥ 0.4; ε² ≥ 0.06 or |rank-biserial| ≥ 0.3; Cramér's V ≥ 0.25; adjusted p < 0.05",
                 "Random sampling": "fixed seed 0"}
+    if source:
+        settings = {**source_rows(source), **settings}
     body["reproducibility"].append(_table(["setting", "value"], [{"setting": k, "value": v} for k, v in settings.items()]))
     if figures.specs:
         body["reproducibility"].append("<p>Chart specifications, in figure order:</p>" + _list(

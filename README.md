@@ -7,7 +7,8 @@ University): **police-reported crashes in Allegheny County, Pennsylvania, 2004�
   Visualization, Feature Engineering, Model Fitting, Conclusion & Future Scope), Appendices A–H, the
   68-page final PDF in a page-turning reader, and Resources. Charts use the verified saved run
   `v7-20261130T171533Z` and tables preserve the final report’s display values; nothing re-runs the notebook or the models.
-- **EDAgent** — a separate, general-purpose EDA tool for a user's own CSV/TSV/JSON/JSONL/XLSX file:
+- **EDAgent** — a separate, general-purpose EDA tool for a user's own CSV/TSV/JSON/JSONL/XLSX file or a small
+  public dataset:
   import audits, automatic analysis, shared filters, charts, local analytical chat with optional AI planning,
   entity comparisons, offline EDA reports and session export.
 
@@ -39,8 +40,8 @@ api/.venv/Scripts/python -m uvicorn app.main:app --app-dir api --env-file api/.e
 ```
 
 The research pages work without the API. Copy `.env.example` to the ignored `api/.env` to configure
-limits and optional provider keys. The local API command above loads that file. Use **Try sample dataset**
-in EDAgent to explore local analysis without an AI key.
+limits and optional provider keys. The local API command above loads that file. In EDAgent, **Explore public
+datasets** opens small public datasets, including a synthetic assessment demo, to try analysis without an AI key.
 
 ## Rebuilding and verifying research data
 

@@ -12,10 +12,10 @@ from typing import Any
 
 import pandas as pd
 
-from .entities import APPLY_CATEGORY, APPLY_NAME, match_entity, normalized as _text
-from .util import clean
+from .entities import APPLY_CATEGORY, APPLY_NAME, match_entity, normalized as _text, resolution, suggest
 
 MAX_FILTERS = 10
+SEARCH_MODES = ("smart", "eq", "contains", "starts_with")  # "smart" is the interface's "Matches"
 _PERSON_COLUMN = re.compile(r"(?<![a-z])(name|student|employee|patient|person|member|author|player)s?(?![a-z])", re.I)
 
 
@@ -24,11 +24,26 @@ class OpError(ValueError):
 
 
 class NeedsChoice(OpError):
-    """A filter value could mean several labels. The user decides; nothing is guessed."""
+    """A filter value could mean other labels. The user decides; nothing is guessed."""
 
-    def __init__(self, key: str, index: int, column: str, value: str, candidates: list):
-        super().__init__(f'Which value of "{column}" did you mean by "{value}"?')
-        self.key, self.index, self.column, self.value, self.candidates = key, index, column, value, candidates
+    def __init__(self, key: str, index: int, column: str, value: str, candidates: list, op: str = "eq"):
+        message = {
+            "ne": f'No {column} value is “{value}”. Which value did you mean to exclude?',
+            "contains": f'No {column} contains “{value}”. Did you mean one of these values?',
+            "starts_with": f'No {column} starts with “{value}”. Did you mean one of these values?',
+        }.get(op, f'Which {column} do you mean by “{value}”?')
+        super().__init__(message)
+        self.key, self.index, self.column, self.value, self.candidates, self.op = key, index, column, value, candidates, op
+
+    def replace(self, filters: list[dict], label) -> list[dict]:
+        """The filters with the chosen label in place. A partial-text condition becomes "is that label"."""
+        changed = [dict(f) for f in filters]
+        chosen = changed[self.index]
+        if chosen["op"] == "in":  # other listed values may still need reading, so the list is not yet final
+            chosen["value"] = [label if v == self.value else v for v in chosen["value"]]
+        else:
+            chosen.update(op=self.op if self.op in ("eq", "ne") else "eq", value=label, exact=True)
+        return changed
 
 
 def _col(df: pd.DataFrame, name: Any) -> str:
@@ -48,58 +63,101 @@ def _apply_at(ov: dict, column: str) -> float:
 
 
 def _approximate(df: pd.DataFrame, ov: dict, column: str) -> bool:
-    """Identifiers, numbers, dates and booleans are always matched exactly."""
+    """Whether labels in this column may be read approximately. Identifiers, numbers, dates and
+    booleans never are, nor text that is really a code: mostly without letters, or an address."""
     series = df[column]
-    return not (column in ov.get("kinds", {}).get("identifier", []) or pd.api.types.is_numeric_dtype(series)
-                or pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_bool_dtype(series))
+    if (column in ov.get("kinds", {}).get("identifier", []) or pd.api.types.is_numeric_dtype(series)
+            or pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_bool_dtype(series)):
+        return False
+    sample = series.dropna().head(200).astype(str)
+    return not len(sample) or bool((sample.str.contains(r"[^\W\d_]") & ~sample.str.contains("@", regex=False)).mean() >= 0.1)
+
+
+def _whole(df: pd.DataFrame, ov: dict, column: str) -> pd.Series:
+    """The column across the whole upload (scope.scoped provides it under global filters). A label the
+    filters leave out is still itself, so it is never respelled into one that remains."""
+    table = ov.get("whole")
+    return df[column] if table is None else table[column]
 
 
 def search_entity(df: pd.DataFrame, ov: dict, column: str, value: str, mode: str = "smart") -> tuple[pd.DataFrame, dict]:
+    """Rows for a typed value, and how it was read.
+
+    "smart" prefers equality and then resolves the value as an entity. The other modes are literal:
+    when one finds nothing, likely labels are offered beside the empty result, never mixed into it.
+    """
     column = _col(df, column)
-    if not isinstance(value, str) or not value.strip() or len(value) > 500 or mode not in ("smart", "eq", "contains", "starts_with"):
+    if not isinstance(value, str) or not value.strip() or len(value) > 500 or mode not in SEARCH_MODES:
         raise OpError("Search needs a non-empty value and a valid search mode.")
-    if mode != "smart" or not _approximate(df, ov, column):
-        applied = "eq" if mode == "smart" else mode
-        rows = filter_rows(df, [{"column": column, "op": applied, "value": value}])
-        return rows, clean({"status": "matched" if len(rows) else "unmatched", "method": applied,
-                            "matched_rows": len(rows), "candidates": rows[column].drop_duplicates().head(4).tolist()})
-    hits, resolution = match_entity(df[column], value, apply_at=_apply_at(ov, column))
-    return df.loc[hits], resolution
+    approximate = _approximate(df, ov, column)
+    if mode == "smart" and approximate:
+        hits, found = match_entity(df[column], value, apply_at=_apply_at(ov, column))
+        if found["method"] != "exact" and "whole" in ov:
+            everywhere = match_entity(ov["whole"][column], value, apply_at=_apply_at(ov, column))[1]
+            # The typed words name something the global filters leave out: do not answer with another label.
+            if everywhere["method"] == "exact" or found["method"] == "fuzzy_corrected" and everywhere.get("value") != found.get("value"):
+                return df.iloc[0:0], resolution(value, "unmatched", "filtered_out", 0, [])
+        return df.loc[hits], found
+    applied = "eq" if mode == "smart" else mode
+    rows = filter_rows(df, [{"column": column, "op": applied, "value": value}])
+    offered = (suggest(df[column], value, prefix=applied == "starts_with")
+               if not len(rows) and approximate and applied in ("contains", "starts_with") else [])
+    status = "matched" if len(rows) else "suggestions" if offered else "unmatched"
+    return rows, resolution(value, status, applied, len(rows), offered or rows[column].drop_duplicates().head(4).tolist())
 
 
 def resolve_filters(df: pd.DataFrame, ov: dict, filters: Any, key: str = "filters") -> tuple[Any, list[str]]:
-    """Replace equality values that match nothing with the label they evidently mean.
+    """The filters to apply, with notes disclosing every substitution.
 
-    Returns the filters to apply and notes disclosing every substitution. A filter carrying
-    "exact": true is left alone. Several plausible labels raise NeedsChoice.
+    Only "is" and "is one of" are ever substituted without asking, and only for one clear label. The
+    substituted filter is then marked exact, so that computing it again (under other global filters,
+    say) never reads the original spelling differently. "Is not", "contains" and "starts with" are
+    never changed silently, since a wrong guess would quietly alter the population: a likely
+    intended label raises NeedsChoice. A filter carrying "exact": true is left alone.
     """
     if not isinstance(filters, list):
         return filters, []
     resolved, notes = [], []
     for index, f in enumerate(filters):
-        if (not isinstance(f, dict) or f.get("op") not in ("eq", "in") or f.get("exact")
-                or f.get("column") not in df.columns or not _approximate(df, ov, f["column"])):
+        if (not isinstance(f, dict) or f.get("op") not in ("eq", "in", "ne", "contains", "starts_with") or f.get("exact")
+                or not isinstance(f.get("column"), str) or f["column"] not in df.columns or not _approximate(df, ov, f["column"])):
+            resolved.append(f)  # filter_rows reports anything malformed
+            continue
+        column, op = f["column"], f["op"]
+        values = f.get("value") if op == "in" else [f.get("value")]
+        if not isinstance(values, list) or len(values) > 100 or any(
+                not isinstance(v, str) or not v.strip() or len(v) > 500 for v in values):
+            resolved.append(f)  # filter_rows validates it
+            continue
+        whole = _whole(df, ov, column)
+        if op in ("contains", "starts_with"):
+            if not _condition(whole, column, op, values[0]).any() and (
+                    offered := suggest(whole, values[0], prefix=op == "starts_with")):
+                raise NeedsChoice(key, index, column, values[0], offered, op)
             resolved.append(f)
             continue
-        column, values = f["column"], f.get("value") if f["op"] == "in" else [f.get("value")]
-        if not isinstance(values, list) or len(values) > 100:
-            resolved.append(f)
-            continue
-        known = set(_text(pd.Series(df[column].dropna().unique(), dtype=object)))
-        replaced = []
+        known = set(_text(pd.Series(whole.dropna().unique(), dtype=object)))
+        replaced, substituted = [], False
         for value in values:
-            if not isinstance(value, str) or not value.strip() or len(value) > 500 or _text(pd.Series([value])).iloc[0] in known:
+            if _text(pd.Series([value])).iloc[0] in known:
                 replaced.append(value)
                 continue
-            _, found = match_entity(df[column], value, apply_at=_apply_at(ov, column))
-            if found["status"] in ("ambiguous", "suggestions"):
-                raise NeedsChoice(key, index, column, value, found["candidates"])
-            if found["status"] == "matched":
-                replaced.append(found["candidates"][0])
-                notes.append(f'Read "{value}" as the {column} value "{found["candidates"][0]}".')
-            else:
+            _, found = match_entity(whole, value, apply_at=_apply_at(ov, column))
+            # Words found somewhere inside a long description are a search result, not a name for it.
+            if found["status"] == "unmatched" or found["method"].startswith("text_"):
+                if op == "ne":
+                    notes.append(f'No {column} value equals “{value}”, so "is not" excludes nothing.')
                 replaced.append(value)
-        resolved.append({**f, "value": replaced if f["op"] == "in" else replaced[0]})
+            elif op == "ne" or found["status"] != "matched":
+                raise NeedsChoice(key, index, column, value, found["candidates"], op)
+            else:
+                replaced.append(found["value"])
+                substituted = True
+                notes.append(f'Matched “{value}” to the {column} value “{found["value"]}”.')
+                if found["matched_rows"] > 1 and (_PERSON_COLUMN.search(column) or _info(ov, column).get("role") == "entity"):
+                    notes.append(f"{found['matched_rows']:,} rows carry that label; they may be different records.")
+        changed = {**f, "value": replaced if op == "in" else replaced[0]}
+        resolved.append({**changed, "exact": True} if substituted else changed)
     return resolved, notes
 
 
