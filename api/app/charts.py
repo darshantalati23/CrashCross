@@ -195,6 +195,10 @@ def _grouped(c: _Chart, sub: pd.DataFrame, xkey: str, levels: list | None, agg: 
     result = pd.concat([aggregate(grouped, agg).rename("value"), grouped.size().rename("rows"),
                         grouped.count().rename("valid")], axis=1).reset_index()
     result.columns = ["x"] + (["group"] if levels else []) + ["value", "rows", "valid"]
+    # An overflowing sum is infinite, and the JSON output turns infinity into "missing": say so rather than show a
+    # blank value for a group that has valid rows.
+    if (overflowed := int(np.isinf(pd.to_numeric(result["value"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)).sum())):
+        c.notes.append(f"{overflowed:,} aggregated value(s) are too large to represent (infinite) and are shown as missing.")
     return result
 
 
@@ -214,7 +218,8 @@ def _ordered_categories(c: _Chart, sub: pd.DataFrame, agg: str) -> list:
     target = sub[c.y] if c.y else sub[c.x]
     pooled = aggregate(target.groupby(sub[c.x], dropna=False), agg)
     if sort == "label":
-        return list(pooled.sort_index(key=lambda s: s.astype(str)).index)
+        # Missing is last, as in every other order. Sorting its text "nan" would have put it among the labels.
+        return sorted(pooled.index, key=lambda label: (pd.isna(label), str(label)))
     return list(pooled.sort_values(ascending=sort == "ascending", kind="stable").index)
 
 

@@ -14,12 +14,14 @@ from dataclasses import dataclass, field, replace
 
 import pandas as pd
 
+from .context import resolve_period
 from .conditions import NUMBER, Condition, Restriction, comparisons, describe, restrict
 from .entities import normalized, tokens
 from .filters import OpError, filter_rows, resolve_filters
-from .intent import FOLLOW_UP_OPENING, covers, lifted, local_plan, ranked_direction, references_previous, revise, unapplied
+from .intent import FOLLOW_UP_OPENING, calendar_order, covers, lifted, local_plan, ranked_direction, references_previous, revise, unapplied
 from .intent_charts import category_split
 from .intent_compare import comparison_requested
+from .intent_measure import ask_measure, ordered_measures, superlative
 from .intent_slots import NUMBER_WORDS, adding, merge, strings, top_count
 from .memory import Memory
 from .narrate import _METRICS
@@ -41,6 +43,7 @@ class Review:
     refusal: str | None = None                         # why no plan could answer the question as written
     notes: list[str] = field(default_factory=list)     # assumptions to state with the answer
     confirm: str | None = None                         # what the user must agree to before the plan runs
+    choose: dict | None = None                         # a question about which measurement was meant, with a plan per answer
 
 
 def _well_formed(params: dict) -> bool:
@@ -337,6 +340,11 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
     if not all(_well_formed(item["params"]) for item in steps_of(plan)):
         return Review(plan, ["has filters or metrics in an unsupported shape"])
     schema, question = Schema(df, overview), revise(question, memory)
+    # "that year" is the period the last answer covered. Resolving it first lets a plan that expresses the same year in
+    # another column (a year code, say) be compared by the rows it selects, instead of being refused for "extra" filters.
+    question, gap = resolve_period(question, memory)
+    if gap:
+        return Review(plan, refusal=gap["message"])
     plan = _as_written(plan, Reading(question, schema).uncertain)
     earlier = _earlier(memory)
 
@@ -414,6 +422,14 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
         problems.append("does not look for the lowest values")
     if high and not low and all(_ascending(s) for s in steps):
         problems.append("orders from the lowest instead of the highest")
+    if ((found := superlative(r)) and not r.column_list(schema.numeric) and not references_previous(r)
+            and not r.search(r"\bhow many\b|\bcount\b|\bnumber of\b") and not r.has("size", "sample", "group")):
+        # "Chunkiest species" names no measurement. The provider's pick is offered first, never run unasked.
+        ranked = next((p for p in params if isinstance(p.get("group_by"), str) and p.get("target") in schema.numeric), None)
+        if ranked:
+            columns, suggested = ordered_measures(schema, found[1], ranked["target"])
+            return Review(plan, choose=ask_measure(found[1], ranked["group_by"], found[2], columns, suggested, ranked.get("agg") or "mean",
+                                                   {"filters": ranked["filters"]} if ranked.get("filters") else None))
     if r.search(r"^\s*which\b") and not r.column_list(schema.numeric) and not references_previous(r):
         vague = next((word for word in r.leftover() if word.isalpha() and word.lower().endswith("est")), None)
         if vague and any(s["operation"] in ("rank", "group_aggregate") and s["params"].get("target") in schema.numeric for s in steps):
@@ -440,6 +456,8 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
         chart_default = summary in ("mean", "sum") and any(s["operation"] == "chart" and not s["params"].get("agg") for s in steps)
         if not (chart_default or summary == "sum" and counting and any(a.startswith("count") for a in aggs)):
             problems.append(f"does not compute the {word}")
+    if wrong := _averaged_total(r, steps):
+        problems.append(wrong)
     split_by = {c for at, c in r.columns if c in r.schema.categories and at not in where.subjects and at
                 and r.words[at - 1].key in ("by", "per", "each", "across", "every")}
     shown = {c for p in params for c in strings([p.get(k) for k in (*_SHAPES, "target")])}
@@ -451,10 +469,35 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
         problems.append(_WORDING)
     if problems == [_WORDING] and (asked := _unnamed_comparison(r, result.plan)):
         result.problems, result.confirm = [], asked
+    if not result.problems:
+        result.plan = calendar_order(r, result.plan)
     return result
 
 
 _WORDING = "does not apply part of the question's wording"
+
+
+def _averaged_total(r: Reading, steps: list[dict]) -> str | None:
+    """A measure that adds up (rentals, units) reported as a mean, when the question names no average: "monthly rentals"
+    asks for each month's total, not for the average day. The plan is refused with the reason so it can be corrected."""
+    # Only for measures the dataset documents as totals; "per day", "typical" and "on average" ask for a mean on purpose.
+    if any(w.key in AGGREGATES for w in r.words) or r.search(r"\bper (?:day|row|record|entry)\b|\bon average\b|\btypical|\busual|\bnormal"):
+        return None
+    totals = r.schema.language.get("totals") or ()
+    for item in steps:
+        p = item["params"]
+        chart = item["operation"] == "chart"
+        if chart and p.get("chart_type") not in ("bar", "line"):
+            continue  # a scatter, box or histogram draws the values themselves; nothing is averaged
+        for metric in p.get("metrics") or [p]:
+            if not isinstance(metric, dict):
+                continue
+            column = metric.get("target") or (p.get("y") if chart else None)
+            # A chart without "agg" averages only when it groups: bars, or a line with an interval.
+            summary = metric.get("agg") or ("mean" if chart and (p.get("chart_type") == "bar" or p.get("interval")) else None)
+            if column in totals and summary in ("mean", "median"):
+                return f"averages {column}, which adds up, although the question names no average (a total per period was asked)"
+    return None
 
 
 def _unnamed_comparison(r: Reading, plan: dict) -> str | None:

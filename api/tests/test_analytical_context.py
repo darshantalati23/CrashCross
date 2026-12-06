@@ -64,9 +64,9 @@ def test_unnamed_ranking_measure_requires_a_choice():
     }))
     params = dict(group_by="species", agg="mean", top_n=1)
     vague = check(data, "which species is the chunkiest on average?", "group_aggregate", target="bill_depth_mm", **params)
-    assert vague.confirm or vague.refusal or vague.problems
+    assert vague.choose and vague.choose["kind"] == "measure" and "bill_depth_mm" in vague.choose["options"]  # asked, not run
     named = check(data, "which species has the highest average body_mass_g?", "group_aggregate", target="body_mass_g", **params)
-    assert not (named.problems or named.refusal or named.confirm)
+    assert not (named.problems or named.refusal or named.confirm or named.choose)
     assert result(data, named.plan)["table"]["rows"][0]["group"] == "C"
 
 

@@ -877,3 +877,80 @@ guard; rate limiter; validation error shape.
 - Actual Vercel and Render deployments (instructions only; no accounts used).
 - Screen-reader walkthrough and reduced-motion emulation (code paths reviewed, not tested with AT).
 - Very large uploads near the 200k-row limit on a 512 MB instance.
+
+## Phase 5B: independent production audit resolution (2026-12-06)
+
+Baseline before any change: 985 backend and 23 frontend tests passed at `7ba8252`. Candidate: **1,234 backend tests
+passed (1 skipped without the real Bike file, 1 expected failure for an undisclosed duplicate-header rename), 44
+frontend tests passed**, `npm run build` succeeds, and `scripts/verify_site_data.py` reports 751 checks passed (two are new) and the
+one documented Windows notebook line-ending mismatch. No research notebook was run and no research artefact changed.
+
+### Findings and where they are resolved
+
+| ID | Cause | Fix | Evidence | Status |
+| --- | --- | --- | --- | --- |
+| D01 | csv-parse autodetected one record delimiter from the header, so CRLF header + LF records failed and LF header + CRLF records left `\r` in values | `record_delimiter: ['\r\n', '\n', '\r']`, widths checked in the worker | `web/scripts/test-projection.mjs` (23 tests), full-file harness, browser | Verified locally; production verification after deploy |
+| D02 | Render's live `ALLOW_BYOK` was true; repository (`render.yaml`, code default false) was already correct | none in code; owner set it false | `/api/health` read on 2026-12-06 reports `byok_allowed: false`; `test_provider_configuration.py` | Verified in production (read-only health check) |
+| D03 | no scoring-verb negation, row nouns, “that year”, or granularity check; verifier accepted plans dropping the year | see Chat notes in [EDAgent](EDAGENT.md) | `test_audit_chat.py` | Verified locally |
+| D04 | superlative with no measurement was executed with a guessed column | measurement clarification, never assumed | `test_audit_chat.py` | Verified locally |
+| D05 | selected-column mode was strict about everything with a generic message | named categories, empty surplus fields accepted, strict otherwise | worker tests | Resolved; UTF-8-only is a documented difference |
+| D06 | 10,228 is the number of 2024 reports, not hours | wording “387 of 10,228 crash reports had a valid recorded hour (3.78%)” | `verify_site_data.py` | Verified in the browser |
+
+### D01 acceptance on the exact frozen WPRDC CSV
+
+Source `2c13021f-74a9-4289-a1e5-fe0472c89881.csv`: 116,560,683 bytes, SHA-256
+`c58a3901ee9aa845f5b33a9a3e930a2b95027367e5b2fef0225d4539db884511` (equal to the audit and the input-validation table),
+248,810 records × 191 columns, unmodified. The original worker failed on it (reproduced). The final worker, run by
+`web/scripts/check-projection-source.mjs` and compared cell by cell with a strict Python reader
+(`scripts/verify_projection_extract.py`):
+
+| Selected | Records | Cells | Extract bytes | Mismatched records | Node seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 (CRASH_MONTH) | 248,810 | 248,810 | 746,442 | 0 | 35 |
+| 5 (the six without HOUR_OF_DAY) | 248,810 | 1,244,050 | 3,477,260 | 0 | 27 |
+| 6 (CRASH_MONTH, DAY_OF_WEEK, TIME_OF_DAY, HOUR_OF_DAY, ILLUMINATION, WEATHER) | 248,810 | 1,492,860 | 4,223,702 | 0 | 27 |
+| 7 (adds `_id`) | refused: “more than 214,285 data records, the limit for 7 selected columns” | | | | 23 |
+
+The audit's five-column column choice could not be recovered (many selections give 3,722,463 bytes), so the five-column
+size is the independently calculated one. The six-column extract (SHA-256
+`2899899f84d27360046850a0c49e0f740ec2288d8894ce4f177223a4729e028c`) uploaded through the real API gives 248,810 × 6,
+24,146 records in December and 10,228 missing ILLUMINATION values. The same worker in the isolated browser pane
+(development build, one run) prepared the six columns in 36 s with the identical SHA-256; Node timings are a worker
+harness on Windows, not Render or a user's browser, and depend on the machine.
+
+### Other checks
+
+- Review and replay by independent agents: 15 workflow-replay and 22 cleaning/session tests (including exported Python
+  run outside the checkout, source-checksum refusal before computing, historical versions, undo/redo/reset, restoration
+  after expiry or eviction for uploads, catalogue datasets and selected-column extracts). Jupyter was **not** launched in
+  a fresh kernel; the notebook was checked as nbformat-shaped JSON whose code cells compile.
+  One replay defect was fixed (replay used the analysis view that live chat does not) and one recompute defect
+  (`_run_saved`) was fixed.
+- 150 import-limit and chart-population tests: record caps for 1–20 columns, 200,000/500,000/1,000,000 records, byte
+  limits, malformed JSON, parity and deliberate differences between importers, ties, bands, all-missing groups,
+  sampling. Peak Python allocations (tracemalloc, Windows) were 17–97 MiB for these; they are not Render measurements.
+  Fixed: NUL in ordinary uploads, label sort of a missing category, undisclosed overflowed sums. Open: duplicate headers
+  are renamed without a note (strict expected failure).
+- Browser (isolated pane, no sign-ins) at 375, 768 and 1440 px: 191-header search, selection kept across searches,
+  capacity text, progress, Stop, and specific errors (invalid UTF-8, extra field, quoting, wrong delimiter, 214,286
+  records for seven columns); no horizontal overflow; every control has an accessible name; the API-key field is absent
+  with BYOK off; Chat clarification and its result. This is not a screen-reader test. No Docker/Linux resource run was
+  possible; Render memory and latency remain unmeasured.
+- Fresh matched evaluation: 36 questions on Penguins, Iris and Bike written by a separate agent that had not seen the
+  code, answers computed with pandas, local mode, same questions on `7ba8252` and on the candidate: correct 3 → 9 of
+  36, unnecessary refusals 27 → 19 (the rest are declines that were right, a clarification that was right, or one
+  question needing a manual check), correct clarification 0 → 1, **no silent wrong answer** in either. One new answer
+  (“plot the average daily rentals by month”) was a different but valid reading (24 monthly means). Groq was **not**
+  evaluated: there is no key in the local environment and the live key belongs to the owner. This is a small,
+  unequal, known set and not an accuracy estimate; local mode still declines much free phrasing, and the manual
+  analysis interfaces are unchanged.
+- Independent adversarial review: 8 findings, all reproduced. Findings 1–7 and the blank-run and unknown-column parts of
+  8 were fixed with regression tests (commit “address review findings”). Left as designed: a one-column header that
+  contains another delimiter is reported as a delimiter problem, an unquoted inch mark is a quoting error, and a
+  provider plan for “per day of the week” (a weekday column) is now refused where the local reader declines, so it is
+  retried or declined rather than answered with the wrong grouping.
+
+### Not verified
+
+Groq-assisted behaviour live; Jupyter kernel execution; Linux/Docker free-tier resource limits; production behaviour of
+the new build (not deployed); a screen reader; the browser run on the full file in more than one browser.

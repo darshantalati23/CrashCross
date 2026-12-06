@@ -295,6 +295,28 @@ list, or “their” after grouped results). A new subject replaces the old one.
 a deleted session clears everything, and a role change drops state that used that column. Nothing is shared between
 sessions.
 
+**Periods and failed requests.** “That year”, “the same month” or “that quarter” is replaced by the period the last
+answered step covered before the question is read or an AI plan is checked, so “What were monthly rentals during that
+year?” after “What about 2011?” means 2011 and is never widened to every year. When no single such period exists, or the
+same question asks which year, it is declined and says what is missing. “Monthly”, “per month” and “by week” must be
+grouped by that period (an interval of a date column, or a month column); a date filter alone does not satisfy them, and
+“daily” after “average” only describes what is averaged. A measure documented as a count of events in the catalogue
+(`language.totals`, for example Bike Sharing's rentals) is totalled per period, never averaged, unless an average is asked.
+A request that depends on “this” or “them” after a message that got no answer and named the data is declined, naming that
+message and the last answered result; saying “the previous result” makes the link explicit and the answer discloses it.
+After an off-topic message (for example a request for code) the last answer remains the only possible meaning.
+
+**Ambiguous measurements.** A superlative that names no measurement (“chunkiest penguin species”, “the strongest region”)
+asks which one is meant instead of choosing. Words such as chunkiest only order the options (mass-like columns first); a
+plain “yes” accepts a suggested first option, an option or its name can be chosen, and a measurement is never assumed
+after repeated silence. Counts, a second grouping or a condition on the ranked column are left unanswered rather than
+losing part of the question. An AI plan that picked a measurement the words do not name is offered as the first option
+and is not run until confirmed.
+
+**Catalogue wording.** `api/app/public_data/catalogue.json` entries may carry `language`: `rows` (nouns for a row, such as
+“penguins”), `measures` (phrases naming a column, such as “bicycle rentals” for `cnt`, which never replaces a qualifier
+such as “casual”) and `totals` (columns whose period figure is a total). Uploaded files have none, so nothing is assumed.
+
 A word that points elsewhere is never ignored. “His”, “her” or “its” must lead to a particular record or to the leading
 group of the question before it in the same message; “them” or “those” need something earlier to refer to. After a
 message that got no answer, such words are not read as older context; a follow-up that does build on the earlier answer
@@ -302,7 +324,8 @@ says so and names the message it skipped.
 
 A clarification can be answered by clicking an option or in words (“yes”, “the second one”, “the one in East”, “the
 male one”, or just the identifier). An
-unanswered question is repeated once; after that the first option is used and the assumption stated. Unsupported requests
+unanswered question is repeated once; after that the first option is used and the assumption stated (never for a
+choice of measurement, which is declined instead). Unsupported requests
 (forecasts, causes, sending files, writing code) say so at once and, where possible, offer the closest
 supported analysis.
 
@@ -407,8 +430,26 @@ Choose **Select columns from CSV or TSV**, choose a delimiter, read the headings
 The browser reads UTF-8 records in a cancellable worker and prepares a CSV extract within the server's upload limit.
 Download the extract if you plan to replay the analysis. Upload sends the extract, then the server profiles and analyses
 it with the same Pandas operations as a standard session. All source records with the declared width are retained.
-Physically blank lines are skipped. Records with missing values in every selected column remain in the extract. The
-standard repeated-header audit is unavailable on extracts because unselected columns can change that decision.
+Records with missing values in every selected column remain in the extract. The standard repeated-header audit is
+unavailable on extracts because unselected columns can change that decision.
+
+**What the worker reads.** UTF-8 text only (a byte order mark is fine). Windows-1252 and UTF-16 files are refused with a
+specific message and are never decoded with replacement characters, unlike the standard importer, which falls back to
+Windows-1252. Records may end in CRLF, LF or CR, in any mixture: the parser is given all three terminators explicitly
+(`['\r\n', '\n', '\r']`), so the header's line ending never decides how later records end. Quoted fields keep their own
+line breaks, doubled quotes and delimiters. Every record must have the header's number of fields. Extra *empty* fields
+(a trailing delimiter) are ignored and the named fields keep their positions; a non-empty extra field, a record with
+missing fields, a malformed quote, a NUL character, a record over 128 KiB and invalid UTF-8 are each refused with their own
+message, a data-record number and, where known, a line or approximate byte position. Messages never contain cell values.
+Blank lines are ignored, except in a one-column file where a blank line is an empty value. Nothing is skipped or repaired
+silently. These differences from the standard importer are deliberate: it accepts Windows-1252, short rows and padded rows.
+
+**Capacity.** A selection of *n* columns can hold at most the smaller of 1,000,000 records and 1,500,000 ÷ *n* cells'
+worth of records: 1,000,000 for one column, 250,000 for six, 214,285 for seven. The panel shows this limit for the current
+selection (a limit, not the file's size, which is unknown until it is scanned), the records read so far while scanning, a
+searchable column list that keeps the selection, and a Stop action that is reported as a status, not an error. Refusals
+are named: encoding, delimiter, null character, missing fields, extra fields, quoting, record size, source columns,
+record limit, extract size, empty file, and (from the page) timeout.
 
 | Capability | Standard upload | Selected columns |
 | --- | --- | --- |

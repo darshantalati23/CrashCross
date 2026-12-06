@@ -125,6 +125,14 @@ def verify_values():
     missing = file(figures, "fig_2_2_data")
     values(one(missing, CRASH_YEAR=2018, field="SPEED_LIMIT"), missing_records=6252, year_records=12417, missing_percent=50.35)
     values(one(missing, CRASH_YEAR=2024, field="HOUR_OF_DAY"), missing_records=9837, year_records=10228)
+    # The homepage states 387 valid hours among the 10,228 reports of 2024 (9,837 blank and four code-99 values).
+    # 10,228 counts crash reports, not hours, so the wording must name reports as the denominator.
+    hour_2024 = one(missing, CRASH_YEAR=2024, field="HOUR_OF_DAY")
+    valid_hours = int(hour_2024["year_records"]) - int(hour_2024["missing_records"]) - 4
+    check("2024 valid recorded hours: 387 of 10,228 reports (3.78%)", (valid_hours, round(100 * valid_hours / 10228, 2)), (387, 3.78))
+    overview = (ROOT / "web" / "src" / "pages" / "Overview.tsx").read_text(encoding="utf-8")
+    check("Homepage names crash reports as the 2024 hour-coverage denominator",
+          "387 of 10,228 crash reports had a valid recorded hour (3.78%)" in overview and "valid hours recorded" not in overview)
     values(one(missing, CRASH_YEAR=2024, field="ILLUMINATION"), missing_records=10228, missing_percent=100.0)
     check("Figure 2.1 missingness numerators and denominator", all(
         math.isclose(float(r["missing_percent"]), 100 * int(r["missing_count"]) / 248810) for r in file(figures, "fig_2_1_data")))

@@ -135,6 +135,24 @@ Add New → Project → Import `<you>/CrashCross`:
 the feature rather than billing. Commercial-use terms are in Vercel's Terms of Service and were not
 reviewed here.
 
+## After merging EDAgent Phase 5B (audit resolution)
+
+Needs no new settings. `ALLOW_BYOK` must be `false` on Render (the blueprint says so; a dashboard value overrides it):
+Render → the web service → **Environment** → set `ALLOW_BYOK` to `false`, keep `GROQ_API_KEY` and `DEFAULT_PROVIDER=groq`
+unchanged, **Save, rebuild and deploy**. It was set on 2026-12-06 and `/api/health` then reported `byok_allowed: false`.
+After the deploy:
+
+1. `https://crashcross.onrender.com/api/health` shows `"byok_allowed": false`; Chat settings show no API-key field.
+2. The homepage reads “387 of 10,228 crash reports had a valid recorded hour (3.78%)”.
+3. EDAgent → Select columns from CSV or TSV with the original WPRDC file (SHA-256 `c58a3901…4511`, unmodified): choose
+   CRASH_MONTH, DAY_OF_WEEK, TIME_OF_DAY, HOUR_OF_DAY, ILLUMINATION, WEATHER; it prepares 248,810 records (4,223,702-byte
+   extract), uploads as 248,810 × 6, December has 24,146 records and ILLUMINATION 10,228 missing. With `_id` added it
+   refuses with the 214,285-record limit.
+4. Bike Sharing: the six-turn sequence in [Validation](VALIDATION.md#phase-5b-independent-production-audit-resolution-2026-12-06)
+   (2,049,576 → seasons → season 1 → 2011 → twelve 2011 monthly totals → line chart). Penguins: “Chunkiest penguin
+   species” asks which measurement; choosing body mass gives Gentoo, 5,076.016 g over 123 penguins.
+5. With the server Groq key and consent given, repeat steps 4; Groq answers are tagged with the provider.
+
 ## After merging EDAgent Phase 4 (cleaning and grouping)
 
 No new dependencies, services or required settings. `CLEANING_RATE_PER_MIN` (default 30) is optional. Render rebuilds
