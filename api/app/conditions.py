@@ -174,6 +174,16 @@ def _negation(r: Reading, at: int) -> int | None:
     return None
 
 
+def _states_a_score(r: Reading, keys: list[str], i: int) -> bool:
+    """Whether the number after a scoring verb is the score. "Got 27", "scored 27 in Quiz", "get 27 marks" are; "get 5 penguins
+    with the largest mass" asks for five rows, so the number is not read as a value to match."""
+    if keys[i - 1] in ("scored", "got", "earned"):
+        return True
+    after = keys[i + 1] if i + 1 < len(keys) else ""
+    return after in ("", "marks", "mark", "points", "point", "pts", "in", "on", "for", "and", "or", "out") or any(
+        at == i + 1 for at, _ in r.columns)
+
+
 # ---- missing and present values -----------------------------------------------------------------
 def _says_recorded(words: list[str]) -> bool:
     """"a recorded", "a known", "valid": the words between "have" and a column that ask for rows where it has a value."""
@@ -254,7 +264,7 @@ def comparisons(r: Reading) -> list[tuple[int, int, list[tuple[str, float]]]]:
                     spread = (i, i + 3, [(op, _number(keys[i]))])
             if spread is None and (keys[i].endswith("+") or keys[i + 1:i + 2] == ["plus"]):
                 spread = (i, i + 1 + (keys[i + 1:i + 2] == ["plus"]), [("gte", _number(keys[i]))])
-            if spread is None and i and keys[i - 1] in _SCORING and not keys[i].endswith("%"):
+            if spread is None and i and keys[i - 1] in _SCORING and not keys[i].endswith("%") and _states_a_score(r, keys, i):
                 # The verb is part of the phrase so that "did not score 27" is negated like "not exactly 27". Like every
                 # negation, it leaves out missing values: nobody who has no score "did not score 27".
                 spread = (i - 1, i + 1, [("eq", _number(keys[i]))])

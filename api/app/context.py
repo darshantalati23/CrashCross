@@ -59,6 +59,10 @@ def resolve_period(question: str, memory: Memory) -> tuple[str, dict | None]:
     found = _THAT_PERIOD.search(question)
     if not found:
         return question, None
+    if re.search(r"(?i)\b(?:which|what) (?:year|quarter|month)\b", question):
+        # "Which year had the most, and which month in that year ...": the year is found by this very question.
+        return question, decline(f"“{found[0]}” refers to a {found[1].lower()} that this question also asks for. Ask for the "
+                                 f"{found[1].lower()} first, then ask the follow-up.")
     last = period_of_last(memory)
     if last and last[0] == found[1].lower():
         return question[:found.start()] + last[1] + question[found.end():], None
@@ -66,11 +70,16 @@ def resolve_period(question: str, memory: Memory) -> tuple[str, dict | None]:
                              f"single {found[1].lower()}. Name the {found[1].lower()} you mean, for example “in 2011”.")
 
 
+_OFF_TOPIC = re.compile(r"(?i)\b(?:python|sql|code|script|e-?mail|download|install|excel macro)\b")
+
+
 def is_off_topic(question: str, df, overview: dict) -> bool:
-    """Whether a message that got no answer named nothing of this dataset (no column, value or record).
-    After "Explain this in Python", a later "show this graphically" can only mean the last answered result."""
+    """Whether a message that got no answer was plainly not a question about the data: it names nothing of this dataset
+    and asks for something else (code, e-mail). After "Explain this in Python", "show this graphically" can only mean the
+    last answered result. A failed data follow-up such as "only the busiest ones?" is not off topic, even though it names
+    no column."""
     r = Reading(question, Schema(df, overview))
-    return not (r.columns or r.values or r.entity or r.records)
+    return not (r.columns or r.values or r.entity or r.records) and bool(_OFF_TOPIC.search(question))
 
 
 def use_earlier_result(question: str, memory: Memory) -> tuple[str, bool]:

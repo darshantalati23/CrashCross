@@ -89,7 +89,7 @@ self.onmessage = async ({ data }: MessageEvent<ProjectionRequest>) => {
   const { file, delimiter, columns, maxRows, maxBytes } = data;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const parser = parse({
-    delimiter, bom: true, skip_empty_lines: true, info: true, max_record_size: 128 * 1024,
+    delimiter, bom: true, info: true, max_record_size: 128 * 1024,
     // Name every terminator, longest first, so the header's style never decides how later records end. Splitting a CR LF
     // pair across two chunks is handled by the parser. Quoted fields keep their own line breaks untouched.
     record_delimiter: ['\r\n', '\n', '\r'],
@@ -131,11 +131,14 @@ self.onmessage = async ({ data }: MessageEvent<ProjectionRequest>) => {
   const addRecord = ({ record, info }: { record: string[]; info: CsvInfo }) => {
     if (finished) return;
     lastRecordEnd = info.bytes;
+    // A blank line is not a record, except in a one-column file where it is an empty value that must not vanish.
+    if (record.length === 1 && record[0] === '' && width !== 1) return;
     if (!width) {
       width = record.length;
       if (width > MAX_SOURCE_COLUMNS) throw new ProjectionError('column_limit', `Selected-column import supports up to ${plural(MAX_SOURCE_COLUMNS)} source columns; the header has ${plural(width)}. Check the delimiter.`);
       const other = wrongDelimiter(record, delimiter);
       if (other) throw new ProjectionError('delimiter', `The header was read as one column but contains a ${other} character. Choose the matching delimiter and read the column names again.`);
+      if (columns?.some((index) => !(index >= 0 && index < width))) throw new ProjectionError('unreadable', 'A selected column does not exist in this file. Read the column names again.');
       if (!columns) {
         send({ type: 'columns', names: record });
         finished = true;

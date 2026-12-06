@@ -211,3 +211,16 @@ test('a failure produces exactly one error and no extract', async () => {
   assert.equal(reply.type, 'error');
   assert.ok(!replies.some((message) => message.type === 'ready'));
 });
+
+test('blank lines: ignored between records, kept as an empty value in a one-column file', async () => {
+  assert.equal((await extract(['A,B\n1,2\n\n3,4\n'], [0])).rows, 2);
+  const single = await extract(['A\n1\n\n3\n'], [0]);
+  assert.equal(single.rows, 3);
+  assert.deepEqual(single.table, [['A'], ['1'], [''], ['3']]);
+  // A long run of blank lines is not an oversized record.
+  assert.equal((await extract(['A,B\n1,2\n' + '\n'.repeat(600_000)], [0])).rows, 1);
+});
+
+test('a selected column that is not in the file is an error, not an empty column', async () => {
+  assert.equal((await run(['A,B\n1,2\n'], { columns: [0, 5] })).code, 'unreadable');
+});

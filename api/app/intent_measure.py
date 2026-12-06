@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 from .conditions import restrict
-from .intent_slots import _aggregates, _groups, _measures
+from .intent_slots import _COUNTING, _aggregates, _groups, _measures
 from .memory import Memory
 from .plans import clarify, plan, step
 from .reading import Reading, Schema
@@ -76,6 +76,10 @@ def _vague_measure(r: Reading, memory: Memory) -> dict | None:
     groups = _groups(r, where, r.schema.categories)
     named = _measures(r, where)
     if where.problem or not groups or any(c in groups for c in named):
+        return None
+    # The prepared plans rank one grouping by one measurement. A count, a second grouping or a condition on the ranked
+    # column ("Is Adelie the heaviest species?") would be dropped from them, so those questions are left unanswered.
+    if r.search(_COUNTING) or r.has("size", "sample", "group") or len(groups) != 1 or any(c.column in groups for c in where.conditions):
         return None
     index, word, order = found
     # "rank the customers by average units, smallest first" is a sort order for a listing, not a question about a measurement.

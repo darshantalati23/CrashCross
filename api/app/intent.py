@@ -1067,10 +1067,11 @@ _GROUPING_ADVERBS = {"daily": "day", "weekly": "week", "monthly": "month", "quar
 def _period_grouping(r: Reading, keys: list[str], inside: set[int]) -> str | None:
     """The unit of "monthly", "per week" or "by year": the question asks for one figure for each period."""
     for i, key in enumerate(keys):  # "average daily rentals by month" groups by month; "daily" describes what is averaged
-        if i not in inside and key in ("per", "each", "every", "by") and keys[i + 1:i + 2] and re.fullmatch(r"(?:day|week|month|quarter|year)s?", keys[i + 1]):
+        if (i not in inside and key in ("per", "each", "every", "by") and keys[i + 1:i + 2] and re.fullmatch(r"(?:day|week|month|quarter|year)s?", keys[i + 1])
+                and keys[i + 2:i + 3] not in (["of"], ["type"], ["types"], ["name"], ["number"])):  # "per day of the week" is no period
             return keys[i + 1].rstrip("s")
-    for i, key in enumerate(keys):
-        if i not in inside and key in _GROUPING_ADVERBS:
+    for i, key in enumerate(keys):  # "average daily rentals" averages days; it does not ask for one figure per day
+        if i not in inside and key in _GROUPING_ADVERBS and not (i and keys[i - 1] in ("average", "avg", "mean", "median", "typical")):
             return _GROUPING_ADVERBS[key]
     return None
 

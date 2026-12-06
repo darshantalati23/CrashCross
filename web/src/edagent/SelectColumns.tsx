@@ -101,7 +101,7 @@ export function SelectColumns({ file, limits, maxBytes, onUpload, onClose }: {
           <li>UTF-8 text only. Windows-1252 and UTF-16 files are refused rather than guessed; re-save them as CSV UTF-8.</li>
           <li>Records may end in CRLF, LF or CR, even mixed in one file. Quoted fields may contain line breaks.</li>
           <li>Every record needs the header’s number of fields. Extra empty fields are ignored; extra non-empty fields and missing fields are refused with the record number.</li>
-          <li>Invalid records are never skipped or repaired.</li>
+          <li>Blank lines are ignored, except in a one-column file, where a blank line is an empty value. Invalid records are never skipped or repaired.</li>
         </ul>
       </details>
       <div className="flex flex-wrap items-end gap-3">

@@ -422,7 +422,8 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
         problems.append("does not look for the lowest values")
     if high and not low and all(_ascending(s) for s in steps):
         problems.append("orders from the lowest instead of the highest")
-    if (found := superlative(r)) and not r.column_list(schema.numeric) and not references_previous(r):
+    if ((found := superlative(r)) and not r.column_list(schema.numeric) and not references_previous(r)
+            and not r.search(r"\bhow many\b|\bcount\b|\bnumber of\b") and not r.has("size", "sample", "group")):
         # "Chunkiest species" names no measurement. The provider's pick is offered first, never run unasked.
         ranked = next((p for p in params if isinstance(p.get("group_by"), str) and p.get("target") in schema.numeric), None)
         if ranked:
@@ -479,16 +480,22 @@ _WORDING = "does not apply part of the question's wording"
 def _averaged_total(r: Reading, steps: list[dict]) -> str | None:
     """A measure that adds up (rentals, units) reported as a mean, when the question names no average: "monthly rentals"
     asks for each month's total, not for the average day. The plan is refused with the reason so it can be corrected."""
-    if any(w.key in AGGREGATES for w in r.words):
+    # Only for measures the dataset documents as totals; "per day", "typical" and "on average" ask for a mean on purpose.
+    if any(w.key in AGGREGATES for w in r.words) or r.search(r"\bper (?:day|row|record|entry)\b|\bon average\b|\btypical|\busual|\bnormal"):
         return None
+    totals = r.schema.language.get("totals") or ()
     for item in steps:
         p = item["params"]
+        chart = item["operation"] == "chart"
+        if chart and p.get("chart_type") not in ("bar", "line"):
+            continue  # a scatter, box or histogram draws the values themselves; nothing is averaged
         for metric in p.get("metrics") or [p]:
             if not isinstance(metric, dict):
                 continue
-            column = metric.get("target") or (p.get("y") if item["operation"] == "chart" else None)
-            summary = metric.get("agg") or ("mean" if item["operation"] == "chart" and column else None)
-            if column and summary in ("mean", "median") and r.schema.additive(column):
+            column = metric.get("target") or (p.get("y") if chart else None)
+            # A chart without "agg" averages only when it groups: bars, or a line with an interval.
+            summary = metric.get("agg") or ("mean" if chart and (p.get("chart_type") == "bar" or p.get("interval")) else None)
+            if column in totals and summary in ("mean", "median"):
                 return f"averages {column}, which adds up, although the question names no average (a total per period was asked)"
     return None
 

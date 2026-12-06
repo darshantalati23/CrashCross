@@ -73,8 +73,9 @@ def _axes(r: Reading) -> dict:
 def _time_interval(r: Reading) -> str | None:
     text = outside_names(r)
     # "average daily rentals by month" groups by month: "daily" only describes what is averaged, so "by month" wins.
-    match = (re.search(r"\b(?:per|by|each|every) (day|week|month|quarter|year)\b", text)
-             or re.search(r"\b(daily|weekly|monthly|quarterly|yearly|annually)\b", text))
+    # "per day of the week" and "by day type" group by a recurring or other column, never by calendar period.
+    match = (re.search(r"\b(?:per|by|each|every) (day|week|month|quarter|year)\b(?! (?:of|type|types|name|number)\b)", text)
+             or re.search(r"(?<!\baverage )(?<!\bavg )(?<!\bmean )(?<!\bmedian )(?<!\btypical )\b(daily|weekly|monthly|quarterly|yearly|annually)\b", text))
     return _INTERVALS[match[1]] if match else None
 
 

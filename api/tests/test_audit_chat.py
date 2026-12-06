@@ -453,3 +453,51 @@ def test_by_month_beats_daily_when_both_words_appear(bike):
     assert reply["plan"]["params"]["interval"] == "month" and reply["plan"]["params"]["agg"] == "mean"
     expected = bike.groupby(bike.date.dt.to_period("M")).cnt.mean().tolist()
     assert [row["value"] for row in table(reply)] == pytest.approx(expected) and len(expected) == 24
+
+
+# ---- found by the independent review of the fixes -------------------------------------------------------------------
+def test_get_n_rows_is_not_read_as_a_filter_on_the_number(penguins, assessment):
+    sid, _ = penguins
+    assert say(sid, "Get 5 penguins with the largest body mass")["type"] == "decline"  # not "body mass equals 5"
+    assert say(assessment, "Get 3 students with highest Total")["type"] == "decline"
+    assert ids(say(assessment, "Who did not get 27 marks?")) == ["0002", "0004"]  # a score after the verb still is one
+
+
+def test_counts_and_other_groupings_are_not_turned_into_measure_questions(penguins):
+    sid, frame = penguins
+    counted = say(sid, "Which species has the largest count?")
+    assert counted["type"] == "answer" and counted["plan"]["params"]["agg"] == "count_rows"
+    for question in ["Which species is the heaviest each year?", "Is Adelie the heaviest species?", "Count penguins of the heaviest species"]:
+        assert say(sid, question)["type"] != "answer", question  # nothing silently dropped from the question
+
+
+def test_that_year_is_not_borrowed_when_the_question_asks_which_year(bike):
+    sid = open_library("bike-test")
+    say(sid, "What were total bicycle rentals in 2011?")
+    reply = say(sid, "Which year had the most rentals, and which month in that year was the busiest?")
+    assert reply["type"] == "decline" and "also asks for" in reply["message"]
+
+
+def test_a_failed_data_follow_up_is_not_off_topic(bike):
+    sid = open_library("bike-test")
+    say(sid, "Average casual rentals by season")
+    say(sid, "Only the busiest ones?")  # names no column, but it is a data question
+    reply = say(sid, "plot it")
+    assert reply["type"] == "decline" and "Only the busiest ones?" in reply["message"]
+
+
+def test_documented_measure_does_not_reach_the_wrong_grouping(bike):
+    sid = open_library("bike-test")
+    for question in ["Total rentals per day of the week", "Total rentals by day type"]:
+        assert say(sid, question)["type"] == "decline", question  # not a daily line chart of 731 points
+    reply = say(sid, "Average daily rentals by season")
+    assert reply["plan"]["params"] == {"group_by": "season", "target": "cnt", "agg": "mean"}
+    assert {row["group"]: row["value"] for row in table(reply)} == pytest.approx(bike.groupby("season").cnt.mean().to_dict())
+
+
+def test_the_total_check_leaves_charts_that_do_not_aggregate_alone(after_two_thousand_eleven):
+    df, overview, memory = after_two_thousand_eleven
+    scatter = {"type": "plan", "operation": "chart", "params": {"chart_type": "scatter", "x": "temp", "y": "cnt"}}
+    assert not review("Show a scatter plot of rentals against temp", scatter, df, overview, memory).problems
+    box = {"type": "plan", "operation": "chart", "params": {"chart_type": "box", "y": "cnt"}}
+    assert not review("Show a box plot of rentals", box, df, overview, memory).problems
