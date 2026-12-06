@@ -8,6 +8,18 @@ then an "unreachable / may be starting up" message with **Try again**. All resea
 secret set in the dashboard), and `ALLOW_BYOK=false`. Without a key, local questions, charts, the automatic analysis and
 reports all work, and nothing is sent to any AI provider.
 
+## EDAgent Phase 5 rollout
+
+Deploy the reviewed branch through the existing Render and Vercel projects after merging. Set Render's
+`ALLOW_BYOK=false` if the live health endpoint reports `ai.byok_allowed: true`. The production service had
+BYOK enabled during the Phase 5 smoke test, while `render.yaml` sets it to false. Keep `DEFAULT_PROVIDER=groq`.
+The existing server-side `GROQ_API_KEY` enables optional AI assistance. Keep the API on one worker and retain
+its current upload and session budgets.
+
+Vercel uses the existing `VITE_EDAGENT_API_URL`. Confirm `/api/health` reports `limits.projection`, then open a catalogue
+dataset, run a chart, download a workflow and open a selected-column CSV session. The frontend build installs the
+pinned CSV parser from its lockfile. The existing hosting and build configuration supports the workflow exports.
+
 ## Deployment source: use a personal GitHub repository
 
 Vercel's documentation is inconsistent about organization repositories on Hobby. The Hobby plan page

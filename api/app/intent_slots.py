@@ -88,9 +88,15 @@ def split_columns(r: Reading, where: Restriction, *, fragment: bool = False) -> 
             at = i + 1
             while at < len(keys) and at not in mentions and keys[at] in _BEFORE_COLUMN:
                 at += 1
-        elif key in ("which", "what") and i + 1 in mentions and keys[end_of(i + 1):end_of(i + 1) + 1] \
-                and keys[end_of(i + 1)] in _HOLDS:
-            at, asked_which = i + 1, True
+        elif key in ("which", "what") and i + 1 in mentions:
+            at = i + 1
+            after = end_of(at)
+            if keys[after:after + 1] and keys[after] in (*_AFTER_COLUMN, "score", "scores"):
+                after += 1
+            if keys[after:after + 1] and keys[after] in _HOLDS:
+                asked_which = True
+            else:
+                continue
         else:
             continue
         while at in mentions and at not in where.subjects:

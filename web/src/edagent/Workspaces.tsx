@@ -24,7 +24,7 @@ export function SavedWorkspaces({ onResumed }: { onResumed: (s: SessionPayload, 
     setError('');
     try {
       const file = w.library ? undefined : new File([w.file!], w.filename);
-      const opened = file ? await api.upload(file) : await api.openDataset(w.library!.id, w.library!.version);
+      const opened = file ? await api.upload(file, undefined, w.projected) : await api.openDataset(w.library!.id, w.library!.version);
       const { skipped, ...restored } = await api.restore(opened.session_id, w.recipe);
       if (!wanted(restored)) return;
       remember(restored.session_id, 'workspace', w.id);
@@ -87,7 +87,8 @@ export function KeepCopy({ s }: { s: SessionPayload }) {
   };
   const save = () => act(async () => {
     const data = dataset ? { library: { id: dataset.id, version: dataset.version } } : { file: file! };
-    const copy = { id: id ?? crypto.randomUUID(), filename: s.filename, savedAt: new Date().toISOString(), ...data, recipe: recipeOf(s) };
+    const copy = { id: id ?? crypto.randomUUID(), filename: s.filename, savedAt: new Date().toISOString(), ...data,
+      projected: s.details.projected === true, recipe: recipeOf(s) };
     await saveWorkspace(copy);
     setId(copy.id);
     setSavedAt(copy.savedAt);

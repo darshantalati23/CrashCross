@@ -35,6 +35,9 @@ _CROSS_ROW = re.compile(r"\b(?:AVERAGE|SUM|COUNT|COUNTA|MEDIAN|MIN|MAX|STDEV\.?S
 _ROW_SUM = re.compile(r"=\s*\$?([A-Z]+)\$?(\d+)\s*\+\s*\$?([A-Z]+)\$?(\d+)\s*", re.I)
 MAX_SAFE_INTEGER = 2**53 - 1
 MAX_COLUMN_NAME = 200
+PROJECTED_ROWS = 1_000_000
+PROJECTED_CELLS = 1_500_000
+PROJECTED_COLUMNS = 20
 
 
 class IngestError(ValueError):
@@ -120,6 +123,34 @@ def _parse_delimited(raw: bytes, ext: str, missing: tuple[str, ...] = ()) -> Par
         raise IngestError("Some rows have more values than the header names. Check the delimiter, or add a name for the extra column.")
     names = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
     return Parsed(df, "TSV" if sep == "\t" else "CSV", {"delimiter": names.get(sep, sep), "encoding": enc})
+
+
+def _parse_projection(raw: bytes) -> Parsed:
+    """Read the browser's UTF-8 CSV extract. Check the cell budget before Pandas allocates it."""
+    try:
+        text = raw.decode("utf-8-sig")
+        if "\0" in text:
+            raise IngestError("The selected columns contain a null character.")
+        with io.StringIO(text, newline="") as source:
+            records = csv.reader(source, strict=True)
+            width = len(next(records, []))
+            if not 1 <= width <= min(PROJECTED_COLUMNS, settings.max_columns):
+                raise IngestError(f"Select between 1 and {min(PROJECTED_COLUMNS, settings.max_columns)} columns.")
+            limit = min(PROJECTED_ROWS, PROJECTED_CELLS // width)
+            rows = 0
+            for rows, record in enumerate(records, 1):
+                if rows > limit:
+                    raise IngestError(f"The extract exceeds the limit of {limit:,} rows for {width} selected columns.")
+                if len(record) != width:
+                    raise IngestError(f"Data row {rows:,} does not match the extract header.")
+            source.seek(0)
+            df = pd.read_csv(source, dtype=str, keep_default_na=False, na_values=[""], skip_blank_lines=False)
+    except (UnicodeError, csv.Error, pd.errors.ParserError) as error:
+        raise IngestError(f"Could not read the UTF-8 CSV extract: {str(error)[:160]}") from None
+    if len(df) != rows:
+        raise IngestError("The extract could not be read without changing its row count.")
+    return Parsed(df, "CSV", {"delimiter": "comma", "encoding": "utf-8", "projected": True},
+                  ["Selected columns were extracted in the browser. Analysis uses all extracted records on the server."])
 
 
 def _cell(value):
@@ -291,6 +322,7 @@ def _audit_excel(raw: bytes, sheet: str, df: pd.DataFrame, formulas: bool) -> di
 
 def _tidy(p: Parsed) -> Parsed:
     df = p.df
+    projected = p.details.get("projected", False)
     # Column names: strings, stripped, unique, never empty.
     seen: set[str] = set()
     cols = []
@@ -308,7 +340,7 @@ def _tidy(p: Parsed) -> Parsed:
         p.notes.append("Column names adjusted to be unique and non-empty: " + "; ".join(renamed[:10]) + ("…" if len(renamed) > 10 else "") + ".")
     raw_count = len(df)
     repeated = pd.Series(False, index=df.index)
-    if len(cols) > 1:
+    if len(cols) > 1 and not projected:
         # Narrow the candidates column by column: almost every row drops out at the first one.
         rows = np.arange(len(df))
         for position, name in enumerate(cols):
@@ -319,19 +351,22 @@ def _tidy(p: Parsed) -> Parsed:
         repeated.iloc[rows] = True
     structure = p.details.setdefault("structure", {"excluded_rows": [], "derived_missing_cells": []})
     structure["excluded_rows"].extend({"row": int(i) + 2, "reason": "Repeated column headers suggest a new table block."} for i in df.index[repeated.fillna(False)])
-    keep = df.notna().any(axis=1)
-    if blank := int((~keep).sum()):
-        p.notes.append(f"{blank:,} entirely blank row{'s were' if blank > 1 else ' was'} left out.")
-    df = df.loc[keep].copy()
+    # In an extract, a record can have values exclusively in columns that were left out.
+    if not projected:
+        keep = df.notna().any(axis=1)
+        if blank := int((~keep).sum()):
+            p.notes.append(f"{blank:,} entirely blank row{'s were' if blank > 1 else ' was'} left out.")
+            df = df.loc[keep].copy(deep=False)
     if df.empty or len(df.columns) == 0:
         raise IngestError("No data rows were found in the file.")
-    if len(df) > settings.max_rows:
+    if not projected and len(df) > settings.max_rows:
         raise IngestError(f"The file has more than {settings.max_rows:,} rows, the limit for this service.")
     if len(df.columns) > settings.max_columns:
         raise IngestError(f"The file has {len(df.columns)} columns; the limit is {settings.max_columns}.")
     conversions, preserved, large_integers, ambiguous_dates = [], [], [], []
-    repeated_values = df.loc[repeated[repeated].index].copy()
-    df = df.drop(index=repeated_values.index)
+    repeated_values = df.loc[repeated[repeated].index]
+    if not repeated_values.empty:
+        df = df.drop(index=repeated_values.index)
     for c in df.columns:
         s = df[c]
         if s.dtype != object:
@@ -391,6 +426,8 @@ def _tidy(p: Parsed) -> Parsed:
     df.attrs["derived_missing_cells"] = structure.pop("derived_missing_cells")
     structure["derived_values_omitted"] = len(df.attrs["derived_missing_cells"])
     p.df = df
+    if projected:
+        p.details["selected_columns"] = cols
     p.details["import_audit"] = {"parsed_rows": raw_count, "imported_rows": len(df), "empty_rows_omitted": raw_count - len(df),
                                  "renamed_columns": renamed, "type_conversions": conversions, "leading_zero_columns": preserved,
                                  "large_integer_columns": large_integers,
@@ -448,7 +485,8 @@ def analysis_view(df: pd.DataFrame, *, include_structural: bool = False) -> pd.D
     return with_dates(view)
 
 
-def parse_upload(filename: str, raw: bytes, sheet: str | None = None, missing: tuple[str, ...] = ()) -> Parsed:
+def parse_upload(filename: str, raw: bytes, sheet: str | None = None, missing: tuple[str, ...] = (),
+                 *, projected: bool = False) -> Parsed:
     """`missing` names extra markers of an empty cell in a delimited file whose documentation defines them."""
     ext = _ext(filename)
     if ext not in SUPPORTED_EXTENSIONS:
@@ -459,7 +497,11 @@ def parse_upload(filename: str, raw: bytes, sheet: str | None = None, missing: t
         raise IngestError("The file is empty.")
     if len(raw) > settings.max_upload_bytes:
         raise IngestError(f"The file is larger than the {settings.max_upload_mb} MB limit.")
-    if ext in {".csv", ".tsv", ".txt"}:
+    if projected:
+        if ext != ".csv" or sheet:
+            raise IngestError("Selected-column extracts must be CSV files.")
+        p = _parse_projection(raw)
+    elif ext in {".csv", ".tsv", ".txt"}:
         p = _parse_delimited(raw, ext, missing)
     elif ext == ".json":
         p = _parse_json(raw)

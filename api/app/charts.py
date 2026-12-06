@@ -549,3 +549,23 @@ def build_chart(df: pd.DataFrame, spec: dict[str, Any]) -> dict:
         "rows_used": int(used),
         "notes": chart.notes,
     }
+
+
+def draw_chart(df: pd.DataFrame, overview: dict, spec: dict, scope: dict | None) -> dict:
+    """Apply chart populations identically in the workspace and in exported workflows."""
+    from .ingest import analysis_view
+    from .scope import describe, narrow, scoped, stamp
+
+    df, overview = scoped(df, overview, scope)
+    view = analysis_view(df, include_structural=spec.get("include_structural", False))
+    structural = len(df) - len(view)
+    mode = spec.get("filter_mode", "all")
+    view, applied, notes = narrow(view, overview, spec.get("filters"), mode)
+    if applied:
+        spec = {**spec, "filters": applied}
+        notes.append(f"Chart filters: {describe(applied, mode)} ({len(view):,} rows).")
+    if structural:
+        notes.append(f"{structural} structural row(s) excluded from the chart.")
+    result = build_chart(view, spec)
+    result["notes"][:0] = notes
+    return stamp(result, scope)

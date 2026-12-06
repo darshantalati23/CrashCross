@@ -61,7 +61,10 @@ export interface Health {
     default_provider?: string; default_models?: Record<string, string>;
     providers: ProviderInfo[];
   };
-  limits: { max_upload_mb: number; max_rows: number; max_columns: number; session_ttl_minutes: number; supported_extensions: string[] };
+  limits: {
+    max_upload_mb: number; max_rows: number; max_columns: number; session_ttl_minutes: number; supported_extensions: string[];
+    projection?: { rows: number; cells: number; columns: number };
+  };
 }
 
 export interface ColumnInfo {
@@ -265,7 +268,8 @@ export interface SessionPayload {
 }
 
 export type ReportDepth = 'quick' | 'detailed';
-export type ExportKind = 'report.html' | 'results.json' | 'bundle.zip' | 'cleaned.csv' | 'history.json';
+export type ExportKind = 'report.html' | 'results.json' | 'bundle.zip' | 'cleaned.csv' | 'history.json'
+  | 'analysis.py' | 'analysis.ipynb' | 'workflow.json' | 'analysis.zip';
 
 /** A JSON request to one session. Cleaning rebuilds tables, which is slow on the free server for large files. */
 const post = <T,>(sid: string, path: string, body: object) => request<T>(`/api/sessions/${encodeURIComponent(sid)}/${path}`, {
@@ -275,10 +279,11 @@ const post = <T,>(sid: string, path: string, body: object) => request<T>(`/api/s
 export const api = {
   health: (options?: { timeoutMs?: number; signal?: AbortSignal }) =>
     request<Health>('/api/health', { timeoutMs: options?.timeoutMs ?? 95_000, signal: options?.signal }),
-  upload: (file: File, sheet?: string) => {
+  upload: (file: File, sheet?: string, projected = false) => {
     const fd = new FormData();
     fd.append('file', file);
     if (sheet) fd.append('sheet', sheet);
+    if (projected) fd.append('projected', 'true');
     // Reading a large file is slow on the free server: in simulation a workbook near the size limit took five minutes.
     return request<SessionPayload>('/api/sessions', { method: 'POST', body: fd, timeoutMs: 360_000 });
   },

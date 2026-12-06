@@ -18,6 +18,7 @@ export interface Recipe {
 export interface Workspace {
   id: string; filename: string; savedAt: string; recipe: Recipe;
   file?: Blob;                                  // an uploaded file
+  projected?: boolean;                          // uploaded CSV contains all records of selected columns
   library?: { id: string; version: string };    // or a catalogue dataset, fetched again on resume
 }
 

@@ -10,6 +10,7 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
+    "csv-parse": "6.1.0",
     "lucide-react": "^0.460.0",
     "pdfjs-dist": "^4.10.38",
     "plotly.js-cartesian-dist-min": "^2.35.2",

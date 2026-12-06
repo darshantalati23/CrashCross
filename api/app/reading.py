@@ -245,7 +245,7 @@ class Reading:
                         continue
                     # "Wines with alcohol above 13" names rows, not the "diluted wines" column that holds the word.
                     follows = self.words[i + 1].key if n == 1 and i + 1 < len(self.words) else ""
-                    if follows in ("with", "that", "who", "whose", "having") and len(named) > 1 and keys[0].endswith("s"):
+                    if follows in ("with", "that", "who", "whose", "having", "split") and len(named) > 1 and keys[0].endswith("s"):
                         self.consume(i, i + 1)
                         continue
                     if n > 1 and all(k in FILLER | KEYWORDS for k in keys):

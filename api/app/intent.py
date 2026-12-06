@@ -558,6 +558,8 @@ def _group(r: Reading, memory: Memory) -> dict | None:
     # "How does East compare by section?" shows every section; "by section for East" shows East.
     reference = r.has(*_COMPARE) or r.search(r"\b(?:other|others|rest)\b")
     extra: dict = where.params(skip=set(groups) - set(paired) if reference else set())
+    if not top and split and r.search(r"^\s*(?:which|what)\b") and (direction := ranked_direction(r)):
+        top = ("bottom" if direction == "asc" else "top", 1)
     if top:
         extra.update(top_n=top[1], order="asc" if top[0] == "bottom" else "desc")
     ranked = bool(top or r.search(_RANKING))
@@ -616,6 +618,20 @@ def _describe(r: Reading, memory: Memory) -> dict | None:
 FOLLOW_UP_OPENING = re.compile(r"(?:and|what about|how about|now|also|only|just|for|by|in|exclude|excluding|except|without|but|make (?:it|that)|sort)\b")
 _ASCENDING = r"\b(?:smallest|lowest|fewest|least|bottom) first\b|\bascending\b"
 _DESCENDING = r"\b(?:largest|biggest|highest|most|top) first\b|\bdescending\b"
+
+
+def ranked_direction(r: Reading) -> str | None:
+    # An explicit direction settles subjective wording such as "worst (highest)".
+    words = {word.key for i, word in enumerate(r.words) if not r.used[i]}
+    high = bool(words & {"highest", "largest", "greatest"})
+    low = bool(words & {"lowest", "smallest", "fewest"})
+    if high == low:
+        return None
+    return "desc" if high else "asc"
+
+
+def references_previous(r: Reading) -> bool:
+    return bool(_pointing_back(r) or _closing_that(r) or r.search(r"\b(?:break|split) (?:that|it) down\b"))
 
 
 def lifted(r: Reading, filters: list[dict]) -> set[str]:
@@ -800,10 +816,13 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     operation = memory.query["operation"]
     if operation not in ("aggregate", "group_aggregate", "associations", "bin_counts", "rank", "share"):
         return None
+    if operation == "group_aggregate" and _pointing_back(r) == "their":
+        return None  # "their average" could refer to the leading group or everyone in the grouped result
     regrouped = False
     sorting = "asc" if r.search(_ASCENDING) else "desc" if r.search(_DESCENDING) else None
     short = len(r.words) <= 7 and (sorting or r.has("instead", "only", "ones"))
-    if not (FOLLOW_UP_OPENING.match(r.low) or short):
+    related = references_previous(r)
+    if not (FOLLOW_UP_OPENING.match(r.low) or short or related):
         return None
     params = dict(memory.query["params"])
     if len(params.get("metrics") or []) == 1:  # an AI plan may write one summary as a list; it changes the same way
@@ -817,6 +836,12 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
         params = {k: v for k, v in params.items() if k not in banding.KEYS} | binning
         changed = True
     top = top_count(r)
+    if not top and related and operation == "group_aggregate" and r.search(r"^\s*which\b"):
+        if direction := ranked_direction(r):
+            top = ("bottom" if direction == "asc" else "top", 1)
+            r.consume_words("highest", "largest", "greatest", "lowest", "smallest", "fewest")
+    if related and r.search(r"\b(?:break|split) (?:that|it) down\b"):
+        r.consume_words("break", "down")
     if sorting:
         r.consume_words("first", "smallest", "lowest", "fewest", "least", "largest", "biggest", "highest", "most", "top", "bottom", "sort")
     found = comparisons(r)
@@ -1271,8 +1296,8 @@ def local_plan(question: str, df, overview: dict, memory: Memory, *, offer_value
         revised = re.sub(r"(?i)[?,.]\s*(?:please )?list them[.!?]*\s*$", "", revised)
     reading = Reading(revised, schema)
     reading.fix_keywords()
-    if memory.unanswered and (word := _pointing_back(reading) or _closing_that(reading)):
-        return decline(f"The message before this one was not answered, so I can't tell what “{word}” refers to. "
+    if memory.unanswered and references_previous(reading):
+        return decline("The message before this one was not answered, so I can't tell what the follow-up refers to. "
                        "Please say it in full.")
     if limited := _unsupported(reading.copy(), memory):
         return limited
