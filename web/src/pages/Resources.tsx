@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { BookOpen, Database, FileCode2, Download, ExternalLink, Library } from 'lucide-react';
+import { BookOpen, Database, FileCode2, Download, ExternalLink, Library, Presentation } from 'lucide-react';
 import { DATA_BASE, useJson } from '../lib/data';
 import { Badge, ErrorNote, Spinner } from '../components/ui';
 
@@ -52,6 +52,39 @@ const groups = [
   ['figure_data', 'Chart data'], ['tables', 'Descriptive and supporting data'], ['statistics', 'Statistical models and tests'],
   ['spatial', 'Fixed-grid maps and coordinate screening'], ['model_metrics', 'Model evaluation and calibration'],
 ];
+
+// Static files in web/public/presentations. The HTML deck is self-contained, so it opens standalone in a new tab
+// (no site chrome); the PDFs are offered as downloads.
+const PRESENTATIONS_BASE = '/presentations';
+const decks = [
+  { file: '8B_Presentation_Final.html', title: 'Final presentation', kind: 'HTML', size: '3.1 MB', open: true },
+  { file: '8B_Presentation_Final.pdf', title: 'Final presentation', kind: 'PDF', size: '3.5 MB', open: false },
+  { file: '8B_Presentation_35_Slides.pdf', title: 'Presentation, 35-slide version', kind: 'PDF', size: '1.8 MB', open: false },
+];
+
+function Presentations() {
+  return (
+    <ul className="space-y-3">
+      {decks.map(({ file, title, kind, size, open }) => (
+        <li className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-paper-line bg-paper/60 p-3.5" key={file}>
+          <span className="font-semibold text-ink">
+            {title} <span className="font-mono text-xs font-normal text-ink-soft">{kind} · {size}</span>
+          </span>
+          {open ? (
+            <a className="btn-primary" href={`${PRESENTATIONS_BASE}/${file}`} target="_blank" rel="noreferrer">
+              <ExternalLink aria-hidden className="h-4 w-4" /> Open in a new tab
+              <span className="sr-only"> (opens the slides on their own page)</span>
+            </a>
+          ) : (
+            <a className="btn-secondary" href={`${PRESENTATIONS_BASE}/${file}`} download>
+              <Download aria-hidden className="h-4 w-4" /> Download PDF
+            </a>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function SupportingData() {
   const { data, loading, error } = useJson<SiteManifest>('site_manifest.json');
@@ -137,6 +170,10 @@ export function ResourcesPage() {
               <li><Link className="link" to="/appendices#sec-H">Appendix H</Link> describes the platform and EDAgent.</li>
               <li><Link className="link" to="/report?page=68">References in the final report</Link></li>
             </ul>
+          </Card>
+
+          <Card num="05" icon={Presentation} title="Presentations" tag="Group B8 · slides">
+            <Presentations />
           </Card>
         </div>
       </div>
