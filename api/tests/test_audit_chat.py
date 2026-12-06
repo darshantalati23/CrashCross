@@ -36,6 +36,9 @@ def isolated_library(monkeypatch):
     monkeypatch.setattr(library, "_transport", httpx.MockTransport(lambda request: pytest.fail(f"unexpected request {request.url}")))
     library._cache.clear()
     library._locks.clear()
+    yield
+    library._cache.clear()  # a downloaded test file must not linger for the tests that follow
+    library._locks.clear()
 
 
 def open_library(dataset_id: str) -> str:
@@ -441,3 +444,12 @@ def test_a_destructive_or_ambiguous_clarification_is_never_assumed_after_repeate
     for _ in range(MAX_REPEATS + 1):
         reply = say(sid, "yes")
     assert reply["type"] != "answer"
+
+
+def test_by_month_beats_daily_when_both_words_appear(bike):
+    """"Average daily rentals by month" is one mean per month (24 of them), not a daily series."""
+    sid = open_library("bike-test")
+    reply = say(sid, "Plot the average daily rentals by month.")
+    assert reply["plan"]["params"]["interval"] == "month" and reply["plan"]["params"]["agg"] == "mean"
+    expected = bike.groupby(bike.date.dt.to_period("M")).cnt.mean().tolist()
+    assert [row["value"] for row in table(reply)] == pytest.approx(expected) and len(expected) == 24
