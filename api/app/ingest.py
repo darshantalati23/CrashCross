@@ -356,7 +356,7 @@ def _tidy(p: Parsed) -> Parsed:
         keep = df.notna().any(axis=1)
         if blank := int((~keep).sum()):
             p.notes.append(f"{blank:,} entirely blank row{'s were' if blank > 1 else ' was'} left out.")
-            df = df.loc[keep]
+            df = df.loc[keep].copy(deep=False)
     if df.empty or len(df.columns) == 0:
         raise IngestError("No data rows were found in the file.")
     if not projected and len(df) > settings.max_rows:

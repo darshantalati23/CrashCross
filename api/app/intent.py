@@ -816,6 +816,8 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
     operation = memory.query["operation"]
     if operation not in ("aggregate", "group_aggregate", "associations", "bin_counts", "rank", "share"):
         return None
+    if operation == "group_aggregate" and _pointing_back(r) == "their":
+        return None  # "their average" could refer to the leading group or everyone in the grouped result
     regrouped = False
     sorting = "asc" if r.search(_ASCENDING) else "desc" if r.search(_DESCENDING) else None
     short = len(r.words) <= 7 and (sorting or r.has("instead", "only", "ones"))

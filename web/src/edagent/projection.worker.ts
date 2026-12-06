@@ -25,7 +25,8 @@ const cell = (value: string) => value === '' || /[,"\r\n]/.test(value)
 interface CsvStream {
   on(event: 'error', callback: (error: Error) => void): void;
   on(event: 'data', callback: (data: { record: string[]; info: { bytes: number } }) => void): void;
-  write(text: string): void;
+  on(event: 'end', callback: () => void): void;
+  write(text: string, callback: () => void): void;
   end(text: string): void;
 }
 
@@ -51,8 +52,11 @@ self.onmessage = async ({ data }: MessageEvent<ProjectionRequest>) => {
   };
 
   let failure: Error | undefined;
-  parser.on('error', (error: Error) => { failure = error; });
-  parser.on('data', ({ record, info }) => {
+  const ended = new Promise<void>((resolve) => {
+    parser.on('end', resolve);
+    parser.on('error', (error) => { failure = error; resolve(); });
+  });
+  const addRecord = ({ record, info }: { record: string[]; info: { bytes: number } }) => {
     if (done) return;
     lastRecordEnd = info.bytes;
     if (!width) {
@@ -73,13 +77,22 @@ self.onmessage = async ({ data }: MessageEvent<ProjectionRequest>) => {
       characters += line.length;
       if (characters >= CHUNK || pending.length >= 4096) flush();
     }
+  };
+  parser.on('data', (data) => {
+    try {
+      addRecord(data);
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error('Could not read the record.');
+      done = true;
+    }
   });
 
   try {
     for (let offset = 0; offset < file.size && !done; offset += CHUNK) {
       const chunk = new Uint8Array(await file.slice(offset, offset + CHUNK).arrayBuffer());
       // Streaming the decoder keeps multibyte characters that cross a chunk boundary intact.
-      parser.write(decoder.decode(chunk, { stream: true }));
+      const decoded = decoder.decode(chunk, { stream: true });
+      await new Promise<void>((resolve) => parser.write(decoded, resolve));
       if (failure) throw failure;
       // The parser's character limit only counts fields. Also cap records made of empty delimiters.
       if (!done && offset + chunk.length - lastRecordEnd > CHUNK * 2) throw new Error('A record exceeds the supported size.');
@@ -87,6 +100,7 @@ self.onmessage = async ({ data }: MessageEvent<ProjectionRequest>) => {
     }
     if (done) return;
     parser.end(decoder.decode());
+    await ended;
     if (failure) throw failure;
     if (done) return;
     if (!width || !rows) throw new Error('No data records were found.');
