@@ -109,6 +109,11 @@ def _parse_delimited(raw: bytes, ext: str, missing: tuple[str, ...] = ()) -> Par
     text, enc = _decode(raw)
     if not text.strip():
         raise IngestError("The file is empty.")
+    # pandas' C parser ends a cell at a null character, so "x\0y" would silently load as "x". Refuse it, as the
+    # selected-column extract does, instead of changing a value (a UTF-16 file without a byte-order mark lands here too).
+    if "\0" in text:
+        raise IngestError("The file contains a null character, which is not valid in delimited text. "
+                          "Check the file's encoding or remove the character.")
     sep = "\t" if ext == ".tsv" else _delimiter(text)
     width = _header_width(text, sep)
     try:

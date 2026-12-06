@@ -95,8 +95,10 @@ def compute(path):
                 raise ValueError("The chart used a different population from the recorded chart.")
             computed = [result]
         else:
+            # The live chat hands run_operation the scoped table as it is: the operation removes structural rows
+            # itself and counts them in its evidence. Removing them here first would change rows_searched
+            # (and lookup_rows, which includes them), so a workbook with summary rows could not be replayed.
             view, profile = scope.scoped(table, overview, applied)
-            view = ingest.analysis_view(view)
             computed = []
             for item, evidence in zip(entry["steps"], entry["populations"], strict=True):
                 result = run_operation(item["operation"], view, profile, item["params"])
