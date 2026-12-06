@@ -56,6 +56,10 @@ class Session:
     cleaning: Any = None            # cleaning.Cleaning once a change has been applied
     previews: dict = field(default_factory=dict)  # changes shown to the user and waiting; see cleaning.py
     suggested: tuple | None = None  # the last suggested fixes and the versions they were found for
+    workflow: list[tuple[dict, int]] = field(default_factory=list)
+    workflow_versions: dict[str, tuple[dict, int]] = field(default_factory=dict)
+    workflow_omitted: int = 0
+    workflow_bytes: int = 0
 
     def touch(self) -> None:
         self.last_access = time.time()
@@ -118,7 +122,9 @@ class SessionStore:
     def memory_mb(self) -> float:
         with self._lock:
             return sum(s.frame_bytes + sum(s.result_sizes) + (len(s.report[1]) if s.report else 0)
-                       + (s.last_search[2].nbytes if s.last_search else 0) for s in self._s.values()) / 1e6
+                       + (s.last_search[2].nbytes if s.last_search else 0)
+                       + s.workflow_bytes
+                       for s in self._s.values()) / 1e6
 
     def trim(self, limit_mb: float, max_sessions: int | None = None, keep: Session | None = None) -> None:
         """Drop the sessions idle longest until what is held fits the limits. `keep` is never dropped."""

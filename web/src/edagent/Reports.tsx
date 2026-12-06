@@ -116,6 +116,12 @@ const EXPORTS: [ExportKind, string, string][] = [
   ['bundle.zip', 'ZIP', 'The HTML export, results JSON, the column profile and every result table as CSV.'],
   ['results.json', 'JSON', 'Overview, global filters, chart specifications, tables and chat answers.'],
 ];
+const REPRODUCIBLE: [ExportKind, string, string][] = [
+  ['analysis.zip', 'workflow ZIP', 'Python script, Jupyter notebook, manifest, dependencies and instructions.'],
+  ['analysis.py', 'Python script', 'Recompute the tables and chart data from the recorded input.'],
+  ['analysis.ipynb', 'Jupyter notebook', 'Run and inspect the workflow one cell at a time.'],
+  ['workflow.json', 'manifest', 'Inspect dataset checksums, versions, confirmed steps and calculation parameters.'],
+];
 
 function SessionExport({ s }: { s: SessionPayload }) {
   const [busy, setBusy] = useState<ExportKind | null>(null);
@@ -133,6 +139,18 @@ function SessionExport({ s }: { s: SessionPayload }) {
   };
   const charts = s.results.filter((r) => r.kind === 'chart').length;
   const chats = s.results.filter((r) => r.kind === 'chat').length;
+  const downloads = (items: [ExportKind, string, string][]) => (
+    <ul className="space-y-2.5">
+      {items.map(([kind, label, description]) => (
+        <li key={kind} className="flex flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 flex-1 basis-60 text-sm text-ink-soft">{description}</p>
+          <button type="button" className="btn-secondary w-48 justify-center" disabled={!!busy} onClick={() => download(kind)}>
+            <Download aria-hidden className="h-4 w-4" /> {busy === kind ? 'Preparing…' : `Download ${label}`}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <section aria-labelledby="session-export" className="plate space-y-3 p-5">
       <div className="border-b border-paper-line pb-3">
@@ -142,16 +160,15 @@ function SessionExport({ s }: { s: SessionPayload }) {
           <strong className="text-ink">{chats} chat answer(s)</strong>. AI-written text is labelled separately from computed values.
         </p>
       </div>
-      <ul className="space-y-2.5">
-        {[...(s.cleaning?.history.length ? CLEANED : []), ...EXPORTS].map(([kind, label, description]) => (
-          <li key={kind} className="flex flex-wrap items-center justify-between gap-3">
-            <p className="min-w-0 flex-1 basis-60 text-sm text-ink-soft">{description}</p>
-            <button type="button" className="btn-secondary w-44 justify-center" disabled={!!busy} onClick={() => download(kind)}>
-              <Download aria-hidden className="h-4 w-4" /> {busy === kind ? 'Preparing…' : `Download ${label}`}
-            </button>
-          </li>
-        ))}
-      </ul>
+      {downloads([...(s.cleaning?.history.length ? CLEANED : []), ...EXPORTS])}
+      <div className="space-y-3 border-t border-paper-line pt-3">
+        <h4 className="font-serif text-lg font-semibold text-ink">Export reproducible analysis</h4>
+        <p className="text-sm text-ink-soft">
+          Use {s.details.projected ? 'the selected-column CSV extract' : 'the same input file'} to rerun confirmed cleaning and recent
+          charts and Chat calculations. The workflow excludes source data and can contain private filter or cleaning values.
+        </p>
+        {downloads(REPRODUCIBLE)}
+      </div>
       {error && <ErrorNote>{error}</ErrorNote>}
     </section>
   );

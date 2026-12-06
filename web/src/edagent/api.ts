@@ -268,7 +268,8 @@ export interface SessionPayload {
 }
 
 export type ReportDepth = 'quick' | 'detailed';
-export type ExportKind = 'report.html' | 'results.json' | 'bundle.zip' | 'cleaned.csv' | 'history.json';
+export type ExportKind = 'report.html' | 'results.json' | 'bundle.zip' | 'cleaned.csv' | 'history.json'
+  | 'analysis.py' | 'analysis.ipynb' | 'workflow.json' | 'analysis.zip';
 
 /** A JSON request to one session. Cleaning rebuilds tables, which is slow on the free server for large files. */
 const post = <T,>(sid: string, path: string, body: object) => request<T>(`/api/sessions/${encodeURIComponent(sid)}/${path}`, {

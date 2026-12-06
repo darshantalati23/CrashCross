@@ -22,8 +22,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import pandas as pd
 
-from . import chat as chat_mod, cleaning, cleaning_intent, library
-from .charts import ChartError, build_chart
+from . import chat as chat_mod, cleaning, cleaning_intent, library, reproduce, workflow
+from .charts import ChartError, draw_chart
 from .config import settings
 from .eda import overview_highlights, suggestions
 from .eda_report import build_report
@@ -37,7 +37,7 @@ from .transforms import MAX_STEPS as MAX_CLEANING_STEPS, TransformError, run as 
 from .filters import NeedsChoice
 from .operations import OpError, search_entity
 from .report import bundle_zip, cleaned_csv, history_json, html_report, results_json
-from .scope import build as build_scope, describe, narrow, public as public_scope, scoped, stamp
+from .scope import build as build_scope, public as public_scope, scoped, stamp
 from .sessions import store
 from .util import Busy, calculate, clean, limiter
 
@@ -206,11 +206,13 @@ def _session_payload(s) -> dict:
 
 def _save(s, result: dict) -> dict:
     try:
-        return store.save(s, result)
+        saved = store.save(s, result)
     except MemoryError as exc:
         _err(413, "result_too_large", str(exc))
     except LookupError as exc:
         _err(404, "session_not_found", str(exc))
+    workflow.analysis(s, saved)
+    return saved
 
 
 @app.get("/api/health")
@@ -237,7 +239,8 @@ async def _open_session(name: str, read, sheet: str | None = None, *, missing: t
             gc.collect()  # buffers left by earlier files sit in reference cycles until a collection
             raw = await read()  # inside the lock: waiting uploads stay on disk
             checksum = hashlib.sha256(raw).hexdigest()
-            parsed = await calculate(parse_upload, name, raw, sheet, missing, projected=projected)
+            options = {"projected": True} if projected else {}
+            parsed = await calculate(parse_upload, name, raw, sheet, missing, **options)
             view = await calculate(analysis_view, parsed.df)
             inspected = await calculate(build_overview, view)
             parsed.df.attrs["roles"] = {**{c["name"]: c["kind"] for c in inspected["column_info"]}, **(documented or {})}
@@ -406,27 +409,15 @@ async def set_filters(sid: str, body: FiltersIn):
 async def _draw(s, spec: dict, use_global: bool) -> dict:
     """A chart of the session's table under the global filters and the chart's own."""
     scope = s.scope if use_global else None
-    df, overview = scoped(s.df, s.overview, scope)
-    view = await calculate(analysis_view, df, include_structural=spec.get("include_structural", False))
-    structural = len(df) - len(view)
-    mode = spec.get("filter_mode", "all")
-    view, applied, notes = await calculate(narrow, view, overview, spec.get("filters"), mode)
-    if applied:
-        spec = {**spec, "filters": applied}
-    result = await calculate(build_chart, view, spec)
-    result["notes"][:0] = notes
-    if applied:
-        result["notes"].append(f"Chart filters: {describe(applied, mode)} ({len(view):,} rows).")
-    if structural:
-        result["notes"].append(f"{structural} structural row(s) excluded from the chart.")
-    stamp(result, scope)
+    result = await calculate(draw_chart, s.df, s.overview, spec, scope)
     return {**result, "global_filters": use_global, "schema_version": s.schema_version}
 
 
 async def _run_saved(s, plan: dict) -> dict:
     """Run the steps of a saved answer on the rows now in view. No AI is involved."""
     steps = check_steps(steps_of(plan))
-    results, executed, notes, needs = await chat_mod.run_steps(steps, *scoped(s.df, s.overview, s.scope))
+    df, overview = scoped(s.df, s.overview, s.scope)
+    results, executed, notes, needs = await chat_mod.run_steps(steps, await calculate(analysis_view, df), overview)
     if needs or not results:
         raise ValueError((needs or {}).get("message", "This result can no longer be computed."))
     results[0]["notes"][:0] = notes
@@ -450,9 +441,11 @@ async def recompute(sid: str, rid: str):
         except ValueError as e:  # chart, query and step errors
             _err(422, "cannot_recompute", str(e))
         try:
-            return s.replace_result(rid, changes)
+            updated = s.replace_result(rid, changes)
         except MemoryError as exc:
             _err(413, "result_too_large", str(exc))
+        workflow.analysis(s, updated)
+        return updated
 
 
 @app.delete("/api/sessions/{sid}")
@@ -540,6 +533,7 @@ async def chart(sid: str, spec: ChartSpec):
         except (ChartError, OpError) as e:
             _err(422, "invalid_chart", str(e))
         if not spec.save:
+            workflow.analysis(s, res)
             return res
         saved = _save(s, res)
         return {**saved, "retained_result_ids": [result["id"] for result in s.results]}
@@ -593,7 +587,7 @@ async def _prepare(s, steps: list[dict]) -> dict:
     return cleaning.remember_preview(s, prepared)
 
 
-async def _change(s, build) -> dict:
+async def _change(s, build, action: str = "apply") -> dict:
     """Swap in a new working table and its history together; if building it fails, nothing changes.
 
     `build` runs on a worker and returns (table, profile, role settings lost, history, undone, renames).
@@ -610,6 +604,7 @@ async def _change(s, build) -> dict:
     s.cleaning = state if history or undone else None  # after a reset there is nothing left to remember
     warnings = cleaning.commit(s, table, overview, mapping)
     store.measure(s, source)
+    workflow.record(s, {"kind": "preparation", "action": action}, scope=s.scope)
     if lost:
         warnings.append(f"The role you chose for {', '.join(lost)} no longer fits and was removed.")
     return {**_session_payload(s), "warning": " ".join(warnings) or None}
@@ -681,7 +676,7 @@ async def undo_cleaning(sid: str, body: HistoryIn):
         last, remaining = state.history[-1], state.history[:-1]
         back = {new: old for old, new in last["renamed"].items()}
         roles = {**last["lost_roles"], **{back.get(c, c): r for c, r in s.df.attrs.get("role_overrides", {}).items()}}
-        return await _change(s, lambda: (*cleaning.rebuild(state.source, remaining, roles), remaining, [*state.undone, last], back))
+        return await _change(s, lambda: (*cleaning.rebuild(state.source, remaining, roles), remaining, [*state.undone, last], back), "undo")
 
 
 @app.post("/api/sessions/{sid}/transforms/redo")
@@ -699,7 +694,7 @@ async def redo_cleaning(sid: str, body: HistoryIn):
             table, _ = run_cleaning(cleaning.working(s), again["steps"], guard=False)
             return table, build_overview(table), [], [*state.history, again], waiting, again["renamed"]
 
-        return await _change(s, build)
+        return await _change(s, build, "redo")
 
 
 @app.post("/api/sessions/{sid}/transforms/reset")
@@ -718,7 +713,7 @@ async def reset_cleaning(sid: str, body: HistoryIn):
             undo = {new: old for old, new in item["renamed"].items()}
             back = {**undo, **{k: undo.get(v, v) for k, v in back.items()}}
         roles = state.source.attrs.get("role_overrides", {})
-        return await _change(s, lambda: (*cleaning.rebuild(state.source, [], roles), [], [], back))
+        return await _change(s, lambda: (*cleaning.rebuild(state.source, [], roles), [], [], back), "reset")
 
 
 MAX_RESTORED, RESTORE_SECONDS = 30, 45
@@ -993,6 +988,12 @@ EXPORTS = {
     "bundle.zip": ("application/zip", bundle_zip),
     "history.json": ("application/json", lambda s: history_json(s).encode()),
 }
+WORKFLOW_EXPORTS = {
+    "workflow.json": "application/json",
+    "analysis.py": "text/x-python; charset=utf-8",
+    "analysis.ipynb": "application/x-ipynb+json",
+    "analysis.zip": "application/zip",
+}
 
 
 @app.get("/api/sessions/{sid}/export/{kind}")
@@ -1005,6 +1006,10 @@ async def export(sid: str, kind: str):
         base = re.sub(r"\.[^.]+$", "", s.filename) or "dataset"
         return StreamingResponse(cleaned_csv(table), media_type="text/csv; charset=utf-8",
                                  headers={"Content-Disposition": f'attachment; filename="edagent_{base}_cleaned.csv"'})
+    if kind in WORKFLOW_EXPORTS:
+        async with s.chat_lock:
+            output = await calculate(reproduce.export, s, kind)
+        return _download(s, output, WORKFLOW_EXPORTS[kind], kind)
     if kind not in EXPORTS:
         _err(404, "unknown_export", "Unknown export type.")
     media, fn = EXPORTS[kind]
