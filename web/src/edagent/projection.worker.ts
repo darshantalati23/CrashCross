@@ -47,6 +47,8 @@ const plural = (n: number) => n.toLocaleString('en-US');
 const place = (records: number, lines?: number) =>
   `data record ${plural(Math.max(1, records - 1))}${lines ? ` (the record ends on line ${plural(lines)})` : ''}`;
 
+const sentence = (text: string) => text[0].toUpperCase() + text.slice(1);
+
 /** Turn a parser failure into one of our categories. Only the error code, record and line counters are used. */
 function describe(error: Error & { code?: string; lines?: number; records?: number }): ProjectionError {
   if (error instanceof ProjectionError) return error;
@@ -75,10 +77,10 @@ function wrongDelimiter(header: string[], delimiter: string) {
 function checkWidthFactory(getWidth: () => number) {
   return (record: string[], info: CsvInfo) => {
     const width = getWidth();
-    if (record.length < width) throw new ProjectionError('missing_fields', `${place(info.records, info.lines)} has ${plural(record.length)} fields but the header has ${plural(width)}. Records with missing fields are rejected rather than guessed.`);
+    if (record.length < width) throw new ProjectionError('missing_fields', `${sentence(place(info.records, info.lines))} has ${plural(record.length)} fields but the header has ${plural(width)}. Records with missing fields are rejected rather than guessed.`);
     // Extra empty fields (a trailing delimiter) are harmless and the named fields keep their positions. A value is never dropped.
     if (record.length > width && record.slice(width).some((value) => value !== '')) {
-      throw new ProjectionError('surplus_fields', `${place(info.records, info.lines)} has ${plural(record.length)} fields, more than the ${plural(width)} named in the header, and an extra field is not empty. Check the delimiter and quoting.`);
+      throw new ProjectionError('surplus_fields', `${sentence(place(info.records, info.lines))} has ${plural(record.length)} fields, more than the ${plural(width)} named in the header, and an extra field is not empty. Check the delimiter and quoting.`);
     }
   };
 }

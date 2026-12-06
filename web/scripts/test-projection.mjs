@@ -146,14 +146,14 @@ test('harmless trailing empty fields are ignored; named fields keep their positi
 test('a non-empty surplus field is rejected with its data-record ordinal and without echoing the value', async () => {
   const reply = await run(['A,B\n1,2\n3,4,secretvalue\n'], { columns: [0] });
   assert.equal(reply.code, 'surplus_fields');
-  assert.match(reply.message, /data record 2/);
+  assert.match(reply.message, /[Dd]ata record 2/);
   assert.ok(!reply.message.includes('secretvalue'));
 });
 
 test('a short record is rejected rather than shifted or padded', async () => {
   const reply = await run(['A,B,C\n1,2,3\n4,5\n'], { columns: [0] });
   assert.equal(reply.code, 'missing_fields');
-  assert.match(reply.message, /data record 2/);
+  assert.match(reply.message, /[Dd]ata record 2/);
 });
 
 test('malformed quoting is reported as such and never skipped', async () => {

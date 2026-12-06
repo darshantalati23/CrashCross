@@ -26,6 +26,7 @@ export function SelectColumns({ file, limits, maxBytes, onUpload, onClose }: {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [progress, setProgress] = useState<{ fraction: number; rows: number }>();
+  const [preparing, setPreparing] = useState(false); // reading only the header shows no record counts
   const worker = useRef<Worker>();
   const timer = useRef<number>();
   const stop = () => {
@@ -49,6 +50,7 @@ export function SelectColumns({ file, limits, maxBytes, onUpload, onClose }: {
     setNotice('');
     setReady(undefined);
     setProgress({ fraction: 0, rows: 0 });
+    setPreparing(!!columns);
     const task = new Worker(new URL('./projection.worker.ts', import.meta.url), { type: 'module' });
     worker.current = task;
     const failed = (message: string) => { stop(); setProgress(undefined); setError(message); };
@@ -71,7 +73,7 @@ export function SelectColumns({ file, limits, maxBytes, onUpload, onClose }: {
   const cancel = () => {
     stop();
     setProgress(undefined);
-    setNotice('Preparation stopped. Nothing was uploaded and your column selection is kept.');
+    setNotice('Stopped. Nothing was uploaded and your column selection is kept.');
   };
 
   const toggle = (index: number, on: boolean) => {
@@ -151,7 +153,9 @@ export function SelectColumns({ file, limits, maxBytes, onUpload, onClose }: {
       {progress && <div className="space-y-1">
         <progress className="w-full" aria-label="Reading dataset" value={progress.fraction} max={1} />
         <p role="status" className="text-sm">
-          {Math.round(progress.fraction * 100)}% of the file scanned · {count(progress.rows)} records read so far · limit {count(capacity)} records for {selected.length} column{selected.length === 1 ? '' : 's'}
+          {preparing
+            ? `${Math.round(progress.fraction * 100)}% of the file scanned · ${count(progress.rows)} records read so far · limit ${count(capacity)} records for ${selected.length} column${selected.length === 1 ? '' : 's'}`
+            : 'Reading the column names…'}
         </p>
       </div>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
@@ -162,7 +166,7 @@ export function SelectColumns({ file, limits, maxBytes, onUpload, onClose }: {
           <button className="btn-primary" type="button" onClick={() => onUpload(ready.file)}>Upload selected columns</button>
           <button className="btn-secondary" type="button" onClick={download}>Download CSV extract</button>
         </> : busy
-          ? <button className="btn-primary" type="button" onClick={cancel}>Stop preparing</button>
+          ? <button className="btn-primary" type="button" onClick={cancel}>Stop</button>
           : <button className="btn-primary" type="button" disabled={!selected.length}
             onClick={() => run(delimiter, [...selected].sort((a, b) => a - b))}>Prepare selected columns</button>}
         <button className="btn-secondary" type="button" onClick={onClose}>Close</button>
