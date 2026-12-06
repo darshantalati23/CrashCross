@@ -149,7 +149,7 @@ export function Overview() {
             <span aria-hidden className="hidden text-white/30 sm:inline">|</span>
             <span><strong className="text-white">2016 Break:</strong> Injury severity standard changed</span>
             <span aria-hidden className="hidden text-white/30 sm:inline">|</span>
-            <span><strong className="text-white">2024 Gap:</strong> 387 of 10,228 valid hours recorded</span>
+            <span><strong className="text-white">2024 Gap:</strong> 387 of 10,228 crash reports had a valid recorded hour (3.78%)</span>
           </div>
         </div>
       </div>
