@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from .profile import ADDITIVE_NAMES
 from .entities import APPLY_CATEGORY, APPLY_NAME, fold, is_slip, match_column, match_entity, normalized, tokens
 
 # Words that carry no analytical content on their own. Anything outside this list and the
@@ -113,8 +114,15 @@ class Schema:
         self.categories = [c["name"] for c in info if c["kind"] in ("categorical", "boolean") and c.get("unique", 0) <= 50]
         self.names = [c["name"] for c in info if c["kind"] in ("categorical", "text")
                       and (c.get("role") == "entity" or PERSON.search(c["name"]) or c.get("unique", 0) > 50)]
+        # Wording documented with the dataset (public catalogue entries only): nouns that mean its rows and phrases that
+        # name a measure. See api/app/public_data/catalogue.json. Uploaded files have none, so nothing is assumed for them.
+        self.language: dict = ov.get("language") or {}
         self._values: dict | None = None
         self.found: dict = {}  # name searches already done; see Reading.find_name
+
+    def additive(self, column: str) -> bool:
+        """Whether a period's figure for this measure is a total: by its name, or because the dataset documents it so."""
+        return bool(ADDITIVE_NAMES.search(column)) or column in (self.language.get("totals") or ())
 
     @property
     def values(self) -> dict[str, list[tuple[str, object]]]:
@@ -154,12 +162,14 @@ class Reading:
         self.uncertain: list[tuple[str, str, str]] = []  # (column, typed text, likely label) awaiting confirmation
         self.low = " ".join(w.key for w in self.words)
         self._row_nouns()
+        self._documented_wording()
         self._columns(multiword=True)
         self._identifiers()
         self._names(strict=True)
         self._columns(multiword=False)
         self._aggregate_words()
         self._category_values()
+        self._documented_rows()
 
     def copy(self) -> "Reading":
         """An independent set of consumption marks over the same words and schema."""
@@ -199,6 +209,34 @@ class Reading:
                 and w.text not in ("=", "<", ">", "<=", ">=", "-", "–", "&", "%", "vs.")]
 
     # ---- slot finding -------------------------------------------------------------------------
+    def _documented_wording(self) -> None:
+        """Phrases the dataset's documentation gives for a measure, such as "bicycle rentals" for the daily total.
+
+        A phrase directly after another column's own word ("casual rentals") is that column's noun, not the documented
+        measure, so the phrase is only consumed there. Longer phrases are tried first.
+        """
+        phrases = sorted(((p.split(), column) for column, names in (self.schema.language.get("measures") or {}).items()
+                          if column in self.schema.columns for p in names), key=lambda item: -len(item[0]))
+        for words, column in phrases:
+            n = len(words)
+            for i in range(len(self.words) - n + 1):
+                if any(self.used[i:i + n]) or [w.key for w in self.words[i:i + n]] != words:
+                    continue
+                qualifier = self.words[i - 1].key if i else ""
+                if any(qualifier in tokens(other) for other in self.schema.columns if other != column):
+                    self.consume(i, i + n)  # "casual rentals" names the casual column, which is read on its own
+                    continue
+                self.columns.append((i, column))
+                self.spans[i] = i + n
+                self.consume(i, i + n)
+
+    def _documented_rows(self) -> None:
+        """Nouns the dataset's documentation uses for its rows ("penguins"), once nothing else has claimed them."""
+        nouns = set(self.schema.language.get("rows") or ())
+        for i, word in enumerate(self.words):
+            if not self.used[i] and word.key in nouns:
+                self.used[i] = True
+
     def _row_nouns(self) -> None:
         """In a file with an "Order ID" column, "orders" means the rows, not the column of identifiers."""
         heads = {tokens(c)[0] + "s" for c in self.schema.identifiers

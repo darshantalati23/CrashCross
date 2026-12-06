@@ -417,7 +417,8 @@ async def _run_saved(s, plan: dict) -> dict:
     """Run the steps of a saved answer on the rows now in view. No AI is involved."""
     steps = check_steps(steps_of(plan))
     df, overview = scoped(s.df, s.overview, s.scope)
-    results, executed, notes, needs = await chat_mod.run_steps(steps, await calculate(analysis_view, df), overview)
+    # Like a live chat answer, run on the scoped table itself: the analysis view would change which rows structural-row checks see.
+    results, executed, notes, needs = await chat_mod.run_steps(steps, df, overview)
     if needs or not results:
         raise ValueError((needs or {}).get("message", "This result can no longer be computed."))
     results[0]["notes"][:0] = notes
@@ -933,6 +934,8 @@ async def chat(sid: str, body: ChatIn, request: Request, x_llm_api_key: str | No
             chosen = pending["plans"][body.choice]
             question = pending["question"] if chosen else pending["options"][body.choice]  # "No thanks" has no plan
         df, overview = scoped(s.df, s.overview, s.scope)
+        # Wording documented with a catalogue dataset ("bicycle rentals", "penguins") helps the local reader; uploads have none.
+        overview = {**overview, "language": (s.source or {}).get("language") or {}}
         try:
             out = await _while_connected(request, chat_mod.answer(question, s.filename, df, overview, memory, *llm,
                                        allow_ai=body.allow_ai, interpret=body.interpret, chosen_plan=chosen))

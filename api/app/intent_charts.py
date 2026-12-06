@@ -12,7 +12,6 @@ from .intent_slots import (
     _choose_column, _groups, _labels, _measures, merge, outside_names, _paired, split_columns, top_count)
 from .memory import Memory
 from .plans import clarify, decline, plan, step
-from .profile import ADDITIVE_NAMES
 from .reading import Reading
 
 _COLOURS = ("red", "blue", "green", "orange", "purple", "teal", "grey", "gray", "black", "pink", "brown", "yellow", "navy")
@@ -81,7 +80,7 @@ def _default_agg(r: Reading, measure: str) -> str:
     asked = _aggregates(r)
     if asked:
         return asked[0]
-    if r.has("most", "contributed", "sold", "earns", "earned", "earn") or ADDITIVE_NAMES.search(measure):
+    if r.has("most", "contributed", "sold", "earns", "earned", "earn") or r.schema.additive(measure):
         return "sum"
     return "mean"
 
@@ -174,7 +173,7 @@ def _line_columns(r: Reading, kind: str, found: _Found, choose) -> dict | None:
               "interval": found.interval}
     if measures and (asked := _aggregates(r)):
         fields["agg"] = asked[0]
-    elif measures and found.interval and ADDITIVE_NAMES.search(measures[0]):
+    elif measures and found.interval and r.schema.additive(measures[0]):
         fields["agg"] = "sum"  # "monthly revenue" is each month's total, not its average row
         r.notes.append(f"Plotted the total {measures[0]} of each {found.interval}.")
     return fields

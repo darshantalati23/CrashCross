@@ -11,17 +11,18 @@ from __future__ import annotations
 import re
 
 from . import bins as banding
+from .context import pointer_without_result, resolve_period, use_earlier_result
 from .conditions import ROW_NOUNS, comparator_at, comparisons, Condition, restrict, Restriction, yes_no_labels
 from .entities import fold, tokens
 from .filters import OpError, filter_rows
 from .intent_charts import _bands, _chart, _default_agg, _follow_up_chart
+from .intent_measure import _vague_measure
 from .intent_compare import _COMPARE, _compare, _follow_up_compare
 from .intent_slots import (
     _CHART_NOUNS, _COUNTING, NUMBER_WORDS, adding, _aggregates, _binning, _chart_type, _choose_column, _groups,
     inside_names, _labels, _measures, merge, numbered, _paired, split_columns, strings, top_count)
 from .memory import Memory
 from .plans import MAX_STEPS, clarify, decline, offer, plan, step, steps_of
-from .profile import ADDITIVE_NAMES
 from .reading import AGGREGATES, KEYWORDS, plurals, Reading, Schema
 
 _TIME_WORDS = r"(?:day|week|month|quarter|year)s?|daily|weekly|monthly|quarterly|yearly|annually"
@@ -111,11 +112,11 @@ def _unsupported(r: Reading, memory: Memory) -> dict | None:
     if r.entity and r.entity["column"] in schema.names:
         params = {"entity_column": r.entity["column"], "entity": r.entity["value"], **({"columns": numeric} if numeric else {})}
         return offer(limitation, "Compare the current record with the others", plan(step("compare_entity", **params)))
-    measure = (numeric or [c for c in schema.numeric if ADDITIVE_NAMES.search(c)] or schema.numeric)
+    measure = (numeric or [c for c in schema.numeric if schema.additive(c)] or schema.numeric)
     if not measure:
         return decline(limitation)
     if forecast and schema.dates:
-        spec = dict(chart_type="line", x=schema.dates[0], y=measure[0], agg="sum" if ADDITIVE_NAMES.search(measure[0]) else "mean")
+        spec = dict(chart_type="line", x=schema.dates[0], y=measure[0], agg="sum" if schema.additive(measure[0]) else "mean")
         return offer(limitation, f"Show how {measure[0]} has changed over {schema.dates[0]}", plan(step("chart", **spec, **rows)))
     if causal and len(numeric) >= 2:
         return offer(limitation, f"Show how {numeric[0]} and {numeric[1]} vary together",
@@ -128,7 +129,8 @@ def _unsupported(r: Reading, memory: Memory) -> dict | None:
 def _row_words(schema: Schema) -> set[str]:
     """Words that mean rows in this file: the usual row nouns and the nouns its identifier and name columns use."""
     named = {tokens(c)[0] for c in schema.identifiers + schema.names if tokens(c)}
-    return ROW_NOUNS | _ROW_WORDS | named | {word + "s" for word in named | _ROW_WORDS}
+    documented = set(schema.language.get("rows") or ())
+    return ROW_NOUNS | _ROW_WORDS | named | documented | {word + "s" for word in named | _ROW_WORDS}
 
 
 # ---- shares and thresholds ------------------------------------------------------------------------
@@ -328,7 +330,7 @@ def _ranked_groups(r: Reading, measure: str, group: str) -> tuple[str, str | Non
     if ranking:
         asked = [a for a in asked if a not in ("max", "min")]
     if ranking and not asked:
-        agg = "sum" if r.has("most", "least") or ADDITIVE_NAMES.search(measure) else "mean"
+        agg = "sum" if r.has("most", "least") or r.schema.additive(measure) else "mean"
         r.notes.append(f"Interpreted “highest” or “lowest” by comparing the {'total' if agg == 'sum' else 'average'} {measure} of each {group}.")
     else:
         agg = asked[0] if asked else _default_agg(r, measure)
@@ -593,8 +595,8 @@ def _aggregate(r: Reading, memory: Memory) -> dict | None:
         return None
     if not asked:
         # "How much revenue came from Widget?", "units in March": an amount that adds up means its total.
-        if not (len(numeric) == 1 and ADDITIVE_NAMES.search(numeric[0]) and (where.conditions or r.search(r"\bhow much\b"))
-                and not r.search(r"\b(?:which|who|what|show|list|find|each|per|by)\b")):
+        if not (len(numeric) == 1 and r.schema.additive(numeric[0]) and (where.conditions or r.search(r"\bhow much\b"))
+                and not r.search(r"\b(?:which|who|show|list|find|each|per|by)\b|\bwhat (?!(?:were|was|is|are)\b)")):
             return None
         asked = ["sum"]
         r.notes.append(f"Added up {numeric[0]}; ask for the average or another summary if you meant that.")
@@ -890,7 +892,7 @@ def _follow_up_query(r: Reading, memory: Memory) -> dict | None:
 
 
 # Order matters: more specific readings of a question are tried first.
-_BUILDERS = (_edit_previous, _listed_follow_up, _follow_up_chart, _threshold, _share, _bands, _chart, _compare, _follow_up_compare, _insights, _missing, _outliers,
+_BUILDERS = (_edit_previous, _listed_follow_up, _follow_up_chart, _threshold, _share, _bands, _vague_measure, _chart, _compare, _follow_up_compare, _insights, _missing, _outliers,
              _associations, _group_difference, _relationship, _period, _count, _follow_up_query, _rank, _lookup, _group,
              _aggregate, _describe)
 # These carry the previous request forward themselves; the others read a message on its own.
@@ -1059,6 +1061,42 @@ def _grouped_by_period(r: Reading, steps: list[dict], word: str) -> bool:
     return False
 
 
+_GROUPING_ADVERBS = {"daily": "day", "weekly": "week", "monthly": "month", "quarterly": "quarter", "yearly": "year", "annually": "year"}
+
+
+def _period_grouping(r: Reading, keys: list[str], inside: set[int]) -> str | None:
+    """The unit of "monthly", "per week" or "by year": the question asks for one figure for each period."""
+    for i, key in enumerate(keys):
+        if i in inside or r.used[i] and key not in _GROUPING_ADVERBS:
+            continue
+        if key in _GROUPING_ADVERBS:
+            return _GROUPING_ADVERBS[key]
+        if key in ("per", "each", "every", "by") and keys[i + 1:i + 2] and re.fullmatch(r"(?:day|week|month|quarter|year)s?", keys[i + 1]):
+            return keys[i + 1].rstrip("s")
+    return None
+
+
+def _groups_by_period(r: Reading, steps: list[dict], unit: str, params: list[dict]) -> bool:
+    """Whether some step groups by that unit: an interval of it on a date column, or a column holding it (mnth)."""
+    if any(p.get("interval") == unit for p in params):
+        return True
+    if unit == "day" and (_daily_is_the_row(r, steps) or any(p.get("x") in r.schema.dates or set(strings(p.get("group_by"))) & set(r.schema.dates)
+                                                             for p in params)):
+        return True
+    return _grouped_by_period(r, steps, unit + "ly" if unit != "day" else "daily")
+
+
+def calendar_order(r: Reading, result: dict) -> dict:
+    """"Monthly rentals" lists the months in calendar order. A provider's grouped table is otherwise ranked by value, so
+    the order is set on the steps that group by the period asked for; only the order of the rows changes."""
+    unit = _period_grouping(r, [w.key for w in r.words], inside_names(r))
+    if not unit:
+        return result
+    steps = [step(s["operation"], **({**s["params"], "order": "group"} if s["operation"] == "group_aggregate" and "order" not in s["params"]
+                                      and _groups_by_period(r, [s], unit, [s["params"]]) else s["params"])) for s in steps_of(result)]
+    return plan(*steps)
+
+
 def unapplied(r: Reading, result: dict) -> bool:
     """Whether wording that changes the answer is missing from the plan, even though each word is familiar."""
     steps = steps_of(result)
@@ -1085,6 +1123,8 @@ def unapplied(r: Reading, result: dict) -> bool:
         return True
     if r.search(r"\b(?:last|this|previous|past|current|latest|first) (?:\d+ )?(?:day|week|month|quarter|year)s?\b") and not dated:
         return True
+    if (said := _period_grouping(r, keys, inside)) and not _groups_by_period(r, steps, said, params):
+        return True  # "monthly" asks for one figure per month; a date filter alone, or another grouping, does not give it
     if not (dated or any(p.get("interval") for p in params)):
         used = " ".join(fold(s) for s in strings(params) if s in r.schema.columns)  # "a month" with Monthly Spend
         per_row = _daily_is_the_row(r, steps)
@@ -1291,14 +1331,18 @@ def local_plan(question: str, df, overview: dict, memory: Memory, *, offer_value
         return direct
     schema = Schema(df, overview)
     revised = revise(question, memory)
+    # "that year" becomes the year the last answer covered (or a question), so a period is never silently dropped.
+    revised, missing_period = resolve_period(revised, memory)
+    if missing_period:
+        return missing_period
+    revised, explicit = use_earlier_result(revised, memory)
     # "Who …? List them" asks for the same result twice, not two analyses.
     if re.match(r"(?i)^\s*who\b", revised):
         revised = re.sub(r"(?i)[?,.]\s*(?:please )?list them[.!?]*\s*$", "", revised)
     reading = Reading(revised, schema)
     reading.fix_keywords()
-    if memory.unanswered and references_previous(reading):
-        return decline("The message before this one was not answered, so I can't tell what the follow-up refers to. "
-                       "Please say it in full.")
+    if not explicit and (stale := pointer_without_result(reading, memory, references_previous(reading))):
+        return stale
     if limited := _unsupported(reading.copy(), memory):
         return limited
     if unknown := reading.unknown_value():

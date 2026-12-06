@@ -42,13 +42,14 @@ class Memory:
     focus: str | None = None        # what a fragment such as "and in quiz?" refers to: compare, lookup, query or rows
     pending: dict | None = None     # open clarification
     unanswered: str = ""            # the latest message, if it got no answer: "that" or "them" may then mean it
+    off_topic: bool = False         # that message named no column, value or record, so it was probably not about the data
 
     def copy(self) -> "Memory":
         return copy.deepcopy(self)
 
     def record(self, question: str, steps: list[dict], summary: str) -> None:
         """Update the analytical state after steps ran successfully."""
-        self.unanswered = ""
+        self.unanswered, self.off_topic = "", False
         for step in steps:
             operation, params = step["operation"], step["params"]
             if operation == "compare_entity" or (operation == "lookup_rows" and params.get("entity")):
@@ -98,7 +99,8 @@ class Memory:
         """Turn a planner clarification into an open question with an id."""
         self.pending = {"id": secrets.token_urlsafe(12), "question": question, "message": reply["message"],
                         "options": list(reply.get("options", []))[:4], "plans": list(reply.get("plans", []))[:4],
-                        "kind": reply.get("kind", "choice"), "template": reply.get("template"), "repeats": 0}
+                        "kind": reply.get("kind", "choice"), "template": reply.get("template"), "suggested": reply.get("suggested"),
+                        "repeats": 0}
         return self.pending
 
 
@@ -122,6 +124,8 @@ def interpret_reply(pending: dict, text: str) -> tuple[str, int | None]:
         if 0 <= index < len(options):
             return "choose", index
     if _YES.fullmatch(reply):
+        if pending["kind"] == "measure":  # a bare "yes" accepts the measurement the question proposed, and only that one
+            return ("choose", pending["suggested"]) if pending.get("suggested") is not None else ("unclear", None)
         actionable = [i for i, plan in enumerate(pending["plans"]) if plan]
         if actionable and (pending["kind"] == "offer" or len(actionable) == 1):
             return "choose", actionable[0]

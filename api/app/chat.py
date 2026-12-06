@@ -17,6 +17,7 @@ from .config import settings
 from .entities import MARGIN, fold, ratio
 from .filters import NeedsChoice
 from .ingest import analysis_view
+from .context import is_off_topic
 from .intent import local_plan
 from .intent_compare import answer_identifier, answer_open, comparison_requested
 from .memory import MAX_REPEATS, Memory, interpret_reply
@@ -270,9 +271,10 @@ def _pending_answer(question: str, df, overview: dict, memory: Memory) -> tuple[
         index = next((i for i, plan in enumerate(plans) if plan), None)
         if pending["repeats"] < MAX_REPEATS:
             return {"type": "ask_again"}, pending["question"]
-        if index is None:
+        if index is None or pending["kind"] == "measure":  # a measurement is never assumed on the person's behalf
             memory.pending = None
-            return {"type": "decline", "message": "I could not tell which option you meant. Please restate the question."}, pending["question"]
+            return {"type": "decline", "message": "I could not tell which option you meant. Please restate the question and name the "
+                                                  "measurement."}, pending["question"]
         note = f"The question was still open, so “{pending['options'][index]}” was assumed."
         plans = [{**plan, "notes": [note, *plan.get("notes", [])]} if plan else None for plan in plans]
         kind = "choose"
@@ -321,6 +323,9 @@ async def _ai_plan(question: str, df, overview: dict, memory: Memory, byok_key: 
             found = await calculate(review, question, plan, df, overview, memory)
             if found.refusal:
                 reply = decline(found.refusal)
+                break
+            if found.choose:  # the measurement is the user's choice; the provider's pick is the first option
+                reply = found.choose
                 break
             if found.confirm:
                 reply = _to_confirm(found.confirm, {**found.plan, **({"notes": found.notes} if found.notes else {})})
@@ -499,6 +504,7 @@ async def answer(question: str, _filename: str, df, overview: dict, memory: Memo
                           chosen_plan=chosen_plan)
     if reply["type"] in ("decline", "clarify", "error"):
         memory.unanswered = question[:200]
+        memory.off_topic = await calculate(is_off_topic, question, analysis_view(df), overview)
     return reply
 
 

@@ -70,7 +70,7 @@ def provenance(entry: dict) -> dict:
         notes.append("The source file has no header row; column names follow its documentation.")
     return {**{key: describe(entry).get(key) for key in ("id", "title", "version", "delivery", "variant", "licence", "licence_url", "page",
                                                         "citation", "description", "column_notes", "questions")},
-            "sha256": entry["sha256"], "notes": notes}
+            "language": entry.get("language"), "sha256": entry["sha256"], "notes": notes}
 
 
 def _too_large() -> LibraryError:

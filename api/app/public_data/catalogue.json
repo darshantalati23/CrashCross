@@ -1,6 +1,7 @@
 [
   {
     "id": "penguins",
+    "language": {"rows": ["penguin", "penguins"]},
     "title": "Palmer Penguins",
     "category": "Biology",
     "description": "Body measurements of three penguin species on islands of the Palmer Archipelago, Antarctica. Some values are missing.",
@@ -36,6 +37,7 @@
   },
   {
     "id": "iris",
+    "language": {"rows": ["flower", "flowers"]},
     "title": "Iris",
     "category": "Biology",
     "description": "Fisher's classic measurements of 150 iris flowers from three species.",
@@ -109,6 +111,8 @@
   },
   {
     "id": "bike-daily",
+    "language": {"rows": ["day", "days"], "measures": {"cnt": ["bicycle rentals", "bike rentals", "rental count", "rentals"]},
+                 "totals": ["cnt", "casual", "registered"]},
     "title": "Bike Sharing (daily)",
     "category": "Transport",
     "description": "Daily bike rentals in Washington D.C. during 2011 and 2012, with season and weather.",
@@ -155,6 +159,7 @@
   },
   {
     "id": "wine-quality-red",
+    "language": {"rows": ["wine", "wines"]},
     "title": "Wine Quality (red)",
     "category": "Chemistry",
     "description": "Laboratory measurements and a sensory quality score for red vinho verde wines from northern Portugal.",
@@ -184,6 +189,7 @@
   },
   {
     "id": "wine-recognition",
+    "language": {"rows": ["wine", "wines"]},
     "title": "Wine Recognition",
     "category": "Chemistry",
     "description": "Thirteen chemical measurements of wines grown in one Italian region from three grape cultivars.",

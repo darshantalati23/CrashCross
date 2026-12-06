@@ -35,7 +35,9 @@ _SUFFIXES = (({"or"}, {"more", "higher", "above", "greater", "over", "longer", "
              ({"or"}, {"less", "fewer", "lower", "below", "under", "shorter"}, "lte"),
              ({"and"}, {"above", "over", "higher", "up"}, "gte"), ({"and"}, {"below", "under", "lower"}, "lte"))
 _NEGATORS = {"not", "without", "excluding", "exclude", "excludes", "except", "outside", "ignoring", "ignore", "omitting",
-             "neither", "nor", "arent", "isnt", "werent", "wasnt", "dont", "doesnt", "didnt"}
+             "neither", "nor", "never", "arent", "isnt", "werent", "wasnt", "dont", "doesnt", "didnt"}
+# Verbs that say a score equals the number that follows: "scored 27", "did not get 27".
+_SCORING = {"scored", "score", "scores", "got", "get", "gets", "earned", "earn", "earns"}
 _SKIPPED = {"the", "a", "an", "any", "in", "from", "for", "of", "at", "with", "is", "are", "was", "were", "be", "being"}
 _UNRECORDED = ("unrecorded", "unknown", "unreported", "unspecified")  # other ways of saying a value is missing
 _BLANK = ("missing", "blank", "empty", "null", *_UNRECORDED)
@@ -151,7 +153,7 @@ def _negation(r: Reading, at: int) -> int | None:
     keys = [w.key for w in r.words]
     k = at - 1
     # "is not = Active" and "not equal to Active" negate across the words that state the comparison.
-    while k >= 0 and (keys[k] in _SKIPPED or keys[k] in ("=", "equal", "equals")
+    while k >= 0 and (keys[k] in _SKIPPED or keys[k] in _SCORING or keys[k] in ("=", "equal", "equals")
                       or keys[k] == "to" and k and keys[k - 1] == "equal"):
         k -= 1
     if k < 0:
@@ -173,6 +175,11 @@ def _negation(r: Reading, at: int) -> int | None:
 
 
 # ---- missing and present values -----------------------------------------------------------------
+def _says_recorded(words: list[str]) -> bool:
+    """"a recorded", "a known", "valid": the words between "have" and a column that ask for rows where it has a value."""
+    return bool(set(words) & {"recorded", "known", "valid"}) and set(words) <= {"a", "an", "any", "recorded", "known", "valid"}
+
+
 def _missingness(r: Reading, found: Restriction) -> None:
     keys = [w.key for w in r.words]
     for i, key in enumerate(keys):  # "ignoring missing values": calculations already leave them out
@@ -183,7 +190,7 @@ def _missingness(r: Reading, found: Restriction) -> None:
                 r.consume(i, min(k + 2, len(keys)))
     for at, column in list(r.columns):
         end, k = _mention_end(r, at), at - 1
-        while k >= 0 and keys[k] in ("a", "an", "any", "recorded", "value", "for", "the"):
+        while k >= 0 and keys[k] in ("a", "an", "any", "recorded", "known", "valid", "value", "for", "the"):
             k -= 1
         before = keys[k] if k >= 0 else ""
         start, stop, op = None, end, None
@@ -193,9 +200,9 @@ def _missingness(r: Reading, found: Restriction) -> None:
             start, stop, op = at, end + len(tail[0].split()), "is_null"
         elif before in ("answer", "give", "record", "provide", "report", "fill") and k and keys[k - 1] in ("not", "didnt"):
             start, op = k - 2 if keys[k - 1] == "not" and keys[k - 2:k - 1] == ["did"] else k - 1, "is_null"
-        elif k >= 0 and keys[k] in ("have", "has", "had", "with") and keys[k + 1:at] in (["a"], ["an"]) \
-                and (end == len(keys) or keys[end] in ("recorded", "at")):
-            start, op = k, "not_null"
+        elif k >= 0 and keys[k] in ("have", "has", "had", "with") and (keys[k + 1:at] in (["a"], ["an"]) and (
+                end == len(keys) or keys[end] in ("recorded", "at")) or _says_recorded(keys[k + 1:at])):
+            start, op = k, "not_null"  # "with a Total recorded", "have a recorded sex", "have a known sex"
         if op is None or all(r.used[start:at]) and start < at:
             continue
         if any(start <= i < stop and keys[i] in (*_BLANK, "not") for i, _, _ in r.values):
@@ -247,8 +254,10 @@ def comparisons(r: Reading) -> list[tuple[int, int, list[tuple[str, float]]]]:
                     spread = (i, i + 3, [(op, _number(keys[i]))])
             if spread is None and (keys[i].endswith("+") or keys[i + 1:i + 2] == ["plus"]):
                 spread = (i, i + 1 + (keys[i + 1:i + 2] == ["plus"]), [("gte", _number(keys[i]))])
-            if spread is None and i and keys[i - 1] in {"scored", "got", "earned"} and not keys[i].endswith("%"):
-                spread = (i, i + 1, [("eq", _number(keys[i]))])
+            if spread is None and i and keys[i - 1] in _SCORING and not keys[i].endswith("%"):
+                # The verb is part of the phrase so that "did not score 27" is negated like "not exactly 27". Like every
+                # negation, it leaves out missing values: nobody who has no score "did not score 27".
+                spread = (i - 1, i + 1, [("eq", _number(keys[i]))])
         if spread:
             found.append(spread)
             i = spread[1]
