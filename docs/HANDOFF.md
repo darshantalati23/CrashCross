@@ -1,4 +1,15 @@
-# Handoff — EDAgent chat refusals, 2026-12-05
+# Handoff — EDAgent Phase 5, 2026-12-06
+
+The `feature/edagent-large-data-and-reproducibility` branch is for owner review. It fixes the recorded silent Chat
+errors, adds selected-column import for wide UTF-8 datasets and exports executable workflows that preserve the
+data versions and filters used by earlier operations. The browser projects the file locally, then the API uses its
+existing analysis engine. Exports replay the pinned source or the saved extract without a provider. See
+[EDAgent](EDAGENT.md), [Validation](VALIDATION.md) and [Deployment](DEPLOYMENT.md#edagent-phase-5-rollout).
+
+Post-merge, verify Render's live `ALLOW_BYOK` setting is false. The latest production smoke found it enabled even
+though the blueprint sets it to false. The Phase 5 branch has no hosted resource measurements.
+
+## Earlier handoff: Phase 4B
 
 ## Current state
 

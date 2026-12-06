@@ -1,5 +1,92 @@
 # Validation record
 
+## EDAgent Phase 5 (2026-12-06)
+
+### Chat
+
+The original prompts, expected outputs and failing plans were recovered from the Phase 4B evaluation records.
+The new regressions replay those failure classes with small fixtures. The original prompts were also rerun against
+the actual checksum-verified catalogue datasets with Groq `openai/gpt-oss-120b` enabled.
+
+| Recorded failure | Phase 5 result |
+| --- | --- |
+| Bike rentals lost 2012 when breaking the total down by season | All four subtotals use 2012: 321,348, 571,273, 641,479 and 515,476 in season-code order |
+| Ranking those seasons lost the year again | Season 1 is lowest, with 321,348 rentals |
+| “Chunkiest” silently used bill depth | Asks which measurement to use. With body mass named, Gentoo leads at 5,076.02 g on average |
+| Worst (highest) volatile acidity ignored quality-score groups | Quality score 3 has the largest mean, 0.8845 |
+| Cultivar pie summed an unrelated measurement | Counts 59, 71 and 48 records for cultivars 1, 2 and 3 |
+
+A developer-authored fresh check covered five turns across Iris, Palmer Penguins and Assessment demo, with expected
+values calculated independently in Pandas. Both `origin/main` (`2dc71f1`) and Phase 5 answered 5/5 with the same Groq
+model enabled. The Iris ranking follow-up ran locally in Phase 5. The last broad accuracy estimate comes from
+the earlier 129-turn evaluation.
+
+### Performance
+
+Windows 11, Python 3.13.7, Node 22.16.0. The frozen source CSV was unavailable. The test used deterministic
+synthetic fixtures. Render's free plan gives 0.1 CPU and 512 MB. The local Windows timings are unconstrained by
+that CPU cap. Docker's Linux engine was unavailable and production received smoke requests only.
+[Render compute plans](https://render.com/docs/compute-plans).
+
+The synthetic 248,810 × 191 fixture weighed 370.81 MB. `measure_large.py` measured 976 MB peak for a whole,
+typed Pandas read (14.9 s), 166 MB for 20 selected columns (2.8 s), and 96 MB for exact chunked group sums and
+counts (1.9 s). A Node run of the actual browser-worker code selected five columns across all 248,810 records in
+145.36 s at 223.7 MB process peak. The 3.42 MB extract uploaded to the loopback API and profiled in 2.0 s.
+The worker measurement includes Node and bundle preparation, and excludes Chrome's other processes.
+
+`api/tests/measure_projection.py` measures server import with profiling, global filtering with reprofiling, grouped
+aggregation and chart rendering. Peak MB is the Windows process working-set peak. These are synthetic examples at
+different widths and text cardinalities, so their times are not controlled comparisons.
+
+| Rows × uploaded columns | Mode | CSV MB | Import/profile s | Filter/profile s | Group s | Chart s | Peak MB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 200,000 × 7 | Standard | 2.98 | 8.92 | 1.49 | 0.12 | 0.18 | 199 |
+| 248,810 × 5 | Selected | 2.71 | 2.69 | 0.67 | 0.06 | 0.14 | 198 |
+| 500,000 × 3 | Selected | 3.45 | 3.87 | 1.28 | 0.11 | 0.29 | 214 |
+| 750,000 × 2 | Selected | 3.68 | 5.91 | 2.74 | 0.53 | 1.18 | 229 |
+| 1,000,000 × 1 | Selected | 2.91 | 1.85 | 0.16 | 0.05 | 0.12 | 210 |
+
+Three concurrent standard uploads (200,000 × 7 each) finished in 8.51 s, peaked at 249 MB and retained three independent
+sessions totalling 58.8 MB. The parser serialises the imports. The output is bounded by the existing 10 MiB upload
+limit and a 1.5 million-cell cap, so higher cardinality, longer text and cleaning can reach the memory budget sooner.
+
+DuckDB-Wasm offers worker execution and Parquet column projection. The measured npm unpacked size for version 1.30.0
+was 141.5 MB across its bundle variants. The pinned `csv-parse@6.1.0` package is 1.44 MB unpacked. The chosen browser
+worker ships about 86.1 kB minified (24.8 kB gzip), loaded when needed.
+The DuckDB-Wasm runtime was assessed from its published worker and isolation requirements and package metadata.
+The measured browser extraction path avoids a second implementation of filters, statistical functions, chart populations
+and historical replay. Parquet, in-browser queries and datasets whose selected columns cannot fit the server budget
+remain outside this release. [DuckDB-Wasm deployment](https://duckdb.org/docs/stable/clients/wasm/deploying_duckdb_wasm).
+
+### Reproducibility and checks
+
+The standalone scripts ran with isolated Python from a temporary directory. The notebook passed `nbformat`
+validation and executed in a fresh Jupyter kernel using the local development packages. Replayed historical tables
+and underlying figures matched the live API results, including renamed columns, dropped records, median fill, a
+derived column, strict filters, grouped means, a contextual follow-up, tied ranks and interval endpoints. Undo,
+redo and reset were recorded. The public-file replay
+matched the chart result and refused a modified input checksum. The selected-column workflow preserved records
+whose selected values were missing. Two downloads of the same ZIP were byte-identical.
+
+| Check | Result |
+| --- | --- |
+| API suite | 985 passed |
+| Frontend suite | 23 passed |
+| Production build | Passed |
+| Research verifier | 749 passed; one pre-existing Windows notebook line-ending mismatch |
+| Headless Chrome | Standard upload, selected-column flow, cancellation and workflow manifest exercised locally. Rows, Chat and Reports fit at 390, 768 and 1440 px with the full heading |
+
+Production Python grew from 13,356 to 13,817 lines and EDAgent TypeScript from 3,752 to 4,016 lines. The EDAgent
+route bundle grew from 36.34 to 37.17 kB gzip, and the initial website JS from 105.96 to 105.98 kB gzip. The separate
+column-picker UI is 1.65 kB gzip. Render uses its existing requirements. The tracked code and test changes add about
+52 kB before the validation notes and benchmark harness. The implementation reuses the same chart population logic
+in server and exported workflows, and the same replay operations for cleaning history.
+
+The deployed site served EDAgent. Its public API loaded two catalogue sources, confirmed Groq planning, reproduced the
+earlier bike breakdown defect, built a chart and a quick report, previewed and applied a rename, undid it and resumed
+both sessions by id. Both sessions were deleted after the check. The live health response reported BYOK enabled.
+The [deployment instructions](DEPLOYMENT.md#edagent-phase-5-rollout) describe the required dashboard setting.
+
 ## EDAgent: fewer wrong refusals in chat (2026-12-05)
 
 | Check | Result |

@@ -2,6 +2,13 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-06 — EDAgent Phase 5
+
+- Preserved the 2012 population across bike follow-ups, asked for an ambiguous ranking measure and corrected grouped averages and frequency pies.
+- Added a cancellable browser worker to select columns from large delimited files. The server receives the bounded full-record extract.
+- Recorded completed calculations against their actual cleaning state and filters. Added offline Python, notebook, JSON and ZIP exports.
+- Reran the original catalogue cases, executed exported workflows, measured synthetic large-file and concurrent workloads, and ran local browser checks. See [VALIDATION](VALIDATION.md).
+
 ## 2026-12-05 — EDAgent: fewer wrong refusals in chat
 
 - Branch `feature/edagent-plan-checker-accuracy`; not merged or deployed.

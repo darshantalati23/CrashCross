@@ -29,7 +29,7 @@ def execute(code, folder, name, *args, input_file=None):
 
 
 def test_workflow_replays_historical_data_filters_cleaning_and_charts(tmp_path):
-    raw = b"Team,Amount,Cost,Ignored\nA,20,2,one\nA,,3,two\nB,40,4,three\nB,10,2,four\nB,10,2,five\n"
+    raw = b"Team,Amount,Cost,Ignored\nA,20,2,one\nA,,8,two\nB,40,4,three\nB,10,2,four\nB,10,2,five\nB,40,4,six\nC,90,,seven\n"
     source = tmp_path / "source.csv"
     source.write_bytes(raw)
     sid = checked(upload("source.csv", raw)).json()["session_id"]
@@ -46,6 +46,7 @@ def test_workflow_replays_historical_data_filters_cleaning_and_charts(tmp_path):
 
     before = chart(chart_type="bar", x="Team", y="Amount", agg="mean", save=True)
     preview = post("/transforms/preview", steps=[
+        {"operation": "drop_missing", "params": {"columns": ["Cost"]}},
         {"operation": "fill_missing", "params": {"column": "Amount", "method": "median"}},
         {"operation": "rename_column", "params": {"column": "Amount", "to": "Revenue"}},
         {"operation": "derive_column", "params": {"columns": ["Revenue", "Cost"], "operation": "difference", "name": "Net"}},
@@ -54,6 +55,10 @@ def test_workflow_replays_historical_data_filters_cleaning_and_charts(tmp_path):
     post("/filters", filters=[{"column": "Net", "op": "gt", "value": 8}])
     chat = post("/chat", question="Average Net by Team", allow_ai=False)
     assert chat["type"] == "answer"
+    lowest = post("/chat", question="Which of those was the lowest?", allow_ai=False)
+    assert lowest["result"]["table"]["rows"] == [{"group": "A", "value": 15, "n": 2}]
+    tied = post("/chat", question="Top 1 records by Net", allow_ai=False)
+    assert [row["rank"] for row in tied["result"]["table"]["rows"]] == [1, 1]
     bins = chart(chart_type="histogram", x="Net", bin_edges=[0, 10, 25, 40])
     undone = post("/transforms/undo", data_version=applied["data_version"])
     redone = post("/transforms/redo", data_version=undone["data_version"])
@@ -73,7 +78,7 @@ def test_workflow_replays_historical_data_filters_cleaning_and_charts(tmp_path):
     assert script == export("analysis.py").text
     assert notebook == export("analysis.ipynb").json()
     results = json.loads(execute(script, tmp_path, "analysis.py", source))
-    expected = (before, chat["result"], bins)
+    expected = (before, chat["result"], lowest["result"], tied["result"], bins)
     for recorded, live in zip(results, expected, strict=True):
         (result,) = recorded["results"]
         assert result["table"] == live["table"]

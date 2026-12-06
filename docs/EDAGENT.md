@@ -143,7 +143,7 @@ and text a spreadsheet would read as a formula prefixed with an apostrophe. A sp
 when it opens a CSV. **Download steps (JSON)** records the file's SHA-256, catalogue id and version, and every step with
 its parameters. Reports and session exports of cleaned data say so and list the changes. A saved copy keeps the original
 file (or catalogue reference), the steps and the checksum, and repeats the steps only on a file with that checksum;
-cleaned rows are never stored. Excel export and Python or notebook export are not provided.
+cleaned rows are never stored. The reproducible workflow export is described below.
 
 ## Global filters
 
@@ -401,9 +401,44 @@ beside them. A change that would need more than the whole budget is refused (`41
 sessions are dropped first. One upload or cleaned table is built at a time, a session keeps at most 25 changes and 5
 pending previews, and previews and changes are limited to 30 a minute per session (`CLEANING_RATE_PER_MIN`).
 
-A file such as one of 248,810 rows × 191 columns is far beyond these limits and is not supported: reading all of it needs
-about 1 GB. Keep only the columns and rows needed and upload that extract. [VALIDATION.md](VALIDATION.md) gives the
-measurements behind these limits and the options considered for larger files.
+### Selected-column import
+
+Choose **Select columns from CSV or TSV**, choose a delimiter, read the headings and select the columns for analysis.
+The browser reads UTF-8 records in a cancellable worker and prepares a CSV extract within the server's upload limit.
+Download the extract if you plan to replay the analysis. Upload sends the extract, then the server profiles and analyses
+it with the same Pandas operations as a standard session. All source records with the declared width are retained.
+Physically blank lines are skipped. Records with missing values in every selected column remain in the extract. The
+standard repeated-header audit is unavailable on extracts because unselected columns can change that decision.
+
+| Capability | Standard upload | Selected columns |
+| --- | --- | --- |
+| Input | CSV, TSV, TXT, JSON, JSON Lines, XLSX | UTF-8 CSV, TSV or delimited TXT up to 512 MiB in the browser |
+| Server upload | 10 MiB by default | Same limit for the extract |
+| Records and columns | 200,000 records, 300 columns by default | Up to 1,000,000 records, 20 selected columns and 1,500,000 cells, whichever limit comes first |
+| Profiling, rows, filters, statistics and charts | Server | Server, on all uploaded records of the selected columns |
+| Cleaning, Chat and reports | Available within existing limits | Available within the same work and memory budgets |
+| Reproducible workflow input | Original file or catalogue source | The selected-column CSV extract |
+
+The browser prepares an extract for one selection at a time. It keeps source bytes out of persistent browser storage, and
+the optional workspace copy stores only the extract. The extract must also fit the session memory budget. The worker
+stops after three minutes or on Cancel. Parquet and browser-side query execution are outside this release.
+Measurements and the DuckDB-Wasm comparison are in [VALIDATION](VALIDATION.md).
+
+### Reproduce the analysis
+
+Reports → **Export reproducible analysis** offers a standalone Python script, a Jupyter notebook, a JSON manifest and a ZIP
+with all three, pinned dependencies and instructions. The workflow records the latest 100 completed Chat computations,
+Visualise charts and confirmed cleaning actions, within 256 KB of retained history. It includes the current preparation
+state and the source checksum. Every analysis uses the data version and filters that produced it, including versions from
+before a rename, undo, redo or reset. Recomputing a result adds a new operation. The bounded workflow retains computations
+from the session even after removing their saved results. Row browsing, generated report sections and AI narrative are
+outside replay. The export records how many older entries were dropped.
+
+Run the script with the matching input file as its argument, or open the notebook in a local Jupyter environment, set
+`DATASET` and execute it. Use the dependency versions in the ZIP. A public dataset may use the exact archive member or the
+listed archive. For a selected-column session use the downloaded extract. The workflow verifies input bytes before
+computation. The bundled analytical code rebuilds tables and Plotly chart data offline. User-supplied filter and
+cleaning values can appear as parameters.
 
 ## API
 
