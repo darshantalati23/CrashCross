@@ -17,7 +17,8 @@ import pandas as pd
 from .conditions import NUMBER, Condition, Restriction, comparisons, describe, restrict
 from .entities import normalized, tokens
 from .filters import OpError, filter_rows, resolve_filters
-from .intent import FOLLOW_UP_OPENING, covers, lifted, revise, unapplied
+from .intent import FOLLOW_UP_OPENING, covers, lifted, local_plan, ranked_direction, references_previous, revise, unapplied
+from .intent_charts import category_split
 from .intent_compare import comparison_requested
 from .intent_slots import NUMBER_WORDS, adding, merge, strings, top_count
 from .memory import Memory
@@ -80,7 +81,8 @@ def _earlier(memory: Memory) -> list[dict]:
 def _keep_earlier_rows(r: Reading, plan: dict, memory: Memory) -> tuple[dict, bool]:
     """"And the median?" is about the same rows. Providers never see filter values, so they are added here."""
     earlier = _earlier(memory)
-    if not earlier or not FOLLOW_UP_OPENING.match(r.low) or (memory.last or {}).get("params", {}).get("filter_mode") == "any":
+    explicit = references_previous(r)
+    if not earlier or not (explicit or FOLLOW_UP_OPENING.match(r.low)) or (memory.last or {}).get("params", {}).get("filter_mode") == "any":
         return plan, False
     dropped = lifted(r, earlier)
     earlier = [f for f in earlier if f["column"] not in dropped]
@@ -88,7 +90,7 @@ def _keep_earlier_rows(r: Reading, plan: dict, memory: Memory) -> tuple[dict, bo
     for item in steps_of(plan):
         p = item["params"]
         grouped = set(strings([p.get(k) for k in _SHAPES]))
-        carried = [f for f in earlier if f["column"] not in grouped]
+        carried = earlier if explicit else [f for f in earlier if f["column"] not in grouped]
         if not carried or p.get("filter_mode") == "any":
             steps.append(item)
             continue
@@ -355,6 +357,21 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
     steps = steps_of(plan)
     params = [s["params"] for s in steps]
     problems = result.problems
+    if references_previous(r) and memory.last:
+        # For a follow-up the local reader can resolve, a provider may express the same operation
+        # with different defaults, but it may not change the chosen measure, grouping or population.
+        expected = local_plan(question, df, overview, memory, offer_values=False)
+        if expected and expected["type"] == "plan":
+            desired = steps_of(expected)
+            keys = ("group_by", "chart_type", "x", "y", "color", "target", "agg", "metrics", "part", "target_filters",
+                    "interval", "top_n", "order", "sort")
+            if len(desired) != len(steps) or any(
+                want["operation"] != got["operation"]
+                or any(want["params"][k] != got["params"].get(k) for k in keys if k in want["params"])
+                or not all(f in got["params"].get("filters", []) for f in want["params"].get("filters", []))
+                for want, got in zip(desired, steps)
+            ):
+                problems.append("changes the previous calculation beyond what the follow-up asks")
     if unnamed := _one_of_several(r, steps):
         return Review(plan, refusal=unnamed)
     if comparison_requested(question) and not any(s["operation"] == "compare_entity" for s in steps):
@@ -390,12 +407,23 @@ def review(question: str, plan: dict, df, overview: dict, memory: Memory) -> Rev
         problems.append(f"does not keep the {top[1]} entries asked for")
 
     unused = {w.key for i, w in enumerate(r.words) if not r.used[i]}
-    low = (top and top[0] == "bottom") or (unused & set(_LOWS) and not unused & set(_HIGHS))
-    high = (top and top[0] == "top") or (unused & set(_HIGHS) and not unused & set(_LOWS))
+    direction = ranked_direction(r)
+    low = (top and top[0] == "bottom") or direction == "asc" or (not direction and unused & set(_LOWS) and not unused & set(_HIGHS))
+    high = (top and top[0] == "top") or direction == "desc" or (not direction and unused & set(_HIGHS) and not unused & set(_LOWS))
     if low and not any(_ascending(s) for s in steps) and not any(s["operation"] in _SUMMARIES for s in steps):
         problems.append("does not look for the lowest values")
     if high and not low and all(_ascending(s) for s in steps):
         problems.append("orders from the lowest instead of the highest")
+    if r.search(r"^\s*which\b") and not r.column_list(schema.numeric) and not references_previous(r):
+        vague = next((word for word in r.leftover() if word.isalpha() and word.lower().endswith("est")), None)
+        if vague and any(s["operation"] in ("rank", "group_aggregate") and s["params"].get("target") in schema.numeric for s in steps):
+            return Review(plan, refusal=f"Which measurement should “{vague}” use? Name a column such as {', '.join(schema.numeric[:4])}.")
+
+    if (category := category_split(r)) and r.has("pie", "donut", "doughnut") and not any(
+        p.get("chart_type") in ("pie", "donut") and p.get("x") == category
+        and not p.get("y") and p.get("agg") in (None, "count", "count_rows") for p in params
+    ):
+        problems.append(f"does not chart the number of records in each {category}")
 
     aggs = {a for p in params for a in [p.get("agg"), *(m.get("agg") for m in p.get("metrics", []) if isinstance(m, dict))] if a}
     counting = bool(r.search(r"\bhow many\b|\bcount\b|\bnumber of\b"))

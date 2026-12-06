@@ -196,6 +196,16 @@ def _category_columns(r: Reading, kind: str, found: _Found, choose) -> dict | No
     return fields
 
 
+def category_split(r: Reading) -> str | None:
+    """A pie of how records split between categories asks for their frequencies."""
+    for at, column in r.columns:
+        if at >= 2 and column in r.schema.categories and [w.key for w in r.words[at - 2:at]] in (
+            ["split", "between"], ["split", "among"],
+        ) and not r.column_list(r.schema.numeric):
+            return column
+    return None
+
+
 _CHART_COLUMNS = {"heatmap": _heatmap_columns, "scatter": _scatter_columns, "histogram": _distribution_columns,
                   "ecdf": _distribution_columns, "box": _box_columns, "violin": _box_columns, "line": _line_columns,
                   "bar": _category_columns, "pie": _category_columns, "donut": _category_columns}
@@ -232,6 +242,8 @@ def _chart(r: Reading, memory: Memory) -> dict | None:
     if where.problem:
         return None
     rows = where.params()
+    if kind in ("pie", "donut") and (category := category_split(r)):
+        return plan(step("chart", chart_type=kind, x=category, agg="count", **options, **rows))
     found = _Found(_measures(r, where), _groups(r, where, _labels(schema)) or _paired(r)[:1],
                    _groups(r, where, schema.dates), interval)
     split = [c for c in split_columns(r, where, fragment=True) if c in schema.numeric]
