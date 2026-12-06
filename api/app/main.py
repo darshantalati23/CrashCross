@@ -27,7 +27,8 @@ from .charts import ChartError, build_chart
 from .config import settings
 from .eda import overview_highlights, suggestions
 from .eda_report import build_report
-from .ingest import DATE_FORMATS, SUPPORTED_EXTENSIONS, IngestError, analysis_view, parse_dates, parse_upload, with_dates
+from .ingest import (DATE_FORMATS, PROJECTED_CELLS, PROJECTED_COLUMNS, PROJECTED_ROWS, SUPPORTED_EXTENSIONS,
+                     IngestError, analysis_view, parse_dates, parse_upload, with_dates)
 from .memory import Memory
 from .plans import check_steps, steps_of
 from .profile import build_overview, column_kind, preview
@@ -216,11 +217,14 @@ def _save(s, result: dict) -> dict:
 def health():
     return {"status": "ok", "sessions": len(store), "session_memory_mb": round(store.memory_mb(), 1), "ai": chat_mod.ai_status(),
             "limits": {"max_upload_mb": settings.max_upload_mb, "max_rows": settings.max_rows, "max_columns": settings.max_columns,
-                       "session_ttl_minutes": settings.session_ttl_minutes, "session_memory_budget_mb": settings.session_memory_budget_mb, "supported_extensions": sorted(SUPPORTED_EXTENSIONS)}}
+                       "session_ttl_minutes": settings.session_ttl_minutes, "session_memory_budget_mb": settings.session_memory_budget_mb,
+                       "supported_extensions": sorted(SUPPORTED_EXTENSIONS),
+                       "projection": {"rows": PROJECTED_ROWS, "cells": PROJECTED_CELLS,
+                                      "columns": min(PROJECTED_COLUMNS, settings.max_columns)}}}
 
 
 async def _open_session(name: str, read, sheet: str | None = None, *, missing: tuple[str, ...] = (),
-                        documented: dict | None = None, source: dict | None = None):
+                        documented: dict | None = None, source: dict | None = None, projected: bool = False):
     """Parse one file into a new session. Uploads and catalogue datasets both come through here.
 
     `documented` gives column roles stated by a dataset's own documentation (numbers that are codes);
@@ -233,7 +237,7 @@ async def _open_session(name: str, read, sheet: str | None = None, *, missing: t
             gc.collect()  # buffers left by earlier files sit in reference cycles until a collection
             raw = await read()  # inside the lock: waiting uploads stay on disk
             checksum = hashlib.sha256(raw).hexdigest()
-            parsed = await calculate(parse_upload, name, raw, sheet, missing)
+            parsed = await calculate(parse_upload, name, raw, sheet, missing, projected=projected)
             view = await calculate(analysis_view, parsed.df)
             inspected = await calculate(build_overview, view)
             parsed.df.attrs["roles"] = {**{c["name"]: c["kind"] for c in inspected["column_info"]}, **(documented or {})}
@@ -253,10 +257,11 @@ async def _open_session(name: str, read, sheet: str | None = None, *, missing: t
 
 
 @app.post("/api/sessions")
-async def create_session(request: Request, file: UploadFile = File(...), sheet: str | None = Form(None)):
+async def create_session(request: Request, file: UploadFile = File(...), sheet: str | None = Form(None),
+                         projected: bool = Form(False)):
     _limit_uploads(request)
     name = re.sub(r"[^\w.\- ()]", "_", (file.filename or "upload"))[:120]
-    return _session_payload(await _open_session(name, lambda: file.read(settings.max_upload_bytes + 1), sheet))
+    return _session_payload(await _open_session(name, lambda: file.read(settings.max_upload_bytes + 1), sheet, projected=projected))
 
 
 @app.get("/api/library")

@@ -1,4 +1,4 @@
-import { DragEvent, KeyboardEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { DragEvent, KeyboardEvent, Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Upload, FileWarning, Trash2, Clock,
   Database, BarChart3, MessageSquareText, FileSpreadsheet, Layers,
@@ -24,6 +24,7 @@ import type { Cell, Row } from '../lib/data';
 
 const SESSION_KEY = 'edagent.session';
 const DATASET_KEY = 'edagent.dataset'; // the catalogue id of the open public dataset, to reopen it after expiry
+const SelectColumns = lazy(() => import('./SelectColumns').then(({ SelectColumns }) => ({ default: SelectColumns })));
 type Tab = 'overview' | 'quality' | 'rows' | 'charts' | 'chat' | 'reports';
 
 /** The sections of a session as tabs: Tab reaches the selected one, and the arrow keys, Home and End move between them. */
@@ -80,22 +81,29 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
+  const [projection, setProjection] = useState<File>();
   const input = useRef<HTMLInputElement>(null);
   const L = health.limits;
   const accept = L.supported_extensions.join(',');
 
-  const send = async (file: File) => {
+  const send = async (file: File, projected = false) => {
+    if (busy) return;
+    setProjection(undefined);
     setError(null);
     const ext = file.name.match(/\.[^.]+$/)?.[0]?.toLowerCase() ?? '';
     if (!L.supported_extensions.includes(ext)) {
       return setError(`“${ext || 'no extension'}” files are not supported. Use ${L.supported_extensions.join(', ')}.`);
     }
     if (file.size > L.max_upload_mb * 1024 * 1024) {
+      if (!projected && L.projection && /^(\.csv|\.tsv|\.txt)$/.test(ext)) {
+        if (file.size > 512 * 1024 * 1024) return setError('Selected-column import supports files up to 512 MiB.');
+        return setProjection(file);
+      }
       return setError(`The file is ${(file.size / 1048576).toFixed(1)} MB; the limit is ${L.max_upload_mb} MB. Keep only the columns and rows you need, then upload that extract.`);
     }
     setBusy(true);
     try {
-      const opened = await api.upload(file);
+      const opened = await api.upload(file, undefined, projected);
       if (wanted(opened)) onLoaded(opened, file);
     } catch (e) {
       setError((e as ApiError).message);
@@ -154,17 +162,35 @@ function UploadPanel({ health, onLoaded }: { health: Health; onLoaded: (s: Sessi
           accept={accept}
           className="sr-only"
           id="edagent-file"
-          onChange={(e) => e.target.files?.[0] && send(e.target.files[0])}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) void send(file);
+          }}
         />
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <label htmlFor="edagent-file" className="btn-primary cursor-pointer px-6 py-2.5">
             {busy ? 'Uploading and profiling…' : 'Choose file'}
           </label>
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => choose('library')}>No file? Explore public datasets</button>
+          {L.projection && <label htmlFor="edagent-projection" className="btn-secondary cursor-pointer">Select columns from CSV or TSV</label>}
+          {L.projection && <input className="sr-only" type="file" id="edagent-projection" accept=".csv,.tsv,.txt" disabled={busy}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (!file) return;
+              setProjection(undefined);
+              setError(file.size > 512 * 1024 * 1024 ? 'Selected-column import supports files up to 512 MiB.' : null);
+              if (file.size <= 512 * 1024 * 1024) setProjection(file);
+            }} />}
         </div>
         {busy && <div className="mt-4 flex justify-center"><Spinner label="Reading and checking the file. A large one, especially Excel, can take a few minutes on the free server…" /></div>}
       </div>
 
+      {projection && L.projection && start === 'upload' && <Suspense fallback={<Spinner label="Loading column selection…" />}>
+        <SelectColumns key={`${projection.name}:${projection.lastModified}`} file={projection} limits={L.projection} maxBytes={L.max_upload_mb * 1024 * 1024}
+          onUpload={(file) => void send(file, true)} onClose={() => setProjection(undefined)} />
+      </Suspense>}
       {error && <ErrorNote><FileWarning aria-hidden className="mr-1.5 inline h-4 w-4" />{error}</ErrorNote>}
       </div>
 
