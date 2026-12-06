@@ -2,6 +2,13 @@
 
 Newest first. Keep short; details live in HANDOFF / VALIDATION.
 
+## 2026-12-06 — EDAgent Phase 5B: audit resolution
+
+- Branch `fix/edagent-production-audit-resolution`; not merged or deployed.
+- Selected-column worker now names CRLF, LF and CR terminators, checks widths itself and reports specific, value-free errors; the exact frozen WPRDC CSV prepares 248,810 × 6 (4,223,702 bytes) and matches a strict reference cell by cell.
+- Chat: negated scores, “that year”, period grouping, documented catalogue wording, measurement clarification and stale-context guards. Homepage 2024 wording corrected. BYOK confirmed off.
+- Backend tests 985 → 1,234 and frontend 23 → 44 (replay, cleaning, limits, charts, chat). Groq was not evaluated live.
+
 ## 2026-12-06 — EDAgent Phase 5
 
 - Preserved the 2012 population across bike follow-ups, asked for an ambiguous ranking measure and corrected grouped averages and frequency pies.

@@ -1,4 +1,15 @@
-# Handoff — EDAgent Phase 5, 2026-12-06
+# Handoff — EDAgent Phase 5B, 2026-12-06
+
+`fix/edagent-production-audit-resolution` is for owner review (not merged or deployed). It resolves the six findings of
+the independent production audit (`CrashCross_EDAgent_Production_Audit.md`): mixed-line-ending CSV import (D01),
+BYOK (D02, already fixed in Render; repository was correct), local and assisted Chat phrasing and monthly follow-ups
+(D03), ambiguous measurements (D04), selected-column diagnostics and a searchable column list (D05) and the 2024 coverage
+wording (D06), and closes verification gaps. Results, limits and what was not verified (Groq live, Jupyter kernel,
+Linux resource limits) are in [Validation](VALIDATION.md#phase-5b-independent-production-audit-resolution-2026-12-06);
+post-merge checks are in [Deployment](DEPLOYMENT.md#after-merging-edagent-phase-5b-audit-resolution).
+
+## Earlier handoff: Phase 5
+
 
 The `feature/edagent-large-data-and-reproducibility` branch is for owner review. It fixes the recorded silent Chat
 errors, adds selected-column import for wide UTF-8 datasets and exports executable workflows that preserve the
